@@ -38,8 +38,8 @@ Only the header folders were checked out (`src/common/sdk/nvidia/inc`, `kernel-o
 | The engine's constants with `nvrm_consts_r580.inc` against 580.178.04 | every value equal | **all 183 equal** |
 | `nvrm_consts_r580.inc` assembled by NASM 2.16.01 (`%include`, `%undef`, `%define`) | 368, 32, 64, 128, `0xC1C0` | 368, 32, 64, 128, 49600 (`0xC1C0`) |
 
-The full table, every constant with its engine, 580 and 610 values: [data/driver_abi_table.md](data/driver_abi_table.md);
-the raw values: `data/abi-580.178.04.tsv`, `data/abi-610.43.02.tsv`.
+The full table, every constant with its engine, 580 and 610 values: [data/driver_abi_table.md](tables/driver_abi_table.md);
+the raw values: `tables/abi-580.178.04.tsv`, `tables/abi-610.43.02.tsv`.
 
 ## What else the headers and the driver source say
 
