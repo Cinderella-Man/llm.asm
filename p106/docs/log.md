@@ -55,3 +55,18 @@ embeds a model from the upstream author's local path and drives Ampere GPUs only
   01–03 and 06, so it never assembles `00-engine`. Fixed by splitting each into `lea rbp, [rel symbol]` and
   `add rbp, rbx` (the same address; the flags `add` sets are overwritten two instructions later).
 - The HTTP server's tests call `curl`; added to the image.
+
+## 2026-12-02 22:37–22:42: the driver ABI, 580.178.04 against 610.43.02
+
+**What:** `p106/tools/abi_oracle.py` compiles the 183 driver-ABI values the engine hard-codes against NVIDIA's headers
+of both versions; `p106/nvrm/nvrm_consts_r580.inc` holds the 580 values and the Pascal classes. Details:
+[driver_abi_580.md](driver_abi_580.md).
+
+**Tests:** the engine's constants equal the 610.43.02 headers in all 183 values (the control); 580.178.04 differs in 4,
+all in `NV_CHANNEL_ALLOC_PARAMS` (610 inserted `hHandleVASpace`); the engine plus `nvrm_consts_r580.inc` equals
+580.178.04 in all 183; NASM assembles the override file to the expected values. The 580 driver source shows no required
+version-string check before allocations. **PASS.**
+
+**What did not work at first:** the map-memory wrapper struct is in `nv-unix-nvos-params-wrappers.h`, not
+`nv-ioctl.h` (one more include); git refused to update a checkout owned by another user until run with a per-command
+`safe.directory`.

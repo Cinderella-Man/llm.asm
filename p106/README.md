@@ -15,6 +15,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Step | State | Log |
 |---|---|---|
 | Build and check image (`docker/`), ISA probe, upstream checks | done 2026-12-02 | [docs/log.md](docs/log.md) |
+| Driver ABI, 580.178.04 against 610.43.02 (`tools/abi_oracle.py`, `nvrm/nvrm_consts_r580.inc`) | done 2026-12-02 | [docs/driver_abi_580.md](docs/driver_abi_580.md) |
 
 ## How the port works
 
