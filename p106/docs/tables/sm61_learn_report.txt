@@ -1,6 +1,6 @@
 forms: 3301, learned (every sample reproduced): 3301
 occurrences in learned forms: 9939852 of 9939852 (100.0000 %)
-distinct samples: 527565; re-encoded exactly: 527565, refused: 0, WRONG: 0
-held-out samples: 105570; exact: 104720, refused: 302, no model: 0, WRONG: 0
+distinct samples: 527837; re-encoded exactly: 527837, refused: 0, WRONG: 0
+held-out samples: 105535; exact: 104683, refused: 304, no model: 0, WRONG: 0
 largest unlearned forms (occurrences, form, distinct samples):
 held-out WRONG by form (0 forms; wrong, form, examples: text, word, got, xor, training size):

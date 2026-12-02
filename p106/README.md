@@ -17,6 +17,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Build and check image (`docker/`), ISA probe, upstream checks | done 2026-12-02 | [docs/log.md](docs/log.md) |
 | Driver ABI, 580.178.04 against 610.43.02 (`tools/abi_oracle.py`, `nvrm/nvrm_consts_r580.inc`) | done 2026-12-02 | [docs/driver_abi_580.md](docs/driver_abi_580.md) |
 | Pascal machine code: corpus of Miner Llama's sm_61 kernels and a learned encoder (`tools/sm61/`) | done 2026-12-02 | [docs/sm61_encoding.md](docs/sm61_encoding.md) |
+| Compiled kernels imported as NASM source, rebuilt byte for byte (`tools/sm61/import_cubin.py`, `00-engine/kernels/sm61/sass_sm61_forms.inc`) | done 2026-12-02 | [docs/sm61_import.md](docs/sm61_import.md) |
 
 ## How the port works
 

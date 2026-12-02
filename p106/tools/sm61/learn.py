@@ -153,14 +153,28 @@ def learn_form(samples):
                 checks.append((i, c, j, "const", 1 if bs == full else 0))
             continue
         groups.setdefault(bs, []).append((i, c, j))
+    place = {(i, c, j): b for b, i, c, j in maps}
     for bs, keys in groups.items():
-        if not any(k in mapped for k in keys):
+        mk = [k for k in keys if k in mapped]
+        if not mk:
             continue               # the word does not depend on these bits in any sample
-        if len(keys) > 1:
-            ref = next(k for k in keys if k in mapped)
-            for k in keys:
-                if k != ref:
-                    checks.append((*k, "copy", list(ref)))
+        if len(keys) < 2:
+            continue
+        # Mapped bits of one operand reading that all sit at the same shift (value bit j at word bit j + d) belong to
+        # one field, so their order is known; anything else that shared a pattern stays tied together.
+        same = len({(i, c) for i, c, _ in mk}) == 1
+        one_field = same and len({place[k] - k[2] for k in mk}) == 1
+        if not one_field:
+            ref = mk[0]
+            for k in mk[1:]:
+                checks.append((*k, "copy", list(ref)))
+        for k in keys:
+            if k in mapped:
+                continue
+            # an unplaced bit (a sign extension) copies the top placed bit of its own reading, else any placed bit
+            own = [m for m in mk if m[:2] == k[:2]]
+            ref = max(own, key=lambda m: m[2]) if own else mk[-1]
+            checks.append((*k, "copy", list(ref)))
     return {"base": base, "maps": maps, "checks": checks, "nfeat": nfeat, "n": n}
 
 

@@ -84,3 +84,14 @@ instructions) paired with its 64-bit word (`tools/sm61/corpus.py`), and an encod
 4,607 wrong held-out encodings; branch and float forms needed the bundle-start rule and float readings of integers;
 coincidental placements took two more rounds (5, then 1, then 0 wrong). No fatbins were found outside `.nv_fatbin`:
 the hand-written PTX kernels are not in this build.
+
+## 2026-12-02 22:58–23:20: importing compiled kernels as NASM source
+
+**What:** `tools/sm61/gen_nasm.py` (the macro library, `00-engine/kernels/sm61/sass_sm61_forms.inc`, 3,301 macros) and
+`tools/sm61/import_cubin.py` (a cubin as NASM source, checked by reassembling). Details: [sm61_import.md](sm61_import.md).
+
+**Tests:** all 206 cubins of Miner Llama v5's build rebuild byte for byte with NASM; 9,939,825 of 9,939,852 instructions
+as macros, 27 raw; `tests/check_import_example.sh` passes; held-out encoding still 0 wrong. **PASS.**
+
+**What did not work at first:** `k0` is an AVX-512 register name in NASM; a 90 MB library (per-bit checks); 612,075
+raw instructions until novelty sampling and same-shift fields.
