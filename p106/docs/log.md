@@ -1,0 +1,57 @@
+# Port log
+
+One entry per step: what was done, how it was tested, what worked and what did not. Newest last. Times are CET.
+The build host for these steps is an x86-64 Linux machine with Docker and no GPU (Intel Core i7-14700, Ubuntu 26.04).
+
+## 2026-12-02 22:30–23:05: the build and check image
+
+**What:** `p106/docker/Dockerfile`: `nvidia/cuda:12.9.2-devel-ubuntu24.04` (the CUDA image Miner Llama's rig builds
+use) plus Ubuntu 24.04's `nasm`, `binutils`, `make`, `python3`, `python3-numpy`, `qemu-user`, `git`, `file`, `xxd`,
+`curl`. Tool versions in the image: NASM 2.16.01, GNU ld 2.42, Python 3.12.3, qemu-x86_64 8.2.2, and CUDA 12.9's
+`nvdisasm`, `cuobjdump` and `ptxas` (build `cuda_12.9.r12.9`). `RIG_CPU` holds the qemu CPU model of the rig's Celeron
+3865U: `Skylake-Client-v1` without AVX, AVX2, FMA, F16C, BMI1, BMI2, AVX-512, TSX and MPX.
+
+**Test 1, the emulated rig CPU** (`p106/tests/isa_probe.sh`): one instruction per extension, run natively and under
+`qemu-x86_64 -cpu "$RIG_CPU"`. **PASS.**
+
+| Probe | Native | Rig CPU (qemu) | Expected |
+|---|---:|---:|---:|
+| SSE2 `paddd` | 0 | 0 | 0 |
+| SSSE3 `pmaddubsw` | 0 | 0 | 0 |
+| SSE4.1 `pmulld` | 0 | 0 | 0 |
+| SSE4.2 `crc32` | 0 | 0 | 0 |
+| POPCNT | 0 | 0 | 0 |
+| LZCNT | 0 | 0 | 0 |
+| MOVBE | 0 | 0 | 0 |
+| AVX `vaddps ymm` | 0 | 132 (SIGILL) | 132 |
+| AVX2 `vpaddd ymm` | 0 | 132 | 132 |
+| FMA `vfmadd231ps` | 0 | 132 | 132 |
+| F16C `vcvtph2ps` | 0 | 132 | 132 |
+| BMI1 `andn` | 0 | 132 | 132 |
+| BMI2 `shlx` | 0 | 132 | 132 |
+
+So qemu with `RIG_CPU` refuses exactly what the Celeron lacks and can be trusted to find such instructions in the
+engine (the host-code port's test).
+
+**Test 2, upstream's engine builds and CPU tests** (`p106/tests/check_upstream.sh`, at upstream `cb3d23c` plus the
+fix below). **PASS.**
+
+| Binary | Bytes | Static, non-executable stack |
+|---|---:|---|
+| `asm-llm-gpu` (dense Qwen3) | 324,112 | yes |
+| `qwen35` (Qwen3.5/3.6 MoE) | 446,056 | yes |
+| `multi-arch` | 328,248 | yes |
+| `asm-llm-server` | 50,128 | yes |
+| `llm-asm` (CLI) | 50,976 | yes |
+| `asm-llm-gpu-os` (PID-1 boot program) | 336,320 | yes |
+
+Test suites: `runtime/http-server` passed, `runtime/cli` passed (17 tests), `runtime/scheduler` passed (including
+2,000 sampled speculative chains against exact rational probabilities). The bare-metal `BOOTX64.EFI` is left out: it
+embeds a model from the upstream author's local path and drives Ampere GPUs only.
+
+**What did not work at first, and the fixes:**
+- `asm-llm-gpu-os` did not assemble with NASM 2.16.01: `pid1_gpu_os.asm` used `[rel symbol + rbx]` three times, which
+  cannot be RIP-relative, and the build's `-Werror` turns NASM's warning into an error. Upstream's CI builds only phases
+  01–03 and 06, so it never assembles `00-engine`. Fixed by splitting each into `lea rbp, [rel symbol]` and
+  `add rbp, rbx` (the same address; the flags `add` sets are overwritten two instructions later).
+- The HTTP server's tests call `curl`; added to the image.

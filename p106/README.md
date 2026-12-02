@@ -1,0 +1,38 @@
+# llm.asm on NVIDIA P106 mining rigs (Pascal, sm_61)
+
+A port of llm.asm's GPU engine (`00-engine`) to the Manli M-P106L9-N6G mining rig: nine NVIDIA P106-090 6 GB cards
+(Pascal, compute capability 6.1) on PCIe 1.0 x1 links, an Intel Celeron 3865U with no AVX, and 4 GB of RAM. The model
+is Qwen3.8-Flash-Next (UkisAI's Swift-1.5 GSQ-RCO Q2_0 GGUF with its MTP draft) across all nine cards, the model these
+rigs already run with [Miner Llama](https://github.com/Cinderella-Man/llms-on-crypto-mining-rigs), a llama.cpp fork
+tuned for them.
+
+This folder holds the port's tools, notes and logs. Engine code goes where upstream's
+[`00-engine/PORTING_GPU.md`](../00-engine/PORTING_GPU.md) puts a new GPU family (a target file, driver functions,
+`kernels/sm61/`), so upstream's changes merge cleanly.
+
+## Status
+
+| Step | State | Log |
+|---|---|---|
+| Build and check image (`docker/`), ISA probe, upstream checks | done 2026-12-02 | [docs/log.md](docs/log.md) |
+
+## How the port works
+
+1. **The CPU only feeds the cards.** The engine's host code (GGUF loader, tokenizer, sampler, HTTP server) is built
+   for SSE2–SSE4.2, because the rig's Celeron has no AVX, and checked under `qemu-x86_64 -cpu` with the rig's
+   features.
+2. **The driver layer uses Pascal's classes:** channel `0xC06F`, compute `0xC1C0`, copy `0xC1B5`, launch descriptor
+   QMD 2.1, submission by `GPPut` in the channel's control page (there is no usermode doorbell before Volta).
+3. **Kernels start as Miner Llama's own sm_61 machine code**, disassembled into assembly source by an sm_61 codec
+   and checked byte for byte against the compiled originals; then the slowest are rewritten by hand.
+4. **Nine cards by layer split**, the hidden state handed between cards through host memory with GPU semaphores, no
+   CPU step.
+
+## Build image
+
+```sh
+docker build -t llmasm-p106-build p106/docker
+docker run --rm -v "$PWD:/src" llmasm-p106-build make -C 00-engine
+```
+
+`RIG_CPU` in the image is the rig's CPU for `qemu-x86_64 -cpu "$RIG_CPU" <binary>`.
