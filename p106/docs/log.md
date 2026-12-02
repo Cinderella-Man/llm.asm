@@ -70,3 +70,17 @@ version-string check before allocations. **PASS.**
 **What did not work at first:** the map-memory wrapper struct is in `nv-unix-nvos-params-wrappers.h`, not
 `nv-ioctl.h` (one more include); git refused to update a checkout owned by another user until run with a per-command
 `safe.directory`.
+
+## 2026-12-02 22:43–22:57: Pascal machine code, corpus and learned encoder
+
+**What:** every sm_61 instruction of Miner Llama v5's build (`2d839da1d`, 206 cubins, 10,075 functions, 9,939,852
+instructions) paired with its 64-bit word (`tools/sm61/corpus.py`), and an encoder learned per instruction form
+(`tools/sm61/learn.py`). Details: [sm61_encoding.md](sm61_encoding.md).
+
+**Tests:** control words decoded and re-encoded exactly (3,313,284); every distinct instruction re-encoded exactly
+(527,565); held-out instructions 104,720 exact, 302 refused, **0 wrong**. **PASS.**
+
+**What did not work at first:** nvdisasm's `(*"BRANCH_TARGETS …"*)` annotations split forms; unchecked operands gave
+4,607 wrong held-out encodings; branch and float forms needed the bundle-start rule and float readings of integers;
+coincidental placements took two more rounds (5, then 1, then 0 wrong). No fatbins were found outside `.nv_fatbin`:
+the hand-written PTX kernels are not in this build.
