@@ -78,7 +78,8 @@ instructions) paired with its 64-bit word (`tools/sm61/corpus.py`), and an encod
 (`tools/sm61/learn.py`). Details: [sm61_encoding.md](sm61_encoding.md).
 
 **Tests:** control words decoded and re-encoded exactly (3,313,284); every distinct instruction re-encoded exactly
-(527,565); held-out instructions 104,720 exact, 302 refused, **0 wrong**. **PASS.**
+(527,565 then; 527,837 after the import step's sampling change); held-out instructions 104,720 exact, 302 refused,
+**0 wrong** (104,683, 304, 0 after the import step). **PASS.**
 
 **What did not work at first:** nvdisasm's `(*"BRANCH_TARGETS …"*)` annotations split forms; unchecked operands gave
 4,607 wrong held-out encodings; branch and float forms needed the bundle-start rule and float readings of integers;

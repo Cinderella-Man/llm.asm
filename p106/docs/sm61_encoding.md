@@ -2,8 +2,8 @@
 
 **Result (2026-12-02):** an encoder for P106 machine code, learned from the 9,939,852 instructions that Miner Llama
 v5's CUDA build compiled for sm_61. It covers every instruction form in that code (3,301 forms, 84 opcodes),
-re-encodes every distinct instruction exactly (527,565 of 527,565), and on instructions held out of its training it is
-exact 104,720 times, refuses 302 (0.29 %) and is never wrong (0 of 105,570). The control word of each 32-byte bundle is
+re-encodes every distinct instruction exactly (527,837 of 527,837), and on instructions held out of its training it is
+exact 104,683 times, refuses 304 (0.29 %) and is never wrong (0 of 105,535). The control word of each 32-byte bundle is
 decoded and re-encoded exactly in all 3,313,284 bundles. This is the base of the port's assembler and of the importer
 that turns Miner Llama's compiled kernels into assembly source.
 
@@ -64,7 +64,8 @@ across the form's samples, preferring the reading that makes the longest contigu
 
 **Encoding refuses what the samples cannot support:** a value bit that never changed must keep its value; value bits
 whose patterns were identical in every sample (a sign extension, guard bits that only ever moved together) must stay
-equal; a form seen fewer than 16 distinct times only reproduces what it has seen.
+equal, unless they sit at the same shift in one field; a form seen fewer than 16 distinct times only reproduces what it
+has seen. (The last two refinements came with the importer: [sm61_import.md](sm61_import.md).)
 
 Field positions read out of the learned model (`tools/sm61/fields.py`; `op0` is the first operand; `a-b→c-d` puts value
 bits a–b at word bits c–d):
@@ -103,8 +104,8 @@ control word), 8 bytes earlier; the offset counts from the next 8-byte slot. Fou
 |---|---|
 | Forms | 3,301, all learned |
 | Instructions in learned forms | 9,939,852 of 9,939,852 (100 %) |
-| Distinct samples re-encoded (at most 3,000 kept per form) | 527,565 exact, 0 refused, 0 wrong |
-| Held out (~20 % of each form's samples, learned from the rest) | 105,570: 104,720 exact, 302 refused, 0 wrong |
+| Distinct samples re-encoded (3,000 per form plus every sample that shows a new operand bit state) | 527,837 exact, 0 refused, 0 wrong |
+| Held out (~20 % of each form's samples, learned from the rest) | 105,535: 104,683 exact, 304 refused, 0 wrong |
 | Control words decoded and re-encoded | 3,313,284 exact |
 
 Raw outputs: `tables/sm61_corpus_stats.txt`, `tables/sm61_learn_report.txt`.
