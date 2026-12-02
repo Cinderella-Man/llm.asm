@@ -130,3 +130,16 @@ Running it needs a P106 (QUEUES rows LA12/LA13).
 
 **Tests:** `tests/cbuf0_test.py` re-derives the offsets from ptxas and checks the fill for 2,000 random launches (12
 values each): PASS. One offset Miner Llama's kernels read (`0x10c`) is not identified yet.
+
+## 2026-12-02 23:43–23:47: Flash-Next's graph, written down
+
+**What:** [flash_next_graph.md](flash_next_graph.md): the model's dimensions (from its GGUF keys as the project
+recorded them), one token through the trunk (embedding, four hyper-connection streams, the boundary cast, mixes and
+combines around every block), the Gated DeltaNet, attention (with the sparse indexer) and MoE blocks, the n-gram
+table at layer 1, the MTP draft, every ggml operation with its CUDA entry and source file in Miner Llama, and the host's
+share.
+
+**How it was checked:** shapes against the tensor definitions in `load_arch_tensors` and against the project's
+recorded tensor sizes (`attn_qkv` 10,240 × 2,560, `ssm_out` 2,560 × 6,144); every CUDA file named exists in the fork
+at `2d839da1d` (one wrong guess, a `sampling*.cu`, was replaced by the real source: the on-card sampler is a ggml
+graph from `src/llama-sampler.cpp`). Which kernels run, and their times, need the rig's census (QUEUES LA03).
