@@ -2,6 +2,13 @@
 bits 64
 default rel
 %include "constants.inc"
+
+%ifndef SSE2
+%define SSE2 0
+%endif
+%if SSE2
+%include "sse2_compat.inc"
+%endif
 extern init_rope_freqs, compute_rope_cs
 extern gg_parse, gg_upload, gg_weights_size
 extern sys_openat_ro, sys_fstat, sys_mmap_file, sys_mmap_anon, sys_write_all

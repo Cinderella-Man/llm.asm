@@ -3,11 +3,20 @@ bits 64
 default rel
 %include "constants.inc"
 %include "gguf_consts.inc"
+
+; SSE2=1: the row packers below use SSE2 (and the integer FP16 conversions of shared/f16_sse2.inc) in place of AVX2
+; and F16C, so the loader runs on CPUs without AVX, such as the P106 mining rig's Celeron
+%ifndef SSE2
+%define SSE2 0
+%endif
 extern g_ctx, gg_tokenizer_init, gpu_dma_copy
 global gg_emb, gg_fn, gg_out, gg_tied_embeddings, gg_add_bos
 global gg_parse, gg_upload, gg_tokens, gg_merges, gg_types, gg_bos
 global gg_weights_size, gg_layers_offset, gg_norm_offset, gg_output_offset
 global gg_layer_tensors, gg_has_norm, gg_has_bias, gg_arch
+%ifdef LOADER_ROW_TEST
+global pack_f32_row, pack_f16_row     ; for p106/tests/pack_rows_test.asm
+%endif
 
 section .bss
 gg_end: resq 1
@@ -105,6 +114,9 @@ abs_mask: dd 0x7fffffff
 q8_limit: dd 127.0
 widths: db 1,1,2,2,4,4,4,1,0,0,8,8,8
 section .text
+%if SSE2
+%include "f16_sse2.inc"
+%endif
 ; r12 is the read cursor. All cursor advances check the mapped end.
 take:
     mov rdx, [gg_end]
@@ -788,8 +800,16 @@ gg_upload:
     rep movsd
     jmp .norm_done
 .half:
+%if SSE2
+    movq xmm0, [rsi]
+    pxor xmm1, xmm1
+    punpcklwd xmm0, xmm1
+    H2F4S xmm0, xmm1, xmm2, xmm3
+    movups [rdi], xmm0
+%else
     vcvtph2ps xmm0, [rsi]
     vmovups [rdi], xmm0
+%endif
     add rsi, 8
     add rdi, 16
     sub rcx, 4
@@ -816,7 +836,9 @@ gg_upload:
     jmp .next
 .end:
     sfence
+%if !SSE2
     vzeroupper
+%endif
     add rsp, 48
     pop r15
     pop r14
@@ -834,9 +856,17 @@ pack_q8_row:
     shr rcx, 5
 .block:
     movzx eax, word [rsi]
+%if SSE2
+    movdqu xmm0, [rsi+2]
+    movdqu xmm1, [rsi+18]
+    mov [r8], ax
+    movdqu [rdi], xmm0
+    movdqu [rdi+16], xmm1
+%else
     vmovdqu ymm0, [rsi+2]
     mov [r8], ax
     vmovdqu [rdi], ymm0
+%endif
     add rsi, 34
     add rdi, 32
     add r8, 2
@@ -907,10 +937,93 @@ pack_q8_row:
     ret
 %endmacro
 
+; SSE2 form of FLOAT_ROW: the 32 values of a block in xmm0-xmm7, the same arithmetic as the AVX2 form: the absolute
+; maximum, the scale (maximum / 127) rounded to FP16 by f32_to_f16_rne, each value divided by that scale, rounded to
+; nearest and saturated to int8
+%macro FLOAT_ROW_SSE2_BODY 1
+    lea r8, [rdi+r15]
+    mov rcx, r15
+    shr rcx, 5
+%%block:
+    %assign j 0
+    %rep 8
+        %if %1 == 2
+            movq xmm %+ j, [rsi+j*8]
+            pxor xmm8, xmm8
+            punpcklwd xmm %+ j, xmm8
+            H2F4S xmm %+ j, xmm8, xmm9, xmm10
+        %else
+            movups xmm %+ j, [rsi+j*16]
+        %endif
+        %assign j j+1
+    %endrep
+    movaps xmm8, [rel f16s_absmask]
+    movaps xmm9, xmm0
+    andps xmm9, xmm8
+    %assign j 1
+    %rep 7
+        movaps xmm10, xmm %+ j
+        andps xmm10, xmm8
+        maxps xmm9, xmm10
+        %assign j j+1
+    %endrep
+    pshufd xmm10, xmm9, 0x4e
+    maxps xmm9, xmm10
+    pshufd xmm10, xmm9, 0xb1
+    maxss xmm9, xmm10
+    divss xmm9, [q8_limit]
+    movd eax, xmm9
+    push rcx
+    push rdx
+    call f32_to_f16_rne
+    pop rdx
+    pop rcx
+    mov [r8], ax
+    test ax, ax
+    jz %%zero
+    movd xmm10, eax
+    H2F4S xmm10, xmm11, xmm12, xmm13
+    shufps xmm10, xmm10, 0
+    %assign j 0
+    %rep 4
+        %assign a 2*j
+        %assign b 2*j+1
+        divps xmm %+ a, xmm10
+        divps xmm %+ b, xmm10
+        cvtps2dq xmm %+ a, xmm %+ a
+        cvtps2dq xmm %+ b, xmm %+ b
+        packssdw xmm %+ a, xmm %+ b
+        packsswb xmm %+ a, xmm %+ a
+        movq [rdi+j*8], xmm %+ a
+        %assign j j+1
+    %endrep
+    jmp %%next
+%%zero:
+    pxor xmm8, xmm8
+    movdqu [rdi], xmm8
+    movdqu [rdi+16], xmm8
+%%next:
+    add rsi, 32*%1
+    add rdi, 32
+    add r8, 2
+    dec rcx
+    jnz %%block
+    mov rdi, r8
+    ret
+%endmacro
+
 pack_f32_row:
+%if SSE2
+    FLOAT_ROW_SSE2_BODY 4
+%else
     FLOAT_ROW 4
+%endif
 pack_f16_row:
+%if SSE2
+    FLOAT_ROW_SSE2_BODY 2
+%else
     FLOAT_ROW 2
+%endif
 
 ; Lossless device rows put quant payloads and metadata in separate planes.
 pack_q4k_row:
@@ -921,6 +1034,49 @@ pack_q4k_row:
     shr r8, 1
     add r8, rdi
     mov r9, r8
+%if SSE2
+    movd xmm12, [q4_lo6]
+    pshufd xmm12, xmm12, 0
+    movd xmm13, [q4_lo4]
+    pshufd xmm13, xmm13, 0
+    movd xmm14, [q4_hi2]
+    pshufd xmm14, xmm14, 0
+.block:
+    %assign j 0
+    %rep 8
+        movdqu xmm0, [rsi+16+j]
+        movdqu [rdi+j], xmm0
+        %assign j j+16
+    %endrep
+    movd xmm0, [rsi+4]
+    movd xmm1, [rsi+8]
+    movd xmm2, [rsi+12]
+    movdqa xmm3, xmm0
+    pand xmm3, xmm12
+    movdqa xmm4, xmm1
+    pand xmm4, xmm12
+    psrld xmm0, 2
+    psrld xmm1, 2
+    pand xmm0, xmm14
+    pand xmm1, xmm14
+    movdqa xmm5, xmm2
+    psrld xmm5, 4
+    pand xmm2, xmm13
+    pand xmm5, xmm13
+    por xmm0, xmm2
+    por xmm1, xmm5
+    punpckldq xmm3, xmm0
+    punpckldq xmm4, xmm1
+    punpcklwd xmm3, xmm4
+    movd xmm6, [rsi]
+    pshufd xmm6, xmm6, 0
+    movdqa xmm5, xmm6
+    punpckldq xmm5, xmm3
+    movdqa xmm7, xmm6
+    punpckhdq xmm7, xmm3
+    movdqu [r9], xmm5
+    movdqu [r9+16], xmm7
+%else
     vpbroadcastd xmm12, [q4_lo6]
     vpbroadcastd xmm13, [q4_lo4]
     vpbroadcastd xmm14, [q4_hi2]
@@ -955,6 +1111,7 @@ pack_q4k_row:
     vpunpckhdq xmm7, xmm6, xmm3
     vmovdqu [r9], xmm5
     vmovdqu [r9+16], xmm7
+%endif
     add r9, 32
     add rsi, 144
     add rdi, 128
@@ -973,6 +1130,16 @@ pack_q6k_row:
     shl r9, 4
     add r9, r8
 .block:
+%if SSE2
+    %assign j 0
+    %rep 12
+        movdqu xmm0, [rsi+j]
+        movdqu [rdi+j], xmm0
+        %assign j j+16
+    %endrep
+    movdqu xmm0, [rsi+192]
+    movdqu [r8], xmm0
+%else
     %assign j 0
     %rep 6
         vmovdqu ymm0, [rsi+j]
@@ -981,6 +1148,7 @@ pack_q6k_row:
     %endrep
     vmovdqu xmm0, [rsi+192]
     vmovdqu [r8], xmm0
+%endif
     movzx eax, word [rsi+208]
     mov [r9], ax
     add rsi, 210

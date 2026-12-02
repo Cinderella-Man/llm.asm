@@ -19,6 +19,15 @@ default rel
 
 %include "constants.inc"
 
+; SSE2=1: scalar VEX forms assemble as legacy SSE (shared/sse2_compat.inc), and the exp loop below calls math.asm's
+; 4-wide SSE2 exp (fast_expf_x4), 16 bytes at a time
+%ifndef SSE2
+%define SSE2 0
+%endif
+%if SSE2
+%include "sse2_compat.inc"
+%endif
+
 %ifndef FAST_Q8
 %define FAST_Q8 1
 %endif
@@ -27,7 +36,11 @@ default rel
 
 extern sys_write_all
 extern sys_exit_group
+%if SSE2
+extern fast_expf_x4
+%else
 extern fast_expf_avx2
+%endif
 extern fast_sincosf
 extern init_rope_freqs
 extern rmsnorm_avx2
@@ -81,11 +94,19 @@ _start:
     cmp     rbx, 256
     jae     .do_sincos
     lea     rax, [rel in_exp]
+%if SSE2
+    movups  xmm0, [rax + rbx]
+    call    fast_expf_x4
+    lea     rax, [rel out_exp]
+    movups  [rax + rbx], xmm0
+    add     rbx, 16
+%else
     vmovups ymm0, [rax + rbx]
     call    fast_expf_avx2
     lea     rax, [rel out_exp]
     vmovups [rax + rbx], ymm0
     add     rbx, 32
+%endif
     jmp     .exp_lp
 
     ; 2. fast_sincosf on 64 floats

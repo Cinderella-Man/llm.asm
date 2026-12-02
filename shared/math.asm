@@ -58,6 +58,8 @@ section .text
 
 %if !SSE2
 global fast_expf_avx2
+%else
+global fast_expf_x4                     ; the SSE2 exp (4 lanes), for the unit test
 %endif
 global fast_expf_scalar
 global fast_sincos_f64

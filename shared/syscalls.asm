@@ -8,6 +8,15 @@ default rel
 
 %include "constants.inc"
 
+; SSE2=1 (any x86-64; also the P106 rig's Kaby Lake Celeron, which has no AVX): the scalar VEX forms in parse_f32 and
+; the number printer below assemble as legacy SSE through the same macros math.asm uses
+%ifndef SSE2
+%define SSE2 0
+%endif
+%if SSE2
+%include "sse2_compat.inc"
+%endif
+
 section .text
 
 global sys_openat_ro

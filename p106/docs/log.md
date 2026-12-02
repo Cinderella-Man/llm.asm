@@ -96,3 +96,16 @@ as macros, 27 raw; `tests/check_import_example.sh` passes; held-out encoding sti
 
 **What did not work at first:** `k0` is an AVX-512 register name in NASM; a 90 MB library (per-bit checks); 612,075
 raw instructions until novelty sampling and same-shift fields.
+
+## 2026-12-02 23:20–23:31: the engine's host code on the rig's CPU
+
+**What:** an SSE2 (Kaby Lake Celeron) build of the host programs the Flash-Next engine is built from: `qwen35`'s
+host, the HTTP server, the CLI, the shared maths and the GGUF loader; exact FP16 conversions without F16C
+(`shared/f16_sse2.inc`); an ISA profile `kbl` in `scripts/check_isa.py`. Details: [host_kbl.md](host_kbl.md).
+
+**Tests:** `tests/check_host_kbl.sh` PASS: 0 offending instructions in every program; maths, loader (byte-exact) and
+CLI tests pass natively and under the rig CPU; FP16 conversions match F16C on all 65,536 + 4,294,967,296 inputs; row
+packers identical to the AVX2+F16C build. Default AVX2 builds byte-identical to before.
+
+**What did not work at first:** `-DSSE2` was never passed to the Linux objects (caught by SIGILL under qemu); the SSE2
+matmul was never linked; upstream's half-to-float leaves signalling NaNs unquieted (256 groups), fixed in `H2F4S`.

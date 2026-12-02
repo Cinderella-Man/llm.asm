@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scan a built binary for instruction forms outside a baseline ISA profile.
 
-Usage: python3 scripts/check_isa.py [--profile avx1|sse2] build/asm-llm [build/asm-llm-os.elf ...]
+Usage: python3 scripts/check_isa.py [--profile avx1|sse2|kbl] build/asm-llm [build/asm-llm-os.elf ...]
 
 --profile avx1 (default): the AVX1 (Sandy Bridge) build, `make AVX1=1`.
 --profile sse2          : the x86-64 baseline build, `make SSE2=1 os`. Every VEX form, SSE3 and
@@ -17,6 +17,9 @@ avx1 profile: flags the forms listed below, not every possible extension:
   - BMI1/BMI2/LZCNT and other post-Sandy-Bridge scalar extensions
     (movbe, rdrand, rdseed, adcx/adox, rd/wr fs/gs base, invpcid, clflushopt, clwb).
 sse2 profile: a deny list over the mnemonics, so any v* instruction fails.
+--profile kbl           : Kaby Lake / Skylake Pentium and Celeron (the P106 mining rig's Celeron 3865U): SSE up to
+                          SSE4.2, POPCNT, LZCNT, MOVBE, RDRAND/RDSEED, CLFLUSHOPT and XSAVE are allowed; every VEX
+                          form (AVX, AVX2, FMA, F16C), BMI1/BMI2 (tzcnt runs as bsf there), ADX and AVX-512 fail.
 Exit status 1 if anything is found.
 """
 
@@ -48,6 +51,10 @@ SSE2_DENY = re.compile(
     r"|andn|bextr|blsi|blsmsk|blsr|bzhi|tzcnt|lzcnt|mulx|rorx|sarx|shlx|shrx|adcx|adox|pdep|pext"
     r"|movbe|rdrand|rdseed|rd[fg]sbase|wr[fg]sbase|invpcid|clflushopt|clwb)$"
 )
+# kbl profile: what Intel disables on Skylake/Kaby Lake Pentium and Celeron (all VEX-encoded families) and ADX
+KBL_DENY = re.compile(
+    r"^(v[a-z0-9]+|andn|bextr|blsi|blsmsk|blsr|bzhi|tzcnt|mulx|rorx|sarx|shlx|shrx|pdep|pext|adcx|adox)$"
+)
 PREFIXES = {"lock", "rep", "repz", "repnz", "bnd", "notrack", "data16", "cs", "ds", "es"}
 
 
@@ -70,7 +77,7 @@ def scan(path, profile="avx1"):
         if not m:
             continue
         addr, mnem, ops = m.groups()
-        if profile == "sse2":
+        if profile in ("sse2", "kbl"):
             # a prefix may be the first token: the instruction is the next one
             while mnem in PREFIXES and ops:
                 mnem, _, ops = ops.partition(" ")
@@ -78,8 +85,10 @@ def scan(path, profile="avx1"):
             if mnem == "(bad)":  # the 32-bit entry stub, decoded as 64-bit
                 continue
             count += 1
-            if SSE2_DENY.match(mnem):
+            if profile == "sse2" and SSE2_DENY.match(mnem):
                 bad.append(f"{path}: {addr}: {mnem} {ops}   [beyond SSE2]")
+            elif profile == "kbl" and (KBL_DENY.match(mnem) or AVX512_REG.search(ops)):
+                bad.append(f"{path}: {addr}: {mnem} {ops}   [not on a Kaby Lake Celeron]")
             continue
         reason = None
         if ALWAYS_BAD.match(mnem):
@@ -92,23 +101,23 @@ def scan(path, profile="avx1"):
             reason = "AVX2 register-source broadcast"
         if reason:
             bad.append(f"{path}: {addr}: {mnem} {ops}   [{reason}]")
-    return (bad, count) if profile == "sse2" else bad
+    return (bad, count) if profile in ("sse2", "kbl") else bad
 
 
 def main():
     args = sys.argv[1:]
     profile = "avx1"
     if args[:1] == ["--profile"]:
-        if len(args) < 2 or args[1] not in ("avx1", "sse2"):
-            sys.exit("usage: check_isa.py [--profile avx1|sse2] binary...")
+        if len(args) < 2 or args[1] not in ("avx1", "sse2", "kbl"):
+            sys.exit("usage: check_isa.py [--profile avx1|sse2|kbl] binary...")
         profile = args[1]
         args = args[2:]
     paths = args or ["build/asm-llm"]
     bad = []
     for p in paths:
-        if profile == "sse2":
-            found, count = scan(p, "sse2")
-            print(f"{p}: {count} instructions, {len(found)} beyond SSE2")
+        if profile in ("sse2", "kbl"):
+            found, count = scan(p, profile)
+            print(f"{p}: {count} instructions, {len(found)} " + ("beyond SSE2" if profile == "sse2" else "not on a Kaby Lake Celeron"))
         else:
             found = scan(p)
             print(f"{p}: {len(found)} non-AVX1 instruction(s)")
