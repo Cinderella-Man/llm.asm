@@ -3,7 +3,7 @@
 One entry per step: what was done, how it was tested, what worked and what did not. Newest last. Times are CET.
 The build host for these steps is an x86-64 Linux machine with Docker and no GPU (Intel Core i7-14700, Ubuntu 26.04).
 
-## 2026-12-02 22:30–23:05: the build and check image
+## 2026-12-02 22:29–22:36: the build and check image
 
 **What:** `p106/docker/Dockerfile`: `nvidia/cuda:12.9.2-devel-ubuntu24.04` (the CUDA image Miner Llama's rig builds
 use) plus Ubuntu 24.04's `nasm`, `binutils`, `make`, `python3`, `python3-numpy`, `qemu-user`, `git`, `file`, `xxd`,
