@@ -1,0 +1,21 @@
+// smoke.ptx - the first kernel a P106 runs from this port: out[tid] = tid * 3 + base, for one block of up to 1024
+// threads (upstream llm.asm's M2 smoke test, 00-engine/PORTING_GPU.md). Compiled once by ptxas for sm_61 and imported
+// as NASM source (00-engine/kernels/sm61/smoke_sm61.asm); the engine builds it with nasm alone.
+.version 7.0
+.target sm_61
+.address_size 64
+
+.visible .entry smoke(.param .u64 out, .param .u32 base)
+{
+    .reg .b32 %r<4>;
+    .reg .b64 %rd<4>;
+    ld.param.u64    %rd1, [out];
+    ld.param.u32    %r1, [base];
+    mov.u32         %r2, %tid.x;
+    mad.lo.s32      %r3, %r2, 3, %r1;
+    cvta.to.global.u64 %rd2, %rd1;
+    mul.wide.u32    %rd3, %r2, 4;
+    add.s64         %rd2, %rd2, %rd3;
+    st.global.u32   [%rd2], %r3;
+    ret;
+}

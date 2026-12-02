@@ -1,0 +1,221 @@
+; ============================================================================
+; gp10x_launch.asm - Pascal GP10x (P106, sm_61) launch descriptors and command-stream words, in pure NASM.
+;
+;   gp10x_fill_qmd(rdi = 256-byte QMD buffer, rsi = LP_* parameter record)
+;   gp10x_push_compute_init(rdi = push buffer, rsi = CI_* record) -> rax = next free dword
+;   gp10x_push_launch(rdi = push buffer, rsi = QMD GPU VA, 256-byte aligned) -> rax
+;   gp10x_push_sem_release(rdi = push buffer, rsi = semaphore GPU VA, edx = payload) -> rax
+;   gp10x_push_sem_acquire_geq(rdi = push buffer, rsi = semaphore GPU VA, edx = value) -> rax
+;   gp10x_gpfifo_entry(rdi = push buffer GPU VA, esi = length in dwords) -> rax = 64-bit GPFIFO entry
+;
+; Field positions come from qmd_v02_01.inc, generated from NVIDIA's clc1c0qmd.h. The QMD settings are the ones
+; Mesa's nouveau driver uses on GP100 and later (gp100_compute_setup_launch_desc); the one-time setup follows
+; nve4_screen_compute_setup. Checked against a C reference built on NVIDIA's headers: p106/tests/qmd_push_test.py.
+; Clobbers rax, rcx, rdx, r8-r11 (SysV caller-saved); no stack use beyond the return address.
+; ============================================================================
+bits 64
+default rel
+
+%include "qmd_v02_01.inc"
+%include "gp10x_launch.inc"
+
+global gp10x_fill_qmd, gp10x_push_compute_init, gp10x_push_launch
+global gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry
+
+; QSET base, FIELD, value   (FIELD is a QMD21_ name; NASM expands it to dword, shift, width before counting the
+; arguments, so the macro takes five; value is a 32-bit register or an immediate)
+%macro QSET 5
+    mov     r11d, %5
+%if %4 < 32
+    and     r11d, (1 << %4) - 1
+%endif
+    shl     r11d, %3
+    mov     r10d, [%1 + %2 * 4]
+%if %4 < 32
+    and     r10d, ~(((1 << %4) - 1) << %3) & 0xffffffff
+%else
+    xor     r10d, r10d
+%endif
+    or      r10d, r11d
+    mov     [%1 + %2 * 4], r10d
+%endmacro
+
+section .text
+
+gp10x_fill_qmd:
+    mov     r8, rdi
+    xor     eax, eax
+    mov     ecx, 32
+.zero:
+    mov     [r8 + rcx * 8 - 8], rax
+    dec     ecx
+    jnz     .zero
+    QSET    r8, QMD21_SM_GLOBAL_CACHING_ENABLE, 1
+    QSET    r8, QMD21_RELEASE_MEMBAR_TYPE, QMD21_RELEASE_MEMBAR_TYPE_FE_SYSMEMBAR
+    QSET    r8, QMD21_CWD_MEMBAR_TYPE, QMD21_CWD_MEMBAR_TYPE_L1_SYSMEMBAR
+    QSET    r8, QMD21_API_VISIBLE_CALL_LIMIT, QMD21_API_VISIBLE_CALL_LIMIT_NO_CHECK
+    mov     eax, [rsi + LP_PROGRAM_OFFSET]
+    QSET    r8, QMD21_PROGRAM_OFFSET, eax
+    mov     eax, [rsi + LP_GRID_X]
+    QSET    r8, QMD21_CTA_RASTER_WIDTH, eax
+    mov     eax, [rsi + LP_GRID_Y]
+    QSET    r8, QMD21_CTA_RASTER_HEIGHT, eax
+    mov     eax, [rsi + LP_GRID_Z]
+    QSET    r8, QMD21_CTA_RASTER_DEPTH, eax
+    mov     eax, [rsi + LP_BLOCK_X]
+    QSET    r8, QMD21_CTA_THREAD_DIMENSION0, eax
+    mov     eax, [rsi + LP_BLOCK_Y]
+    QSET    r8, QMD21_CTA_THREAD_DIMENSION1, eax
+    mov     eax, [rsi + LP_BLOCK_Z]
+    QSET    r8, QMD21_CTA_THREAD_DIMENSION2, eax
+    mov     eax, [rsi + LP_SMEM]
+    add     eax, 0xff
+    and     eax, ~0xff                          ; align(shared, 0x100), as Mesa
+    QSET    r8, QMD21_SHARED_MEMORY_SIZE, eax
+    mov     eax, [rsi + LP_LOCAL_LOW]
+    and     eax, 0xfffff0
+    QSET    r8, QMD21_SHADER_LOCAL_MEMORY_LOW_SIZE, eax
+    QSET    r8, QMD21_SHADER_LOCAL_MEMORY_HIGH_SIZE, 0
+    QSET    r8, QMD21_SHADER_LOCAL_MEMORY_CRS_SIZE, 0x800
+    mov     eax, [rsi + LP_REGS]
+    QSET    r8, QMD21_REGISTER_COUNT, eax
+    mov     eax, [rsi + LP_BARRIERS]
+    QSET    r8, QMD21_BARRIER_COUNT, eax
+    ; constant bank 0: the kernel's parameters (c[0x0][0x140] onward on sm_61)
+    mov     rax, [rsi + LP_CB0_VA]
+    QSET    r8, QMD21_CONSTANT_BUFFER_ADDR_LOWER_0, eax
+    shr     rax, 32
+    QSET    r8, QMD21_CONSTANT_BUFFER_ADDR_UPPER_0, eax
+    mov     eax, [rsi + LP_CB0_SIZE]
+    add     eax, 15
+    shr     eax, 4                              ; DIV_ROUND_UP(size, 16)
+    QSET    r8, QMD21_CONSTANT_BUFFER_SIZE_SHIFTED4_0, eax
+    QSET    r8, QMD21_CONSTANT_BUFFER_VALID_0, QMD21_CONSTANT_BUFFER_VALID_TRUE
+    ; completion semaphore: one word written when the launch ends
+    mov     rax, [rsi + LP_RELEASE0_VA]
+    test    rax, rax
+    jz      .no_release
+    QSET    r8, QMD21_RELEASE0_ADDRESS_LOWER, eax
+    shr     rax, 32
+    QSET    r8, QMD21_RELEASE0_ADDRESS_UPPER, eax
+    mov     eax, [rsi + LP_RELEASE0_PAYLOAD]
+    QSET    r8, QMD21_RELEASE0_PAYLOAD, eax
+    QSET    r8, QMD21_RELEASE0_STRUCTURE_SIZE, QMD21_RELEASE0_STRUCTURE_SIZE_ONE_WORD
+    QSET    r8, QMD21_SEMAPHORE_RELEASE_ENABLE0, QMD21_SEMAPHORE_RELEASE_ENABLE0_TRUE
+.no_release:
+    mov     eax, [rsi + LP_QMD_VERSION]
+    test    eax, eax
+    jz      .done
+    mov     ecx, eax
+    shr     ecx, 4
+    QSET    r8, QMD21_QMD_MAJOR_VERSION, ecx
+    and     eax, 15
+    QSET    r8, QMD21_QMD_VERSION, eax
+.done:
+    ret
+
+; one-time compute object setup on the compute subchannel (Mesa's nve4_screen_compute_setup, GP100 branch)
+gp10x_push_compute_init:
+    mov     rax, rdi
+    mov     dword [rax], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SET_OBJECT, 1)
+    mov     dword [rax + 4], GP10X_COMPUTE_CLASS
+    add     rax, 8
+    ; local memory base (SET_SHADER_LOCAL_MEMORY_A/B: high, low)
+    mov     rdx, [rsi + CI_LOCAL_VA]
+    mov     dword [rax], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SET_SHADER_LOCAL_MEMORY_A, 2)
+    mov     rcx, rdx
+    shr     rcx, 32
+    mov     [rax + 4], ecx
+    mov     [rax + 8], edx
+    add     rax, 12
+    ; per-SM local memory size, non-throttled then throttled: high, low & ~0x7fff, 0xff
+    mov     rdx, [rsi + CI_LOCAL_PER_SM]
+    mov     r9d, NVC1C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A
+    call    .size3
+    mov     r9d, NVC1C0_SET_SHADER_LOCAL_MEMORY_THROTTLED_A
+    call    .size3
+    ; address windows for local and shared memory
+    mov     dword [rax], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SET_SHADER_LOCAL_MEMORY_WINDOW, 1)
+    mov     dword [rax + 4], 0xff << 24
+    mov     dword [rax + 8], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SET_SHADER_SHARED_MEMORY_WINDOW, 1)
+    mov     dword [rax + 12], 0xfe << 24
+    add     rax, 16
+    ; the program region every PROGRAM_OFFSET counts from (SET_PROGRAM_REGION_A/B: high, low)
+    mov     rdx, [rsi + CI_PROGRAM_REGION]
+    mov     dword [rax], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SET_PROGRAM_REGION_A, 2)
+    mov     rcx, rdx
+    shr     rcx, 32
+    mov     [rax + 4], ecx
+    mov     [rax + 8], edx
+    add     rax, 12
+    mov     dword [rax], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SET_SPA_VERSION, 1)
+    mov     dword [rax + 4], 0x400
+    add     rax, 8
+    ret
+.size3:                                         ; r9d = method, rdx = size
+    mov     ecx, r9d
+    shr     ecx, 2
+    or      ecx, (0x20000000 | (3 << 16) | (SUBCH_COMPUTE << 13))
+    mov     [rax], ecx
+    mov     rcx, rdx
+    shr     rcx, 32
+    mov     [rax + 4], ecx
+    mov     ecx, edx
+    and     ecx, ~0x7fff
+    mov     [rax + 8], ecx
+    mov     dword [rax + 12], 0xff
+    add     rax, 16
+    ret
+
+; launch the QMD at rsi: SEND_PCAS_A = address >> 8, then SEND_SIGNALING_PCAS_B = invalidate | schedule
+gp10x_push_launch:
+    mov     rax, rdi
+    mov     dword [rax], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SEND_PCAS_A, 1)
+    mov     rcx, rsi
+    shr     rcx, 8
+    mov     [rax + 4], ecx
+    mov     dword [rax + 8], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_SEND_SIGNALING_PCAS_B, 1)
+    mov     dword [rax + 12], 3
+    add     rax, 16
+    ret
+
+; host semaphore on the channel (subchannel 0): SEMAPHOREA..D = address high, address low, payload, operation
+%macro SEM4 1
+    mov     rax, rdi
+    mov     dword [rax], PUSH_INCR(0, NVC06F_SEMAPHOREA, 4)
+    mov     rcx, rsi
+    shr     rcx, 32
+    and     ecx, 0xff
+    mov     [rax + 4], ecx
+    mov     ecx, esi
+    and     ecx, ~3
+    mov     [rax + 8], ecx
+    mov     [rax + 12], edx
+    mov     dword [rax + 16], %1
+    add     rax, 20
+    ret
+%endmacro
+
+; release: write the 4-byte payload once all earlier work in the channel is done (WFI is the default)
+gp10x_push_sem_release:
+    SEM4    (NVC06F_SEMAPHORED_OPERATION_RELEASE | NVC06F_SEMAPHORED_RELEASE_SIZE_4BYTE)
+
+; acquire: hold the channel until the semaphore is >= the value; the channel may be switched out while it waits
+gp10x_push_sem_acquire_geq:
+    SEM4    (NVC06F_SEMAPHORED_OPERATION_ACQ_GEQ | NVC06F_SEMAPHORED_ACQUIRE_SWITCH_ENABLED)
+
+; GPFIFO entry for a push buffer: GP_ENTRY0 = address bits 31:2, GP_ENTRY1 = address bits 39:32 | length << 10
+; (main level, unconditional fetch: the form nouveau writes)
+gp10x_gpfifo_entry:
+    mov     rax, rdi
+    shr     rax, 32
+    and     eax, 0xff
+    mov     ecx, esi
+    and     ecx, 0x1fffff
+    shl     ecx, 10
+    or      eax, ecx
+    shl     rax, 32
+    mov     ecx, edi
+    and     ecx, ~3
+    or      rax, rcx
+    ret

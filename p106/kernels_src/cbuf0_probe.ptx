@@ -1,0 +1,183 @@
+// cbuf0_probe.ptx - which c[0x0][offset] ptxas reads for each special value on sm_61 (p106/docs/cbuf0_layout.md).
+.version 7.0
+.target sm_61
+.address_size 64
+
+.visible .entry probe_ntid_x(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %ntid.x;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_ntid_y(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %ntid.y;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_ntid_z(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %ntid.z;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_nctaid_x(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %nctaid.x;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_nctaid_y(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %nctaid.y;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_nctaid_z(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %nctaid.z;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_dynamic_smem_size(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %dynamic_smem_size;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_total_smem_size(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %total_smem_size;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_nsmid(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %nsmid;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_nwarpid(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %nwarpid;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_gridid64(.param .u64 out)
+{
+    .reg .b64 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u64 %v, %gridid;
+    st.global.u64 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_envreg0(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %envreg0;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_envreg1(.param .u64 out)
+{
+    .reg .b32 %v;
+    .reg .b64 %p;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    mov.u32 %v, %envreg1;
+    st.global.u32 [%p], %v;
+    ret;
+}
+
+.visible .entry probe_cvta_shared(.param .u64 out)
+{
+    .shared .align 4 .b32 s[32];
+    .reg .b64 %p, %q;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    cvta.shared.u64 %q, s;
+    st.global.u64 [%p], %q;
+    ret;
+}
+
+.visible .entry probe_cvta_local(.param .u64 out)
+{
+    .local .align 4 .b32 l[32];
+    .reg .b64 %p, %q;
+    ld.param.u64 %p, [out];
+    cvta.to.global.u64 %p, %p;
+    cvta.local.u64 %q, l;
+    st.global.u64 [%p], %q;
+    ret;
+}
+
+.visible .entry probe_isspacep_shared(.param .u64 out, .param .u64 ptr)
+{
+    .reg .b64 %p, %q;
+    .reg .pred %s;
+    .reg .b32 %v;
+    ld.param.u64 %p, [out];
+    ld.param.u64 %q, [ptr];
+    cvta.to.global.u64 %p, %p;
+    isspacep.shared %s, %q;
+    selp.u32 %v, 1, 0, %s;
+    st.global.u32 [%p], %v;
+    ret;
+}
