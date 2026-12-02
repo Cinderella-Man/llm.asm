@@ -15,6 +15,7 @@ ld -static -nostdlib -o "$tmp/harness" "$tmp/harness.o" "$tmp/launch.o"
 gcc -O1 -Wall -Wno-unused-function -I p106/tests/headers -o "$tmp/oracle" p106/tests/qmd_push_oracle.c
 python3 -I scripts/check_isa.py --profile kbl "$tmp/launch.o" | head -n 1
 python3 -I p106/tests/qmd_push_test.py "$tmp/harness" "$tmp/oracle"
+python3 -I p106/tests/cbuf0_test.py "$tmp/harness" p106/kernels_src/cbuf0_probe.ptx
 # the smoke kernel: NASM source rebuilds the bytes ptxas produced for p106/kernels_src/smoke.ptx
 nasm -Werror -f elf64 -I 00-engine/kernels/sm61/ -o "$tmp/smoke.o" 00-engine/kernels/sm61/smoke_sm61.asm
 objcopy -O binary -j .rodata "$tmp/smoke.o" "$tmp/smoke_sm61.bin"

@@ -7,6 +7,9 @@
 ;   gp10x_push_sem_release(rdi = push buffer, rsi = semaphore GPU VA, edx = payload) -> rax
 ;   gp10x_push_sem_acquire_geq(rdi = push buffer, rsi = semaphore GPU VA, edx = value) -> rax
 ;   gp10x_gpfifo_entry(rdi = push buffer GPU VA, esi = length in dwords) -> rax = 64-bit GPFIFO entry
+;   gp10x_fill_cbuf0(rdi = constant bank 0, CPU pointer, rsi = LP_* record): the 0x140-byte area CUDA's driver fills
+;                    before every launch (block and grid sizes, memory windows, stack), so compiled kernels find what
+;                    they read; the kernel's parameters follow at 0x140 (written by the caller)
 ;
 ; Field positions come from qmd_v02_01.inc, generated from NVIDIA's clc1c0qmd.h. The QMD settings are the ones
 ; Mesa's nouveau driver uses on GP100 and later (gp100_compute_setup_launch_desc); the one-time setup follows
@@ -20,7 +23,7 @@ default rel
 %include "gp10x_launch.inc"
 
 global gp10x_fill_qmd, gp10x_push_compute_init, gp10x_push_launch
-global gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry
+global gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry, gp10x_fill_cbuf0
 
 ; QSET base, FIELD, value   (FIELD is a QMD21_ name; NASM expands it to dword, shift, width before counting the
 ; arguments, so the macro takes five; value is a 32-bit register or an immediate)
@@ -218,4 +221,36 @@ gp10x_gpfifo_entry:
     mov     ecx, edi
     and     ecx, ~3
     or      rax, rcx
+    ret
+
+; The reserved area at the start of constant bank 0, as ptxas reads it on sm_61 (p106/docs/cbuf0_layout.md):
+;   0x000/0x100 shared window base low/high   0x004/0x104 local window base low/high
+;   0x008-0x010 block size x, y, z            0x014-0x01c grid size x, y, z
+;   0x020 initial stack pointer               0x028/0x02c grid id   0x030+ environment registers   0x0fc dynamic smem
+; The windows are the ones gp10x_push_compute_init sets (shared 0xfe << 24, local 0xff << 24). The stack pointer starts
+; at the top of the thread's local memory (LP_LOCAL_LOW rounded down to 16): to be confirmed on a P106.
+gp10x_fill_cbuf0:
+    xor     eax, eax
+    mov     ecx, 0x140 / 8
+.z:
+    mov     [rdi + rcx * 8 - 8], rax
+    dec     ecx
+    jnz     .z
+    mov     dword [rdi + 0x000], 0xfe << 24
+    mov     dword [rdi + 0x004], 0xff << 24
+    mov     eax, [rsi + LP_BLOCK_X]
+    mov     [rdi + 0x008], eax
+    mov     eax, [rsi + LP_BLOCK_Y]
+    mov     [rdi + 0x00c], eax
+    mov     eax, [rsi + LP_BLOCK_Z]
+    mov     [rdi + 0x010], eax
+    mov     eax, [rsi + LP_GRID_X]
+    mov     [rdi + 0x014], eax
+    mov     eax, [rsi + LP_GRID_Y]
+    mov     [rdi + 0x018], eax
+    mov     eax, [rsi + LP_GRID_Z]
+    mov     [rdi + 0x01c], eax
+    mov     eax, [rsi + LP_LOCAL_LOW]
+    and     eax, 0xfffff0
+    mov     [rdi + 0x020], eax
     ret

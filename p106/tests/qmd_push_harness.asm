@@ -4,7 +4,7 @@ bits 64
 default rel
 %include "gp10x_launch.inc"
 extern gp10x_fill_qmd, gp10x_push_compute_init, gp10x_push_launch
-extern gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry
+extern gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry, gp10x_fill_cbuf0
 global _start
 section .bss
 alignb 64
@@ -49,6 +49,8 @@ _start:
     je      .acq
     cmp     eax, 6
     je      .gp
+    cmp     eax, 7
+    je      .cb0
     jmp     .bad
 .qmd:
     lea     rdi, [qmdb]
@@ -94,6 +96,13 @@ _start:
     mov     [r14], rax
     add     r14, 8
     add     rbx, 12
+    jmp     .next
+.cb0:                                   ; record 7: an LP record -> the 0x140-byte reserved area
+    mov     rdi, r14
+    mov     rsi, rbx
+    call    gp10x_fill_cbuf0
+    add     r14, 0x140
+    add     rbx, LP_SIZE
     jmp     .next
 .emit:                                  ; rax = end of the words written at [push]
     lea     rsi, [push]

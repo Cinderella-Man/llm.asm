@@ -19,6 +19,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Pascal machine code: corpus of Miner Llama's sm_61 kernels and a learned encoder (`tools/sm61/`) | done 2026-12-02 | [docs/sm61_encoding.md](docs/sm61_encoding.md) |
 | Compiled kernels imported as NASM source, rebuilt byte for byte (`tools/sm61/import_cubin.py`, `00-engine/kernels/sm61/sass_sm61_forms.inc`) | done 2026-12-02 | [docs/sm61_import.md](docs/sm61_import.md) |
 | The engine's host code on the rig's Celeron (no AVX): `qwen35` host, server, CLI, maths, GGUF loader (`tests/check_host_kbl.sh`) | done 2026-12-02 | [docs/host_kbl.md](docs/host_kbl.md) |
+| Pascal launch layer: QMD 2.1, compute setup, launch, semaphores, GPFIFO, constant bank 0, smoke kernel (`tests/check_launch.sh`) | done 2026-12-02 (not yet run on a card) | [docs/launch_gp10x.md](docs/launch_gp10x.md) |
 
 ## How the port works
 
