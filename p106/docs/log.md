@@ -344,7 +344,7 @@ Details: [launch_graph.md](launch_graph.md).
 value, built once, waits between launches, bank 0 reloaded; no waits and skipped patches are refused. **PASS.**
 **What did not work at first:** `NVC1C0_WAIT_FOR_IDLE` was missing from the launch include.
 
-## 2026-12-03 02:40–02:46: a compiled kernel with real data, for the rig
+## 2026-12-03 02:40–02:50: a compiled kernel with real data, for the rig
 
 **What:** module images carry each kernel's name and `gp10x_module_find` looks one up; `tests/fakerm/gp10x_fill_test.asm`
 runs Miner Llama's `fill_kernel<float>` (cubin 124) over 65,536 floats of VRAM and reads every value back. It replaces
