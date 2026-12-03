@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The LA23 timing kernels: generated, assembled, read back by nvdisasm as the instructions and stalls intended, compared
+# with the hazard checker's learned latencies, and run on the fake driver (which runs no kernels: "nothing written").
+# In the build image: OGKM=<open-gpu-kernel-modules 580.178.04> p106/bench/check_timing.sh
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+tmp=$(mktemp -d)
+inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/"
+python3 -I p106/tools/sm61/gen_timing.py "$tmp/timing.asm"
+nasm -f bin $inc -o "$tmp/timing.bin" "$tmp/timing.asm"
+python3 -I - "$tmp/timing.bin" <<'PY'
+import subprocess, sys, re, os
+sys.path.insert(0, "p106/tools/sm61")
+import sass61
+raw = open(sys.argv[1], "rb").read()
+n = 45
+bad = 0
+for k in range(n):
+    code = raw[k * 768: (k + 1) * 768]                  # 21 bundles (672 bytes), at 256-byte steps: 768 apart
+    open("/tmp/k.bin", "wb").write(code[:672])
+    txt = subprocess.run(["nvdisasm", "-b", "SM61", "-hex", "/tmp/k.bin"], capture_output=True, text=True).stdout
+    op = ["IADD", "FFMA", "XMAD"][k // 15]
+    s = k % 15 + 1
+    ins = re.findall(r"/\*[0-9a-f]{4}\*/\s+([A-Z][A-Z0-9_.]*)", txt)
+    words = [int(w, 16) for w in re.findall(r"/\* (0x[0-9a-f]{16}) \*/", txt)]
+    stalls = []
+    for b in range(0, len(words), 4):
+        f, _ = sass61.ctrl_split(words[b])
+        stalls += [sass61.ctrl_decode(x)["stall"] for x in f]
+    chain = [i for i, m in enumerate(ins) if m.split(".")[0] == op]
+    ok = len(chain) == 48 and all(stalls[i] == s for i in chain) and "EXIT" in ins
+    bad += not ok
+    if not ok and bad < 4:
+        print("kernel", k, op, s, "chain", len(chain), "stalls", sorted(set(stalls[i] for i in chain)))
+print(f"nvdisasm reads all {n} kernels as intended: {'yes' if not bad else 'NO (%d differ)' % bad}")
+sys.exit(1 if bad else 0)
+PY
+python3 -I - <<'PY'
+import gzip, json, sys
+sys.path.insert(0, "p106/tools/sm61")
+import sched
+rules = sched.load_rules("p106/tools/sm61/model/sched_rules.json.gz")
+for op, text in [("IADD", "IADD R0, R0, R1"), ("FFMA", "FFMA R0, R0, R1, R2"), ("XMAD", "XMAD R0, R0, R1, R2")]:
+    print(f"the hazard checker's learned distance, {op} -> {op}: {sched.latency(rules, text, op)} cycles "
+          f"(the least ptxas used; the card's own latency is what LA23 measures)")
+PY
+nasm -f elf64 -Werror $inc -o "$tmp/timing.o" "$tmp/timing.asm"
+for f in nvrm_gp10x gp10x_launch; do nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"; done
+nasm -f elf64 -Werror $inc -o "$tmp/host.o" p106/bench/sm61_timing.asm
+ld -static -nostdlib -o "$tmp/sm61_timing" "$tmp/host.o" "$tmp/timing.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+python3 -I scripts/check_isa.py --profile kbl "$tmp/host.o" | head -n 1
+cflags=(-O1 -w -include "$OGKM/src/common/sdk/nvidia/inc/cpuopsys.h")
+for d in src/common/sdk/nvidia/inc kernel-open/common/inc kernel-open/nvidia-uvm src/nvidia/arch/nvalloc/unix/include src/common/inc; do
+    cflags+=(-I "$OGKM/$d")
+done
+gcc "${cflags[@]}" -I p106/tests/headers -o "$tmp/fakerm" p106/tests/fakerm/fakerm.c
+set +e
+"$tmp/fakerm" "$tmp/t.jsonl" "$tmp/sm61_timing" > "$tmp/t.txt"; rc=$?
+set -e
+cat "$tmp/t.txt"
+n=$(grep -c '"ev":"launch"' "$tmp/t.jsonl")
+[ "$rc" = 3 ] && [ "$n" = 45 ] && grep -q "nothing written" "$tmp/t.txt" \
+    && echo "timing: PASS (45 kernels launched on the fake driver, none run, as expected)" \
+    || { echo "timing: FAIL (exit $rc, $n launches)"; exit 1; }
+rm -rf "$tmp"

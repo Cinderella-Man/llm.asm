@@ -25,9 +25,11 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 | 2 | `gp10x_multi_test` | nine cards in one process: one client, one UVM address space, a context per card; a round trip and a launch on each; 64 KiB through all nine with the CPU between |
 | 3 | `gp10x_hop_test` | the CPU-free hop: a host buffer of card *i* shared with card *i*+1 (system-memory duplicate), each card waiting on the one before's semaphore |
 | 4 | `gp10x_fill_test` | one of Miner Llama's compiled kernels run with real data: `fill_kernel<float>` (cubin 124) found by its name in the module image, launched over 65,536 floats of VRAM, and every value read back (on the fake driver the kernel does not run, so the dry run expects "not written") |
-| 5 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
+| 5 | `sm61_timing` | the latency of IADD, FFMA and XMAD on the card, by correctness (QUEUES LA23, [instruction_timing.md](instruction_timing.md)) |
+| 6 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
 
-Step 4 reads back what a compiled kernel computed. The module tests of the fake-driver suite (every kernel of two
+Step 4 reads back what a compiled kernel computed. `run_host_costs.sh` (LA14) is in the kit too, run on its own as
+root ([host_costs.md](host_costs.md)). The module tests of the fake-driver suite (every kernel of two
 cubins launched once) stay out of the kit: they pass zero parameters, which on a card would make kernels read address
 0 and kill the channel.
 

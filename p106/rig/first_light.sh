@@ -120,6 +120,12 @@ if [ -n "${FAKERM:-}" ]; then
 else
     run "a compiled kernel with real data: fill_kernel<float>, 65,536 values read back" "output ok" ./gp10x_fill_test
 fi
+# LA23: the latency of IADD, FFMA, XMAD by correctness (one thread each, its own buffer)
+if [ -n "${FAKERM:-}" ]; then
+    OK_RC=3 run "instruction latencies (dry run: launched, not run)" "nothing written" ./sm61_timing
+else
+    run "instruction latencies: IADD, FFMA, XMAD (QUEUES LA23)" "latency" ./sm61_timing
+fi
 if [ -n "${MODEL:-}" ]; then
     LIMIT=${LOAD_LIMIT:-3600} run "the model on $CARDS cards, every tensor read back: $(basename "$MODEL")" "all verified" \
         ./gp10x_load_test "$MODEL"

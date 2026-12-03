@@ -372,3 +372,13 @@ and at `performance`, restored after), added to the first-light kit and to `chec
 **Tests:** `bench/check_host_costs.sh`: only the Celeron's instructions; every measure runs natively and under the rig's
 CPU model. **PASS.** **What did not work at first:** under qemu the round trip hung: qemu-user creates a thread only
 with `CLONE_SYSVSEM` in the clone flags (upstream's thread pool lacks it too).
+
+## 2026-12-03 03:09–03:15: instruction latencies, ready for the rig (LA23)
+
+**What:** `tools/sm61/gen_timing.py` (45 timing kernels: IADD, FFMA, XMAD chains at stall 1–15, written with the port's
+macros) and `bench/sm61_timing.asm` (runs them, reports each instruction's smallest right stall); in the first-light
+kit and `check_all.sh`. Details: [instruction_timing.md](instruction_timing.md).
+
+**Tests:** `bench/check_timing.sh`: `nvdisasm` reads all 45 kernels as intended; the program launches all 45 on the fake
+driver (not run there). **PASS.** The learned IADD → IADD distance is 2 cycles, the others 6: for the card to settle.
+**What did not work at first:** the check sliced the kernels 1,024 bytes apart instead of 768.
