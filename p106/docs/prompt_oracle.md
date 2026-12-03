@@ -38,6 +38,13 @@ to the requests on both sides. Messages: one system, user turns, assistant turns
 `reasoning_content` and `tool_calls` (which the template renders into later prompts), and tool results with
 `tool_call_id`.
 
+**What the agent check reads back** (`bench/agent_check/common.py`, `StreamStats`, in the public repo): from each
+streamed chunk, `choices[].delta.reasoning_content`, `.content` and `.tool_calls` (by `index`, the function's name and
+arguments arriving in pieces), `finish_reason`, `usage`, and llama.cpp's own `timings` object (`prompt_n`, `prompt_ms`,
+`cache_n`, `predicted_n`, `predicted_ms`), which its tables are built from (prompt tokens, re-read tokens, time to
+first token, generation speed). The port's server must send `timings` with those fields, or the agent check's tables
+lose their columns.
+
 **Upstream's server against that (2026-12-03, `p106/tests/server/probe_upstream_server.py`, run with its mock
 engine, which echoes the rendered prompt):**
 
