@@ -1100,6 +1100,6 @@ agree with the CPU, groups of 1 to 4 tokens per expert and a skipped slot includ
 `mul_mat_vec_f`); `replay_common.inc` holds the steps the replay tests share.
 
 **Found:** both agree with the CPU: the top-k's ids exactly, its weights and the product within 1e-5. 27 instances,
-1,884 launches. Open: no launch reads `ffn_gate_inp` by name; which launch writes the router's logits is for LA54.
+1,884 launches. No launch of the census reads `ffn_gate_inp`: with 4 tokens Miner Llama's F32 router product goes to cuBLAS (`ggml_cuda_should_use_mmvf`: F32 on compute 6.1 at most 3 tokens), whose launches the census does not see; the port can use `mul_mat_vec_f` with 512 rows instead (LA56).
 
 **Tests:** on rig 2 both **PASS** twice, both negative controls refused; no new kernel-log error.

@@ -270,6 +270,12 @@ tokens, within 1e-5 of the sum of its terms' magnitudes. Both passed in both of 
 refused (the top-k's: the CPU leaving out the division by the sum; the product's: the next token's activations). 27
 of the pass's 87 kernel instances replayed, 1,884 of its 2,690 launches (248 of card 0's 342).
 
-Where the router's logits come from is open: no launch of the pass reads `ffn_gate_inp` (F32, 2,560 × 512) by
-name, and the top-k's input buffer is last written, in the census's launch order, by kernels that write other values
-there; LA54's buffer map is to name the writer.
+Where the router's logits come from: no launch of the census reads `ffn_gate_inp` (F32, 2,560 × 512), and no
+recorded launch writes the top-k's input between the last kernel that reads that buffer (launch 28) and the top-k
+(launch 30). Miner Llama's dispatch explains it: `ggml_cuda_should_use_mmvf` takes an F32 product on compute 6.1 only
+for at most 3 tokens, and a verify pass has 4, so the router's product goes to cuBLAS's SGEMM. cuBLAS reaches the
+driver through `cuGetProcAddress`, which `launch_log.c` does not interpose, so those launches (one or more a layer)
+are not in the census's 2,690. The port does not need cuBLAS for it: Miner Llama's own `mul_mat_vec_f` with 4 tokens
+(launch 46's kernel) computes the same product with 512 rows, in another summation order, so the logits may differ in
+their last bits; QUEUES LA56 checks that (and a census that also logs `cuGetProcAddress`'s launches confirms what
+cuBLAS ran).
