@@ -9,8 +9,8 @@ The census keeps kernel names with the build's hashes taken out (census_table.no
 exact name from the cubin's .text sections (the one whose normalised form is the census's), as the module loader
 finds kernels by it.
 
-Defines RB_NAME (a db string), RB_GRID_X/Y/Z, RB_BLOCK_X/Y/Z, RB_SMEM, RB_BYTES, RB_NREL, RB_REL<i>_OFF and a comment
-per relocation, and the label rb_block (the bytes).
+Defines RB_GRID_X/Y/Z, RB_BLOCK_X/Y/Z, RB_SMEM, RB_BYTES, RB_NREL, RB_REL<i>_OFF and a comment per relocation,
+RB_W32_<offset> for every 4-byte word of the block (unsigned), and the labels rb_name and rb_block (the bytes).
 """
 import gzip
 import os
@@ -46,6 +46,8 @@ def main():
                    f'%define RB_GRID_X {gx}', f'%define RB_GRID_Y {gy}', f'%define RB_GRID_Z {gz}',
                    f'%define RB_BLOCK_X {bx}', f'%define RB_BLOCK_Y {by}', f'%define RB_BLOCK_Z {bz}',
                    f'%define RB_SMEM {c[5]}', f'%define RB_BYTES {len(raw)}', f'%define RB_NREL {len(rel)}']
+            for o in range(0, len(raw) - 3, 4):        # every 4-byte word, for a test to size its buffers from
+                out.append(f"%define RB_W32_{o} {int.from_bytes(raw[o:o + 4], 'little')}")
             for i, r in enumerate(rel):
                 off, _, target = r.partition(":")
                 out.append(f"%define RB_REL{i}_OFF {off}    ; {target}")

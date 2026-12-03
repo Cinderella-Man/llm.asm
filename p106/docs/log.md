@@ -1007,3 +1007,13 @@ fused pointer pack moved with the vector) and checks every value bit for bit.
 
 **Tests:** on rig 2 the five replay tests **PASS** (the add and multiply twice each); the add's negative control
 refused; no kernel-log error.
+
+## 2026-12-03 11:03–11:06: the BF16 product's four instances
+
+**What:** `replay_block.py` defines every 4-byte word of the block; the BF16 replay test sizes its buffers from them
+and the kit builds it for launches 2, 5, 10 and 22.
+
+**Found:** all four instances agree with the CPU. Eight of the pass's 87 kernel instances replayed, 796 of its 2,690
+launches.
+
+**Tests:** on rig 2 the three new builds **PASS** twice each, launch 2 again; no kernel-log error.

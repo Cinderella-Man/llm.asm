@@ -187,3 +187,10 @@ broadcast over its rows, the fused pointer pack at offset 144 moved too): all 19
 and `mulss`, in both of two runs each; the negative control (the CPU taking the vector's next value) refused at float 0.
 With the norm, the BF16 product and the SiLU passing again in the same minute, five launch kinds of a verify pass now
 run on the port from Miner Llama's own parameter blocks.
+
+**The BF16 product's other instances (11:04, rig 2, kit `f27c620c`):** the replay test now takes its shape from the
+census's block (`replay_block.py` defines every 4-byte word; the test checks at assembly time that the rows and columns
+are contiguous), so the same test replays launches 5 (`<8, 4, 4>`, `blk.0.hc_attn_up`, 10,240 rows of 320 weights),
+10 (`<128, 2, 4>`, `blk.0.ssm_alpha`, 48 rows of 2,560) and 22 (`<128, 1, 4>`, `blk.0.hc_attn_inject`, 4 rows of
+10,240): every sum within 1e-5 of the CPU's, in both of two runs each. That makes eight of the verify pass's 87 kernel
+instances replayed from the census, covering 796 of its 2,690 launches (113 of card 0's 342).

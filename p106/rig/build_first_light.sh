@@ -91,6 +91,15 @@ python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" 
 nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
 ld -static -nostdlib -o "$kit/gp10x_replay_mmv_test" "$tmp/rmtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# and the family's other instances in the pass (launches 5, 10 and 22: other group widths and rows a group)
+for i in 5 10 22; do
+    python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz $i \
+        --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_mmv${i}_block.inc"
+    nasm -f elf64 -Werror $inc -I "$tmp/" -DREPLAY_INC="\"replay_mmv${i}_block.inc\"" -o "$tmp/rm$i.o" \
+        p106/tests/fakerm/gp10x_replay_mmv_test.asm
+    ld -static -nostdlib -o "$kit/gp10x_replay_mmv${i}_test" "$tmp/rm$i.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+        "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+done
 # and launch 4, the SiLU (unary_op_kernel<&op_silu, float>, its name taken from the cubin: the census drops the hashes)
 c=llama-server.51
 python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 4 \

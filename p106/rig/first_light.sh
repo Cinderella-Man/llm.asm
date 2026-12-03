@@ -130,6 +130,10 @@ if [ -n "${FAKERM:-}" ]; then
         "was not written" ./gp10x_replay_test
     OK_RC=3 run "a launch replayed from the census: mul_mat_vec_bf16_pascal (dry run: launched, output not checked)" \
         "was not written" ./gp10x_replay_mmv_test
+    for i in 5 10 22; do
+        OK_RC=3 run "a launch replayed from the census: BF16 product, launch $i (dry run)" "was not written" \
+            ./gp10x_replay_mmv${i}_test
+    done
     OK_RC=3 run "a launch replayed from the census: the SiLU (dry run: launched, output not checked)" \
         "was not written" ./gp10x_replay_silu_test
     for op in add mul; do
@@ -147,6 +151,10 @@ else
         "replay ok" ./gp10x_replay_test
     run "a launch replayed from the census: the BF16 product with Miner Llama's own parameter block, against the CPU" \
         "replay ok" ./gp10x_replay_mmv_test
+    for i in 5 10 22; do
+        run "a launch replayed from the census: BF16 product, launch $i, against the CPU" "replay ok" \
+            ./gp10x_replay_mmv${i}_test
+    done
     run "a launch replayed from the census: the SiLU with Miner Llama's own parameter block, against the CPU" \
         "replay ok" ./gp10x_replay_silu_test
     for op in add mul; do

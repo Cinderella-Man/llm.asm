@@ -4,7 +4,9 @@
 ; parameter block exactly as the census recorded it (replay_mmv_block.inc, from replay_verify_pass.tsv.gz by
 ; replay_block.py), only its three pointers moved to this test's buffers: the weights blk.0.hc_attn_down (offset 0),
 ; the activations y (8) and dst (24). The census's values: 320 rows of 1,280 16-byte chunks (10,240 BF16 weights a
-; row), 4 token columns 2,560 float4 apart, dst columns 320 floats apart. Inputs: the weights the upper halves of
+; row), 4 token columns 2,560 float4 apart, dst columns 320 floats apart. Built with -DREPLAY_INC='"<include>"' it
+; replays any instance of the kernel family with contiguous rows and columns: the shape comes from the block (the kit
+; does launches 5, 10 and 22 too: G 8, 128 and 128 lanes a group, 4, 2 and 1 rows a group). Inputs: the weights the upper halves of
 ; floats uniform in [-1, 1), the activations uniform in [-1, 1). The CPU computes each of the 1,280 sums in double;
 ; each output must be within 1e-5 of the sum of its terms' magnitudes from it.
 ; Exit 0 and "replay ok ..." on a card; exit 3 and "... not written" when nothing ran (the fake GPU); 1 otherwise.
@@ -15,7 +17,10 @@ default rel
 
 %include "gp10x_launch.inc"
 %include "nvrm_gp10x.inc"
-%include "replay_mmv_block.inc"
+%ifndef REPLAY_INC
+%define REPLAY_INC "replay_mmv_block.inc"
+%endif
+%include REPLAY_INC
 
 %if RB_NREL != 3 || RB_REL0_OFF != 0 || RB_REL1_OFF != 8 || RB_REL2_OFF != 24
 %error "replay_mmv_block.inc is not the BF16 product this test checks (the weights at 0, y at 8, dst at 24)"
@@ -27,9 +32,13 @@ extern gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel, gp10x_module_fi
 extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
 extern test_module
 
-%define K           10240                       ; weights a row (nchunks x 8)
-%define NR          320                         ; rows
-%define T           4                           ; token columns
+; the shape from the census's block: nrows @32, nchunks @36, stride_row @40, stride_col_y4 @44, stride_col_dst @48
+%define NR          RB_W32_32                   ; rows
+%define K           (RB_W32_36 * 8)             ; weights a row (nchunks x 8)
+%define T           4                           ; token columns (the kernels' T: every census instance has 4)
+%if RB_W32_40 != RB_W32_36 || RB_W32_44 != 2 * RB_W32_36 || RB_W32_48 != RB_W32_32
+%error "the census's strides are not contiguous rows and columns, which this test lays its buffers out as"
+%endif
 %define N           (T * NR)                    ; outputs
 %define NY          (T * K)                     ; activations
 %define NWB         (NR * K * 2)                ; weight bytes (BF16)
@@ -42,7 +51,7 @@ extern test_module
 
 section .rodata
 s_fail:     db "replay test failed at step ", 0
-s_ok:       db "replay ok: mul_mat_vec_bf16_pascal with the census's parameter block, 1280 sums within 1e-5 of the CPU", 10, 0
+s_ok:       db "replay ok: mul_mat_vec_bf16_pascal with the census's parameter block, every sum within 1e-5 of the CPU", 10, 0
 s_unrun:    db "replay launched; its output was not written (no card ran it)", 10, 0
 s_bad:      db "replay output differs from the CPU's at float ", 0
 s_got:      db ": got ", 0

@@ -163,7 +163,8 @@ embeddings in its layout: 117 and 977):
 **Replayed on the port (LA55):** five launch kinds of the pass, Miner Llama's `rms_norm_f32`,
 `mul_mat_vec_bf16_pascal`, the SiLU and the broadcast add and multiply, launched by the port's own driver with these
 blocks (only their pointers moved), each output against a CPU reference (the add and multiply bit for bit): all pass
-on rig 2 ([first_light.md](first_light.md)). `replay_block.py` makes any launch of
+on rig 2 ([first_light.md](first_light.md)). With the BF16 product's four instances that is eight of the pass's 87
+kernel instances, 796 of its 2,690 launches. `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
