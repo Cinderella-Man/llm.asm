@@ -310,9 +310,18 @@ inputs are not given); the hazard check asserts the recorded baseline (at most 9
 **Tests:** on the build host: 11 checks passed in one run (about 3.5 minutes; the kernel table is the slowest at
 136 s), and the hazard baseline on its own: 910 findings, as recorded. **PASS.**
 
-## 2026-12-03 02:27–02:31: the kernels by family and operation
+## 2026-12-03 02:26–02:28: the kernels by family and operation
 
 **What:** `tools/sm61/kernel_families.py` and `docs/tables/kernel_families.tsv`: Miner Llama's 10,075 compiled kernels in
 927 families, each with the Flash-Next operation it serves, its instantiations, cubins and largest resources. Details:
 [kernel_families.md](kernel_families.md). **Checked:** the families add up to all 10,075 kernels; 9,164 serve the
 graph's operations. The census on the rig (LA03) will say which instantiations run.
+
+## 2026-12-03 02:29–02:34: the sampler's random draws
+
+**What:** `00-engine/kernels/sm61/gp10x_rng.asm`: MT19937, libstdc++'s uniform double draw cast to float, and Miner
+Llama's position-keyed seeding, so the port hands its cards the same random numbers Miner Llama does. Details:
+[sampler_draws.md](sampler_draws.md).
+
+**Tests:** `tests/rng/check_rng.sh`: 650,622 values identical to libstdc++ and Miner Llama's functions; dropping the
+low generator output is refused. **PASS** on the first run.
