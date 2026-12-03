@@ -38,5 +38,21 @@ to the requests on both sides. Messages: one system, user turns, assistant turns
 `reasoning_content` and `tool_calls` (which the template renders into later prompts), and tool results with
 `tool_call_id`.
 
+**Upstream's server against that (2026-12-03, `p106/tests/server/probe_upstream_server.py`, run with its mock
+engine, which echoes the rendered prompt):**
+
+| Request part | Upstream's server |
+|---|---|
+| the preset's sampling fields, streaming with usage, a system message, past `reasoning_content`, `tools`, past `tool_calls` | accepted |
+| `max_tokens` 32,768 (the agent check's) | refused: its limit is 2,048 |
+| a tool result (role `tool`, `tool_call_id`) | refused |
+| a body of 64 KiB or more | refused (413); the agent check's requests reach 85 KB (median 16.5 KB, 7 of 334 over 64 KiB), and long sessions at 131,072 tokens of context grow far past that |
+| the tool definitions, past tool calls, past reasoning | accepted but not in the prompt |
+| the generation prompt | ends `<think>\n\n</think>\n\n` (a non-thinking reply); Miner Llama's leaves the think block open for the model |
+
+So the port's server is upstream's HTTP and streaming machinery with a new request layer: the tool role and fields,
+larger limits, and Flash-Next's own template rendered as the oracle renders it. All 334 recorded requests are refused
+by upstream's server as it stands (327 with 400, 7 with 413).
+
 **What it does not cover yet:** the server's handling of a request's `reasoning_effort`, media content and response
 formats (none in the agent check), and streaming (partial parses while the reply grows).

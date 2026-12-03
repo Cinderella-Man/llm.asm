@@ -628,3 +628,14 @@ caught. **PASS.** **What did not work at first:** three structs derive from anot
 mmvqp_args`), one enum lives in `ggml.h` outside the CUDA folder, and one field is a bare `unsigned`. My first control
 (one `int` of `dmt_args` widened) was accepted: the struct's tail padding absorbs it, so its size stays 80; the control
 adds two fields now, and the doc says what size equality cannot see.
+
+## 2026-12-03 05:29–05:33: upstream's HTTP server against the agent check's requests (LA42)
+
+**What:** `p106/tests/server/probe_upstream_server.py`: upstream's server, run with its mock engine (which echoes the
+rendered prompt), given one synthetic request per field and shape the agent check uses. Details:
+[prompt_oracle.md](prompt_oracle.md), "Upstream's server against that".
+
+**Found:** it refuses `max_tokens` 32,768 (limit 2,048), tool results (role `tool`) and bodies of 64 KiB or more; it
+accepts tools, past tool calls and past reasoning but leaves them out of the prompt; and its generation prompt closes
+the think block. All 334 recorded agent-check requests are refused as it stands (327 with 400, 7 with 413). **What did
+not work at first:** my first reading blamed `tool_calls` for a refusal that came from the `tool` turn after it.
