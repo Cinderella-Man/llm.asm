@@ -36,6 +36,17 @@ cat "$tmp/out.txt"
 python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/log.jsonl" "$tmp/out.txt" "$OGKM" "$tmp/smoke.bin" || fail=1
 cp "$tmp/log.jsonl" "${FAKERM_LOG:-/dev/null}" 2>/dev/null
 
+# several cards in one process: the rigs' nine, and three (the smallest count the project supports)
+for n in 9 3; do
+    echo "== $n cards"
+    nasm -f elf64 -Werror $inc -DN_CARDS=$n -o "$tmp/multi.o" p106/tests/fakerm/gp10x_multi_test.asm
+    ld -static -nostdlib -o "$tmp/multi" "$tmp/multi.o" "$tmp/nvrm.o" "$tmp/launch.o" "$tmp/smoke.o"
+    FAKERM_CARDS=$n "$tmp/fakerm" "$tmp/multi.jsonl" "$tmp/multi" > "$tmp/multi.txt"
+    cat "$tmp/multi.txt"
+    python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/multi.jsonl" "$tmp/multi.txt" "$OGKM" "$tmp/smoke.bin" --multi $n || fail=1
+done
+build 00-engine/kernels/sm61/nvrm_gp10x.asm "$tmp/test" || exit 1
+
 # negative controls: each must be refused (fakerm exits non-zero)
 neg() {     # neg <name> <expected violation text> <perl substitution on nvrm_gp10x.asm | "ampere">
     if [ "$3" = ampere ]; then src=00-engine/kernels/sm86/dense/nvrm.asm
@@ -58,6 +69,23 @@ neg "the 610 driver's channel parameters" "NV_CHANNEL_ALLOC_PARAMS is 368" 's/%i
 neg "USERD's in-page offset ignored" "timeout" 's/    add     rax, r13\n//'
 neg "client USERD memory (the Ampere way)" "hUserdMemory set" 's/(    mov     eax, \[rbx \+ GPU_GPFIFO_HMEM\]\n    mov     \[rdx \+ NVCHAN_HOBJ_BUF\], eax\n)/$1    mov     [rdx + NVCHAN_HUSERD_MEM], eax\n/'
 neg "an asynchronous subcontext" "SYNC" 's/NVCTXSHARE_FLAGS\], 0 /NVCTXSHARE_FLAGS], CTXSHARE_FLAGS_ASYNC /'
+negm() {    # negm <name> <expected text> <perl substitution>: the nine-card test on a mutated layer
+    perl -0pe "$3" 00-engine/kernels/sm61/nvrm_gp10x.asm > "$tmp/mut.asm"
+    cmp -s "$tmp/mut.asm" 00-engine/kernels/sm61/nvrm_gp10x.asm && { echo "FAIL  negative control $1: the mutation changed nothing"; fail=1; return; }
+    nasm -f elf64 -Werror $inc -o "$tmp/nvrm_m.o" "$tmp/mut.asm" || { echo "FAIL  negative control $1 did not build"; fail=1; return; }
+    nasm -f elf64 -Werror $inc -DN_CARDS=9 -o "$tmp/multi.o" p106/tests/fakerm/gp10x_multi_test.asm
+    ld -static -nostdlib -o "$tmp/negm" "$tmp/multi.o" "$tmp/nvrm_m.o" "$tmp/launch.o" "$tmp/smoke.o"
+    if FAKERM_CARDS=9 FAKERM_TIMEOUT=5 "$tmp/fakerm" "$tmp/neg.jsonl" "$tmp/negm" > "$tmp/neg.out" 2>&1; then
+        echo "FAIL  negative control $1 was accepted"; fail=1
+    elif grep -q "$2" "$tmp/neg.jsonl" "$tmp/neg.out"; then
+        why=$(grep -m1 -o "\"what\":\"[^\"]*" "$tmp/neg.jsonl" | cut -c9-)
+        echo "ok    negative control $1 refused: ${why:-$(head -n 1 "$tmp/neg.out")}"
+    else
+        echo "FAIL  negative control $1 refused for another reason: $(grep -m1 violation "$tmp/neg.jsonl")"; fail=1
+    fi
+}
+negm "nine cards sharing one high VA window" "overlaps one at" 's/    shl     rax, 36\n/    shl     rax, 0\n/'
+negm "every card's device file taken from the last card opened" "mapped through" 's/    call    build_dev_path              ; P106/    nop                                 ; P106/'
 neg "the copy engine's launch at a wrong method" "undefined\|not handled\|timeout\|mismatch" 's/%define NVC1B5_LAUNCH_DMA                       0x0300/%define NVC1B5_LAUNCH_DMA                       0x0304/'
 rm -rf "$tmp"
 [ $fail = 0 ] && echo "check_fakerm: all passed" || echo "check_fakerm: FAILED"

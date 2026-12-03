@@ -5,8 +5,9 @@ the way llm.asm's Ampere layer does for the 610 driver: it creates the driver ob
 creates a compute and a copy channel, and submits work by writing `GPPut`. Without a card it was run against a fake
 driver and GPU front end built on NVIDIA's own headers (`p106/tests/fakerm/`): a 64 KiB round trip through VRAM on
 the copy engine and a QMD launch of the smoke kernel complete, every driver call and every method passes NVIDIA's
-definitions for a Pascal card, and six layers with a known Pascal mistake are each refused. The first run on a P106
-is QUEUES row LA13.
+definitions for a Pascal card, and the same holds for nine cards (and three) in one process, with 64 KiB handed from
+card to card through all nine. Eight layers with a known mistake are each refused. The first run on a P106 is
+QUEUES row LA13.
 
 ## What differs from the Ampere layer
 
@@ -25,6 +26,23 @@ reasons, from NVIDIA's driver source at 580.178.04 (`src/nvidia/src/kernel/gpu/f
 | context share `SUBCONTEXT_ASYNC` | `SUBCONTEXT_SYNC` (subcontext 0) | Pascal has no subcontexts |
 | QMD 3.0 with a full program address (`gpu_fill_qmd_base`) | QMD 2.1 with a 32-bit `PROGRAM_OFFSET` from `SET_PROGRAM_REGION`: a 16 MiB code arena in VRAM, CPU-mapped at its GPU address, is the region | Pascal's QMD; launches use `gp10x_fill_qmd` ([launch_gp10x.md](launch_gp10x.md)) |
 | compute setup with Ampere's methods | `gp10x_push_compute_init`: local memory (16 MiB, 1 MiB a SM, enough for 16 SMs), windows, program region, SPA version | Mesa's GP100 setup |
+
+## Several cards in one process (added 2026-12-03 01:21)
+
+Upstream's layer drives one card: one context (`g_gpu`), one client, fixed VA windows. Flash-Next needs all nine
+cards (any count from 3 to 12 for other rigs), so the Pascal layer does it as CUDA does:
+
+- **one client and one UVM address space** for all cards, opened by the first `gpu_init`; each later `gpu_init(i)`
+  adds card *i*'s device objects, channels and memory under that client and registers the card, its address space
+  and its channels in the same UVM address space;
+- **a context per card** (`g_gpus`, up to `GPU_MAX_CARDS` = 12); `gpu_init(i)` and `gpu_select(i)` make card *i* the
+  one the other calls act on (`g_gpu_cur`);
+- **VA windows per card:** the low window (CPU-mapped memory, under 40 bits) 4 GiB apart, the high window 64 GiB
+  apart. Both matter: CPU-mapped memory sits at the same CPU and GPU address, so two cards' low windows must not
+  meet, and all cards' UVM external ranges live in one address space, so the high windows must not meet either;
+- **each card's own device file:** a mapping through `/dev/nvidia<minor>` takes the selected card's minor every time
+  (upstream built the path once, at init, which is the last card opened once several are);
+- cards are numbered in PCI order, as upstream does; the driver's own numbering (minors, device instances) may differ.
 
 The rest is upstream's code unchanged: opening the devices, the root client, UVM, the card by PCI address, device,
 subdevice, the virtual memory object, the UVM-managed address space, the channel group and its schedule, memory
@@ -74,7 +92,9 @@ OGKM=/path/to/ogkm-580.178.04 p106/tests/fakerm/check_fakerm.sh
 | methods | all 49 defined by the Pascal class headers (26 kinds: host semaphores and `SET_OBJECT`; the copy engine's offsets, length and launch; compute's local memory, windows, program region, SPA version and the two launch methods) |
 | copies | 65,536 bytes system memory to VRAM and back, pitch layout, non-pipelined; the program finds the bytes intact |
 | launch | QMD 2.1 decoded by NVIDIA's macros: program in the code arena at the smoke kernel's first bytes, grid 2 × 64 threads, 8 registers, one barrier, constant bank 0 (0x150 bytes) with block, grid, windows and both parameters, release0 one word |
-| host ISA | `nvrm_gp10x.o`: 1,196 instructions, none outside the Kaby Lake Celeron's |
+| host ISA | `nvrm_gp10x.o`: 1,259 instructions (with several cards), none outside the Kaby Lake Celeron's |
+| nine cards (`gp10x_multi_test.asm`, `FAKERM_CARDS=9`) | exit 0, "cards ok: 9", "chain ok"; 0 violations; one client, one UVM address space with 9 GPUs, 9 VA spaces and 18 channels; cards opened in PCI order while the fake driver numbers them the other way round; per card a round trip through VRAM (CPU-mapped on odd cards, so mapped through each card's device after all are open) and one launch with the card's own parameters; 64 KiB handed through all nine cards' VRAM with the CPU between neighbours arrives intact; 36 copies, 72 semaphore releases |
+| three cards (`-DN_CARDS=3`, `FAKERM_CARDS=3`) | the same, all checks passed |
 
 **Negative controls** (each a layer with one known mistake; each must be refused):
 
@@ -86,6 +106,11 @@ OGKM=/path/to/ogkm-580.178.04 p106/tests/fakerm/check_fakerm.sh
 | client USERD memory (the Ampere way) | `hUserdMemory` set |
 | an asynchronous subcontext | context share flags 1 |
 | the copy engine's launch at a wrong method | the program's copy check fails |
+| nine cards sharing one high VA window | UVM: an external range overlaps another in the same address space |
+| every card's device file taken from the last card opened | card 1's VRAM mapped through card 8's device file |
+
+The fake models three things for several cards: device instances per client, maps only through the object's own
+card's device, and UVM external ranges that must not overlap within one address space.
 
 ## What the fake cannot show
 

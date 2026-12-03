@@ -103,7 +103,7 @@ static int wr(uint64_t addr, const void *buf, size_t n) { return pwrite(memfd, b
 // ---------------------------------------------------------------- fake descriptors
 enum { FD_NONE, FD_CTL, FD_UVM, FD_DEV };
 #define FD_BASE 900
-#define FD_MAX 64
+#define FD_MAX 256
 static struct { int kind; int minor; int registered; NvHandle pend_mem; NvU64 pend_len; NvU64 pend_inpage; int pend; } fds[FD_MAX];
 
 static int fake_fd(int fd) { return fd >= FD_BASE && fd < FD_BASE + FD_MAX && fds[fd - FD_BASE].kind != FD_NONE; }
@@ -120,6 +120,7 @@ struct obj {
     NvU64 ring_va; NvU32 ring_entries; NvU32 chid; uint64_t userd_cpu; NvU32 get; NvU32 dw; int blocked;
     NvU32 subch_cls[8]; NvHandle ctxshare, hvaspace;
     int uvm_registered;
+    int card;                                             // the card (index in PCI order) the object belongs to
 };
 static struct obj objs[MAXOBJ];
 static int nobj;
@@ -134,7 +135,7 @@ static struct obj *find(NvHandle h) {
 
 // GPU virtual mappings (NV_ESC_RM_MAP_MEMORY_DMA)
 #define MAXMAP 256
-static struct { uint64_t va, len; NvHandle mem; } gmaps[MAXMAP];
+static struct { uint64_t va, len; NvHandle mem; int card; } gmaps[MAXMAP];
 static int ngmap;
 
 static const char *cls_name(NvU32 c) {
@@ -175,7 +176,19 @@ static int pascal_parent_ok(NvU32 cls, NvU32 pcls) {
 }
 
 static const NvU8 fake_uuid[16] = {0x11, 0x06, 0x09, 0x00, 0xde, 0xad, 0xbe, 0xef,
-                                   0x50, 0x31, 0x30, 0x36, 0x00, 0x00, 0x00, 0x01};
+                                   0x50, 0x31, 0x30, 0x36, 0x00, 0x00, 0x00, 0x00};
+
+// the cards (FAKERM_CARDS, default 1). Card k in PCI order sits on bus k + 1; the driver numbers devices the other
+// way round (minor and device instance ncards-1-k), so a layer that takes the driver's order for PCI order shows.
+static int ncards = 1;
+static int card_minor(int k) { return ncards - 1 - k; }
+static NvU32 card_gpuid(int k) { return 0x1000 + 0x100 * (NvU32)k; }
+static void card_uuid(int k, NvU8 *u) { memcpy(u, fake_uuid, 16); u[15] = (NvU8)k; }
+static int uuid_card(const NvU8 *u) {
+    for (int k = 0; k < ncards; k++) { NvU8 x[16]; card_uuid(k, x); if (!memcmp(x, u, 16)) return k; }
+    return -1;
+}
+static int is_client(NvHandle h);
 
 #define CHECK_SIZE(type) \
     do { if (o21.paramsSize != sizeof(type)) { \
@@ -198,7 +211,8 @@ static NvU32 rm_alloc(uint64_t arg) {
     o.parent = o21.hObjectParent;
     if (o21.hClass == NV01_ROOT_CLIENT) {
         if (o21.hRoot != 0 || o21.hObjectParent != 0) violation("root client with a parent");
-        o.h = 0xc1d00001;
+        o.h = 0xc1d00001 + (NvHandle)nobj;
+        o.card = -1;
         goto add;
     }
     if (!find(o21.hRoot) || find(o21.hRoot)->cls != NV01_ROOT_CLIENT) {
@@ -207,6 +221,7 @@ static NvU32 rm_alloc(uint64_t arg) {
     }
     if (!parent) { violation("%s: unknown parent 0x%x", cls_name(o21.hClass), o21.hObjectParent);
                    status = NV_ERR_INVALID_OBJECT_PARENT; goto done; }
+    o.card = parent->card;
     int ok = pascal_parent_ok(o21.hClass, parent->cls);
     if (ok < 0) { violation("class 0x%x %s does not exist on a GP10x card", o21.hClass, cls_name(o21.hClass));
                   status = NV_ERR_INVALID_CLASS; goto done; }
@@ -215,9 +230,14 @@ static NvU32 rm_alloc(uint64_t arg) {
     switch (o21.hClass) {
     case NV01_DEVICE_0:
         CHECK_SIZE(NV0080_ALLOC_PARAMETERS);
-        logj("{\"ev\":\"alloc_params\",\"cls\":\"%s\",\"deviceId\":%u,\"hClientShare\":%u,\"vaMode\":%u}",
-             cls_name(o.cls), u.dev.deviceId, u.dev.hClientShare == o21.hRoot, u.dev.vaMode);
-        if (u.dev.deviceId != 0) violation("deviceId %u, the GPU's deviceInstance is 0", u.dev.deviceId);
+        if (u.dev.deviceId >= (NvU32)ncards) { violation("deviceId %u: no such device instance", u.dev.deviceId);
+                                              status = NV_ERR_INVALID_ARGUMENT; goto done; }
+        o.card = ncards - 1 - (int)u.dev.deviceId;
+        for (int i = 0; i < nobj; i++)
+            if (objs[i].cls == NV01_DEVICE_0 && objs[i].card == o.card && objs[i].parent == o21.hObjectParent) {
+                violation("device instance %u allocated twice", u.dev.deviceId); status = NV_ERR_STATE_IN_USE; goto done; }
+        logj("{\"ev\":\"alloc_params\",\"cls\":\"%s\",\"deviceId\":%u,\"card\":%d,\"hClientShare\":%u,\"vaMode\":%u}",
+             cls_name(o.cls), u.dev.deviceId, o.card, u.dev.hClientShare == o21.hRoot, u.dev.vaMode);
         break;
     case NV20_SUBDEVICE_0:
         CHECK_SIZE(NV2080_ALLOC_PARAMETERS);
@@ -304,8 +324,10 @@ static NvU32 rm_control(uint64_t arg) {
         if (p.paramsSize != want) break;
         if (ocls != NV01_ROOT_CLIENT) { status = NV_ERR_NOT_SUPPORTED; break; }
         rd(p.params, &q, sizeof q);
-        if (q.gpuId != 0x100) { status = NV_ERR_INVALID_ARGUMENT; break; }
-        q.deviceInstance = 0;
+        int k = -1;
+        for (int c = 0; c < ncards; c++) if (card_gpuid(c) == q.gpuId) k = c;
+        if (k < 0) { status = NV_ERR_INVALID_ARGUMENT; break; }
+        q.deviceInstance = (NvU32)card_minor(k);
         q.subDeviceInstance = 0;
         wr(p.params, &q, sizeof q);
         break;
@@ -324,7 +346,7 @@ static NvU32 rm_control(uint64_t arg) {
         if (((q.flags >> LO(NV2080_GPU_CMD_GPU_GET_GID_FLAGS_FORMAT)) & 3) != NV2080_GPU_CMD_GPU_GET_GID_FLAGS_FORMAT_BINARY)
             violation("GID not binary");
         q.length = 16;
-        memcpy(q.data, fake_uuid, 16);
+        card_uuid(o->card, q.data);
         wr(p.params, &q, sizeof q);
         break;
     }
@@ -350,7 +372,7 @@ static NvU32 rm_control(uint64_t arg) {
         violation("control 0x%x params %u bytes, NVIDIA's struct is %u", p.cmd, p.paramsSize, want);
         status = NV_ERR_INVALID_PARAM_STRUCT;
     }
-    if (p.hClient != 0xc1d00001) { violation("control with hClient 0x%x", p.hClient); status = NV_ERR_INVALID_CLIENT; }
+    if (!is_client(p.hClient)) { violation("control with hClient 0x%x", p.hClient); status = NV_ERR_INVALID_CLIENT; }
     p.status = status;
     wr(arg, &p, sizeof p);
     logj("{\"ev\":\"control\",\"cmd\":%u,\"on\":\"%s\",\"size\":%u,\"status\":%u}", p.cmd, cls_name(ocls), p.paramsSize,
@@ -365,11 +387,14 @@ static NvU32 rm_map_memory(uint64_t arg) {
     struct obj *m = find(p.params.hMemory), *d = find(p.params.hDevice);
     int f = p.fd - FD_BASE;
     if (!d || d->cls != NV01_DEVICE_0) { violation("map: hDevice is not the device"); status = NV_ERR_INVALID_OBJECT_HANDLE; }
+    else if (m && m->card != d->card) { violation("map: object of card %d with the device of card %d", m->card, d->card);
+                                        status = NV_ERR_INVALID_OBJECT_HANDLE; }
     else if (!m) { violation("map: unknown hMemory"); status = NV_ERR_INVALID_OBJECT_HANDLE; }
     else if (!fake_fd(p.fd)) { violation("map: fd %d is not an nvidia descriptor", p.fd); status = NV_ERR_INVALID_ARGUMENT; }
     else if (m->cls == PASCAL_CHANNEL_GPFIFO_A) {
         // kchannelMap_IMPL: USERD, offset + length within the 512-byte USERD, through the device's descriptor
         if (fds[f].kind != FD_DEV) violation("USERD map through a non-device descriptor");
+        else if (fds[f].minor != card_minor(m->card)) violation("USERD of card %d mapped through /dev/nvidia%d", m->card, fds[f].minor);
         if (p.params.offset + p.params.length > 0x200 || p.params.length == 0) {
             violation("USERD map offset %llu length %llu", (unsigned long long)p.params.offset,
                       (unsigned long long)p.params.length);
@@ -383,6 +408,8 @@ static NvU32 rm_map_memory(uint64_t arg) {
     } else if (m->cls == NV01_MEMORY_SYSTEM || m->cls == NV01_MEMORY_LOCAL_USER) {
         if (m->cls == NV01_MEMORY_SYSTEM && fds[f].kind != FD_CTL) violation("system memory map through a device fd");
         if (m->cls == NV01_MEMORY_LOCAL_USER && fds[f].kind != FD_DEV) violation("VRAM map through nvidiactl");
+        if (m->cls == NV01_MEMORY_LOCAL_USER && fds[f].kind == FD_DEV && fds[f].minor != card_minor(m->card))
+            violation("VRAM of card %d mapped through /dev/nvidia%d", m->card, fds[f].minor);
         if (p.params.offset || p.params.length != m->size) violation("map of part of a memory object");
         fds[f].pend = 1; fds[f].pend_mem = m->h; fds[f].pend_inpage = 0; fds[f].pend_len = p.params.length;
         p.params.pLinearAddress = (NvP64)0x7f0000000000ull;
@@ -404,10 +431,14 @@ static NvU32 rm_map_dma(uint64_t arg) {
     else if (((p.flags >> LO(NVOS46_FLAGS_DMA_OFFSET_FIXED)) & 1) != NVOS46_FLAGS_DMA_OFFSET_FIXED_TRUE) { violation("map dma without a fixed offset"); status = NV_ERR_INVALID_ARGUMENT; }
     else if (p.length != m->size || p.offset) { violation("map dma of part of an object"); status = NV_ERR_INVALID_ARGUMENT; }
     else if (p.dmaOffset + p.length > (1ull << 49)) { violation("GPU VA beyond 49 bits"); status = NV_ERR_INVALID_ARGUMENT; }
+    else if (m->card != dma->card) { violation("map dma: memory of card %d into card %d's VA space", m->card, dma->card);
+                                     status = NV_ERR_INVALID_ARGUMENT; }
     else {
         for (int i = 0; i < ngmap; i++)
-            if (p.dmaOffset < gmaps[i].va + gmaps[i].len && gmaps[i].va < p.dmaOffset + p.length) violation("GPU VA overlap");
-        gmaps[ngmap].va = p.dmaOffset; gmaps[ngmap].len = p.length; gmaps[ngmap].mem = m->h; ngmap++;
+            if (gmaps[i].card == m->card && p.dmaOffset < gmaps[i].va + gmaps[i].len && gmaps[i].va < p.dmaOffset + p.length)
+                violation("GPU VA overlap on card %d", m->card);
+        gmaps[ngmap].va = p.dmaOffset; gmaps[ngmap].len = p.length; gmaps[ngmap].mem = m->h; gmaps[ngmap].card = m->card;
+        ngmap++;
     }
     p.status = status;
     wr(arg, &p, sizeof p);
@@ -432,10 +463,16 @@ static NvU32 rm_free(uint64_t arg) {
     case num: { type q; if (rd(arg, &q, sizeof q)) return -EFAULT; body; wr(arg, &q, sizeof q); \
                 logj("{\"ev\":\"uvm\",\"op\":\"%s\",\"status\":%u}", #num, q.rmStatus); return 0; }
 
-static int same_uuid(const NvProcessorUuid *u) { return memcmp(u->uuid, fake_uuid, 16) == 0; }
+static int same_uuid(const NvProcessorUuid *u) { return uuid_card(u->uuid) >= 0; }
+static int is_client(NvHandle h) { struct obj *c = find(h); return c && c->cls == NV01_ROOT_CLIENT; }
+static int uuid_is(const NvProcessorUuid *u, int card) { return uuid_card(u->uuid) == card; }
+
+// external ranges of each UVM address space (one per /dev/nvidia-uvm descriptor UVM_INITIALIZE ran on)
+#define MAXRANGE 512
+static struct { int fd; uint64_t base, len; } ranges[MAXRANGE];
+static int nrange;
 
 static long uvm_ioctl(int f, unsigned long req, uint64_t arg) {
-    (void)f;
     switch (req) {
     UVM_CASE(UVM_INITIALIZE, UVM_INITIALIZE_PARAMS, q.rmStatus = NV_OK)
     UVM_CASE(UVM_MM_INITIALIZE, UVM_MM_INITIALIZE_PARAMS,
@@ -445,19 +482,26 @@ static long uvm_ioctl(int f, unsigned long req, uint64_t arg) {
     UVM_CASE(UVM_REGISTER_GPU_VASPACE, UVM_REGISTER_GPU_VASPACE_PARAMS, {
         struct obj *v = find(q.hVaSpace);
         q.rmStatus = NV_OK;
-        if (!same_uuid(&q.gpuUuid) || !v || v->cls != FERMI_VASPACE_A || q.hClient != 0xc1d00001 || !fake_fd(q.rmCtrlFd)) {
+        if (!v || v->cls != FERMI_VASPACE_A || !uuid_is(&q.gpuUuid, v->card) || !is_client(q.hClient) || !fake_fd(q.rmCtrlFd)) {
             violation("register vaspace"); q.rmStatus = NV_ERR_INVALID_ARGUMENT; }
     })
     UVM_CASE(UVM_REGISTER_CHANNEL, UVM_REGISTER_CHANNEL_PARAMS, {
         struct obj *c = find(q.hChannel);
         q.rmStatus = NV_OK;
-        if (!same_uuid(&q.gpuUuid) || !c || c->cls != PASCAL_CHANNEL_GPFIFO_A || !q.length) {
+        if (!c || c->cls != PASCAL_CHANNEL_GPFIFO_A || !uuid_is(&q.gpuUuid, c->card) || !q.length) {
             violation("register channel"); q.rmStatus = NV_ERR_INVALID_ARGUMENT; }
         else c->uvm_registered = 1;
     })
     UVM_CASE(UVM_CREATE_EXTERNAL_RANGE, UVM_CREATE_EXTERNAL_RANGE_PARAMS, {
         q.rmStatus = NV_OK;
         if ((q.base & 0xfff) || (q.length & 0xfff) || !q.length) { violation("external range alignment"); q.rmStatus = NV_ERR_INVALID_ADDRESS; }
+        for (int i = 0; i < nrange && q.rmStatus == NV_OK; i++)
+            if (ranges[i].fd == f && q.base < ranges[i].base + ranges[i].len && ranges[i].base < q.base + q.length) {
+                violation("UVM external range at 0x%llx overlaps one at 0x%llx in the same address space",
+                          (unsigned long long)q.base, (unsigned long long)ranges[i].base);
+                q.rmStatus = NV_ERR_UVM_ADDRESS_IN_USE;
+            }
+        if (q.rmStatus == NV_OK && nrange < MAXRANGE) { ranges[nrange].fd = f; ranges[nrange].base = q.base; ranges[nrange].len = q.length; nrange++; }
     })
     UVM_CASE(UVM_MAP_EXTERNAL_ALLOCATION, UVM_MAP_EXTERNAL_ALLOCATION_PARAMS, {
         struct obj *m = find(q.hMemory);
@@ -465,7 +509,7 @@ static long uvm_ioctl(int f, unsigned long req, uint64_t arg) {
         for (int i = 0; i < ngmap; i++)
             if (gmaps[i].mem == q.hMemory && gmaps[i].va == q.base && gmaps[i].len == q.length) mapped = 1;
         q.rmStatus = NV_OK;
-        if (!m || q.gpuAttributesCount != 1 || !same_uuid(&q.perGpuAttributes[0].gpuUuid)) {
+        if (!m || q.gpuAttributesCount != 1 || !uuid_is(&q.perGpuAttributes[0].gpuUuid, m->card)) {
             violation("map external allocation"); q.rmStatus = NV_ERR_INVALID_ARGUMENT; }
         else if (!mapped) violation("UVM map of a range not mapped by RM at the same VA");
     })
@@ -486,12 +530,15 @@ static long nv_ioctl(int fd, unsigned long req, uint64_t arg) {
         if (fds[f].kind != FD_CTL || size % sizeof(nv_ioctl_card_info_t)) { violation("card info"); return -EINVAL; }
         size_t n = size / sizeof(nv_ioctl_card_info_t);
         nv_ioctl_card_info_t *ci = calloc(n, sizeof *ci);
-        ci[0].valid = NV_TRUE;
-        ci[0].pci_info.domain = 0; ci[0].pci_info.bus = 1; ci[0].pci_info.slot = 0; ci[0].pci_info.function = 0;
-        ci[0].pci_info.vendor_id = 0x10de; ci[0].pci_info.device_id = 0x1c09;   // a P106-090
-        ci[0].gpu_id = 0x100;
-        ci[0].fb_size = 6ull << 30;
-        ci[0].minor_number = 0;
+        for (int k = 0; k < ncards && (size_t)card_minor(k) < n; k++) {
+            nv_ioctl_card_info_t *c = &ci[card_minor(k)];          // the driver's array is in minor order
+            c->valid = NV_TRUE;
+            c->pci_info.domain = 0; c->pci_info.bus = (NvU8)(k + 1); c->pci_info.slot = 0; c->pci_info.function = 0;
+            c->pci_info.vendor_id = 0x10de; c->pci_info.device_id = 0x1c09;   // a P106-090
+            c->gpu_id = card_gpuid(k);
+            c->fb_size = 6ull << 30;
+            c->minor_number = (NvU32)card_minor(k);
+        }
         wr(arg, ci, size);
         free(ci);
         logj("{\"ev\":\"card_info\",\"records\":%zu}", n);
@@ -518,9 +565,9 @@ static long nv_ioctl(int fd, unsigned long req, uint64_t arg) {
 }
 
 // ---------------------------------------------------------------- the GPU's view of memory
-static uint8_t *find_gpu(uint64_t va, uint64_t n, uint64_t *cpu) {
+static uint8_t *find_gpu(int card, uint64_t va, uint64_t n, uint64_t *cpu) {
     for (int i = 0; i < ngmap; i++) {
-        if (va >= gmaps[i].va && va + n <= gmaps[i].va + gmaps[i].len) {
+        if (gmaps[i].card == card && va >= gmaps[i].va && va + n <= gmaps[i].va + gmaps[i].len) {
             struct obj *m = find(gmaps[i].mem);
             if (m && m->cpu) { *cpu = m->cpu + (va - gmaps[i].va); return NULL; }
             if (m && !m->shadow) m->shadow = calloc(1, m->size);
@@ -532,21 +579,21 @@ static uint8_t *find_gpu(uint64_t va, uint64_t n, uint64_t *cpu) {
     return NULL;
 }
 
-static int gpu_rd(uint64_t va, void *buf, uint64_t n) {
+static int gpu_rd(int card, uint64_t va, void *buf, uint64_t n) {
     uint64_t cpu;
-    uint8_t *sh = find_gpu(va, n, &cpu);
+    uint8_t *sh = find_gpu(card, va, n, &cpu);
     if (cpu) return rd(cpu, buf, n);
     if (sh) { memcpy(buf, sh, n); return 0; }
-    violation("GPU read of unmapped VA 0x%llx (+%llu)", (unsigned long long)va, (unsigned long long)n);
+    violation("card %d: GPU read of unmapped VA 0x%llx (+%llu)", card, (unsigned long long)va, (unsigned long long)n);
     return -1;
 }
 
-static int gpu_wr(uint64_t va, const void *buf, uint64_t n) {
+static int gpu_wr(int card, uint64_t va, const void *buf, uint64_t n) {
     uint64_t cpu;
-    uint8_t *sh = find_gpu(va, n, &cpu);
+    uint8_t *sh = find_gpu(card, va, n, &cpu);
     if (cpu) return wr(cpu, buf, n);
     if (sh) { memcpy(sh, buf, n); return 0; }
-    violation("GPU write to unmapped VA 0x%llx (+%llu)", (unsigned long long)va, (unsigned long long)n);
+    violation("card %d: GPU write to unmapped VA 0x%llx (+%llu)", card, (unsigned long long)va, (unsigned long long)n);
     return -1;
 }
 
@@ -573,14 +620,14 @@ static void launch(struct obj *ch, struct engine *e, NvU32 pcas_b) {
     uint64_t qva = (uint64_t)e->pcas_a << 8;
     launches++;
     if (!(pcas_b & 2)) violation("SEND_SIGNALING_PCAS_B without SCHEDULE");
-    if (gpu_rd(qva, q, sizeof q)) return;
+    if (gpu_rd(ch->card, qva, q, sizeof q)) return;
     uint64_t prog = ((uint64_t)e->prog_region_hi << 32 | e->prog_region_lo) + QF(PROGRAM_OFFSET);
     uint64_t cb0 = (uint64_t)QFI(CONSTANT_BUFFER_ADDR_UPPER, 0) << 32 | QFI(CONSTANT_BUFFER_ADDR_LOWER, 0);
     uint32_t cb0size = QFI(CONSTANT_BUFFER_SIZE_SHIFTED4, 0) << 4;
     if (!e->region_set) violation("launch before SET_PROGRAM_REGION");
     uint8_t code[16], cbuf[0x150];
-    int code_ok = gpu_rd(prog, code, sizeof code) == 0;
-    int cb_ok = QFI(CONSTANT_BUFFER_VALID, 0) && cb0size >= 0x150 && gpu_rd(cb0, cbuf, sizeof cbuf) == 0;
+    int code_ok = gpu_rd(ch->card, prog, code, sizeof code) == 0;
+    int cb_ok = QFI(CONSTANT_BUFFER_VALID, 0) && cb0size >= 0x150 && gpu_rd(ch->card, cb0, cbuf, sizeof cbuf) == 0;
     if (!QFI(CONSTANT_BUFFER_VALID, 0)) violation("launch without constant bank 0");
     if (QF(CTA_RASTER_WIDTH) == 0 || QF(CTA_THREAD_DIMENSION0) == 0) violation("empty grid or block");
     if (QF(REGISTER_COUNT) == 0 || QF(REGISTER_COUNT) > 255) violation("register count %u", QF(REGISTER_COUNT));
@@ -590,12 +637,12 @@ static void launch(struct obj *ch, struct engine *e, NvU32 pcas_b) {
     if (cb_ok) memcpy(cbw, cbuf, sizeof cbw);
     uint64_t p0 = 0; uint32_t p1 = 0;
     if (cb_ok) { memcpy(&p0, cbuf + 0x140, 8); memcpy(&p1, cbuf + 0x148, 4); }
-    logj("{\"ev\":\"launch\",\"qmd_va\":%llu,\"program\":%llu,\"program_offset\":%u,\"code_readable\":%d,"
+    logj("{\"ev\":\"launch\",\"card\":%d,\"qmd_va\":%llu,\"program\":%llu,\"program_offset\":%u,\"code_readable\":%d,"
          "\"code0\":\"%02x%02x%02x%02x%02x%02x%02x%02x\",\"grid\":[%u,%u,%u],\"block\":[%u,%u,%u],\"regs\":%u,"
          "\"smem\":%u,\"lmem_low\":%u,\"barriers\":%u,\"cb0\":%llu,\"cb0_size\":%u,\"cb0_block\":[%u,%u,%u],"
          "\"cb0_grid\":[%u,%u,%u],\"cb0_windows\":[%u,%u],\"param0\":%llu,\"param1\":%u,\"qmd_version\":[%u,%u],"
          "\"release0\":%u,\"release0_size\":%u,\"sm_global_caching\":%u,\"api_call_limit\":%u}",
-         (unsigned long long)qva, (unsigned long long)prog, QF(PROGRAM_OFFSET), code_ok,
+         ch->card, (unsigned long long)qva, (unsigned long long)prog, QF(PROGRAM_OFFSET), code_ok,
          code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7],
          QF(CTA_RASTER_WIDTH), QF(CTA_RASTER_HEIGHT), QF(CTA_RASTER_DEPTH),
          QF(CTA_THREAD_DIMENSION0), QF(CTA_THREAD_DIMENSION1), QF(CTA_THREAD_DIMENSION2), QF(REGISTER_COUNT),
@@ -607,13 +654,12 @@ static void launch(struct obj *ch, struct engine *e, NvU32 pcas_b) {
         uint64_t rva = (uint64_t)QF(RELEASE0_ADDRESS_UPPER) << 32 | QF(RELEASE0_ADDRESS_LOWER);
         uint32_t pay = QF(RELEASE0_PAYLOAD);
         if (QF(RELEASE0_STRUCTURE_SIZE) != NVC1C0_QMDV02_01_RELEASE0_STRUCTURE_SIZE_ONE_WORD) violation("four-word release0");
-        gpu_wr(rva, &pay, 4);
+        gpu_wr(ch->card, rva, &pay, 4);
         releases++;
     }
-    (void)ch;
 }
 
-static void copy_launch(struct engine *e, NvU32 v) {
+static void copy_launch(struct obj *ch, struct engine *e, NvU32 v) {
     NvU32 type = v & 3;
     copies++;
     if (type == NVC1B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NONE) goto sem;
@@ -625,18 +671,18 @@ static void copy_launch(struct engine *e, NvU32 v) {
         NvU32 lines = ((v >> LO(NVC1B5_LAUNCH_DMA_MULTI_LINE_ENABLE)) & 1) ? e->line_count : 1;
         uint8_t *buf = malloc(e->line_len ? e->line_len : 1);
         for (NvU32 l = 0; l < lines; l++) {
-            if (gpu_rd(src + (uint64_t)l * e->pitch_in, buf, e->line_len)) break;
-            if (gpu_wr(dst + (uint64_t)l * e->pitch_out, buf, e->line_len)) break;
+            if (gpu_rd(ch->card, src + (uint64_t)l * e->pitch_in, buf, e->line_len)) break;
+            if (gpu_wr(ch->card, dst + (uint64_t)l * e->pitch_out, buf, e->line_len)) break;
         }
         free(buf);
-        logj("{\"ev\":\"copy\",\"src\":%llu,\"dst\":%llu,\"bytes\":%u,\"lines\":%u,\"launch_dma\":%u}",
-             (unsigned long long)src, (unsigned long long)dst, e->line_len, lines, v);
+        logj("{\"ev\":\"copy\",\"card\":%d,\"src\":%llu,\"dst\":%llu,\"bytes\":%u,\"lines\":%u,\"launch_dma\":%u}",
+             ch->card, (unsigned long long)src, (unsigned long long)dst, e->line_len, lines, v);
     }
 sem: {
         NvU32 st = (v >> LO(NVC1B5_LAUNCH_DMA_SEMAPHORE_TYPE)) & 3;
         if (st == NVC1B5_LAUNCH_DMA_SEMAPHORE_TYPE_RELEASE_ONE_WORD_SEMAPHORE) {
             uint64_t a = (uint64_t)e->ce_sem_hi << 32 | e->ce_sem_lo;
-            gpu_wr(a, &e->ce_payload, 4);
+            gpu_wr(ch->card, a, &e->ce_payload, 4);
             releases++;
         }
     }
@@ -665,17 +711,17 @@ static int method(struct obj *ch, int subch, NvU32 m, NvU32 v) {
             NvU32 op = v & 0x1f, cur = 0;
             if (op == NVC06F_SEMAPHORED_OPERATION_RELEASE) {
                 if (((v >> LO(NVC06F_SEMAPHORED_RELEASE_SIZE)) & 1) == NVC06F_SEMAPHORED_RELEASE_SIZE_4BYTE) {
-                    gpu_wr(a, &e->sem[2], 4);
+                    gpu_wr(ch->card, a, &e->sem[2], 4);
                 } else {
                     uint32_t four[4] = {e->sem[2], 0, 0x1234, 0};
-                    gpu_wr(a, four, 16);
+                    gpu_wr(ch->card, a, four, 16);
                 }
                 releases++;
                 logj("{\"ev\":\"sem_release\",\"ch\":%u,\"va\":%llu,\"payload\":%u}", ch->chid, (unsigned long long)a, e->sem[2]);
                 return 1;
             }
             if (op == NVC06F_SEMAPHORED_OPERATION_ACQUIRE || op == NVC06F_SEMAPHORED_OPERATION_ACQ_GEQ) {
-                if (gpu_rd(a, &cur, 4)) return 1;
+                if (gpu_rd(ch->card, a, &cur, 4)) return 1;
                 int met = op == NVC06F_SEMAPHORED_OPERATION_ACQUIRE ? cur == e->sem[2] : (int32_t)(cur - e->sem[2]) >= 0;
                 return met;
             }
@@ -711,7 +757,7 @@ static int method(struct obj *ch, int subch, NvU32 m, NvU32 v) {
         case NVC1B5_SET_SEMAPHORE_A: e->ce_sem_hi = v; return 1;
         case NVC1B5_SET_SEMAPHORE_B: e->ce_sem_lo = v; return 1;
         case NVC1B5_SET_SEMAPHORE_PAYLOAD: e->ce_payload = v; return 1;
-        case NVC1B5_LAUNCH_DMA: copy_launch(e, v); return 1;
+        case NVC1B5_LAUNCH_DMA: copy_launch(ch, e, v); return 1;
         }
         return 1;
     }
@@ -728,14 +774,14 @@ static void run_channel(struct obj *ch) {
         if (put >= ch->ring_entries) { violation("GPPut %u beyond the ring", put); return; }
         if (ch->get == put) return;
         uint32_t ent[2];
-        if (gpu_rd(ch->ring_va + 8ull * ch->get, ent, 8)) return;
+        if (gpu_rd(ch->card, ch->ring_va + 8ull * ch->get, ent, 8)) return;
         uint64_t pb = ((uint64_t)(ent[1] & 0xff) << 32) | (ent[0] & ~3u);
         NvU32 len = (ent[1] >> 10) & 0x1fffff;
         if ((ent[1] >> 9) & 1) violation("GPFIFO entry at subroutine level");
         if (ent[0] & 1) violation("conditional GPFIFO fetch");
         uint32_t *w = malloc(4ull * (len ? len : 1));
-        if (gpu_rd(pb, w, 4ull * len)) { free(w); ch->get = (ch->get + 1) % ch->ring_entries; continue; }
-        logj("{\"ev\":\"gpfifo\",\"ch\":%u,\"entry\":%u,\"pb\":%llu,\"dwords\":%u}", ch->chid, ch->get, (unsigned long long)pb, len);
+        if (gpu_rd(ch->card, pb, w, 4ull * len)) { free(w); ch->get = (ch->get + 1) % ch->ring_entries; continue; }
+        logj("{\"ev\":\"gpfifo\",\"card\":%d,\"ch\":%u,\"entry\":%u,\"pb\":%llu,\"dwords\":%u}", ch->card, ch->chid, ch->get, (unsigned long long)pb, len);
         NvU32 i = ch->dw;
         while (i < len) {
             NvU32 h = w[i], op = h >> 29, cnt = (h >> 16) & 0x1fff, subch = (h >> 13) & 7, maddr = (h & 0xfff) << 2;
@@ -791,6 +837,8 @@ int main(int argc, char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int exit_code = -1;
     int timeout = getenv("FAKERM_TIMEOUT") ? atoi(getenv("FAKERM_TIMEOUT")) : 60;
+    if (getenv("FAKERM_CARDS")) ncards = atoi(getenv("FAKERM_CARDS"));
+    if (ncards < 1 || ncards > 16) ncards = 1;
     for (;;) {
         pid_t w = waitpid(child, &st, WNOHANG);
         if (w == 0) {
@@ -837,6 +885,7 @@ int main(int argc, char **argv) {
                 if (kind != FD_NONE) {
                     int f = 0;
                     while (f < FD_MAX && fds[f].kind != FD_NONE) f++;
+                    if (f == FD_MAX) { violation("out of fake descriptors"); kill(child, SIGKILL); break; }
                     fds[f].kind = kind;
                     fds[f].minor = kind == FD_DEV ? atoi(p + 11) : -1;
                     fake_result = FD_BASE + f;
@@ -850,7 +899,7 @@ int main(int argc, char **argv) {
             } else if (nr == SYS_close && fake_fd((int)a[0])) {
                 fake_result = 0;
                 skipping = 1;
-                // a closed descriptor keeps its kind so later numbers stay unique; mappings live on
+                memset(&fds[(int)a[0] - FD_BASE], 0, sizeof fds[0]);   // the number is free again; mappings live on
             } else if (nr == SYS_mmap && fake_fd((int)a[4])) {
                 int f = (int)a[4] - FD_BASE;
                 if (!fds[f].pend) { violation("mmap of an nvidia descriptor with no map pending"); fake_result = -EINVAL; skipping = 1; }
@@ -876,6 +925,10 @@ int main(int argc, char **argv) {
                 long res = (long)r.rax;
                 struct obj *m = find(fds[f].pend_mem);
                 if (res > 0 && m) {
+                    for (int i = 0; i < nobj; i++)
+                        if (objs[i].cpu && (uint64_t)res < objs[i].cpu + objs[i].size && objs[i].cpu < (uint64_t)res + fds[f].pend_len)
+                            violation("CPU mapping at 0x%lx lands on card %d's mapping at 0x%llx", res, objs[i].card,
+                                      (unsigned long long)objs[i].cpu);
                     if (m->cls == PASCAL_CHANNEL_GPFIFO_A) m->userd_cpu = (uint64_t)res + fds[f].pend_inpage;
                     else m->cpu = (uint64_t)res;
                 }
@@ -888,7 +941,7 @@ int main(int argc, char **argv) {
         ptrace(PTRACE_SYSCALL, child, 0, 0);
     }
     front_end();
-    logj("{\"ev\":\"end\",\"exit\":%d,\"violations\":%d,\"launches\":%d,\"copies\":%d,\"releases\":%d}", exit_code,
+    logj("{\"ev\":\"end\",\"cards\":%d,\"exit\":%d,\"violations\":%d,\"launches\":%d,\"copies\":%d,\"releases\":%d}", ncards, exit_code,
          violations, launches, copies, releases);
     fprintf(stderr, "fakerm: program exit %d, %d violations, %d launches, %d copies, %d releases\n", exit_code,
             violations, launches, copies, releases);

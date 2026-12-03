@@ -15,6 +15,9 @@
 ;   - the context share takes subcontext 0 (Pascal has no subcontexts);
 ;   - a 16 MiB code arena all kernels are loaded into: Pascal's QMD holds a 32-bit PROGRAM_OFFSET from
 ;     SET_PROGRAM_REGION, not a full address;
+;   - several cards in one process, as CUDA does it: one client and one UVM address space opened by the first
+;     gpu_init, then per card its device objects, channels and its own VA windows (CPU VA == GPU VA, so the windows of
+;     different cards must not overlap); gpu_select switches the card the other calls act on;
 ;   - the compute object is set up by gp10x_push_compute_init (gp10x_launch.asm); launches use gp10x_fill_qmd
 ;     (QMD V02_01), so the Ampere gpu_fill_qmd_base is left out.
 ;
@@ -26,7 +29,9 @@
 ;   gpu_wait_u64(rdi = cpu_ptr_to_sem, rsi = target_val) -> void   (Pascal releases write 4 bytes: the upper half
 ;                                                                   stays 0, so targets stay below 2^32)
 ;   gpu_dma_copy(rdi = dst_va, rsi = src_va, rdx = size_bytes)
-;   g_gpu - global GPU context struct (GPU_CODE_VA: the code arena, SET_PROGRAM_REGION's base)
+;   gpu_select(edi = gpu_index) -> void: later calls act on that card (P106: up to GPU_MAX_CARDS cards in one process)
+;   g_gpu - card 0's context struct (GPU_CODE_VA: the code arena, SET_PROGRAM_REGION's base); g_gpus - all cards'
+;   contexts, GPU_CTX_SIZE apart; g_gpu_cur - the selected card's context
 ; ============================================================================
 
 bits 64
@@ -92,6 +97,7 @@ extern gp10x_push_compute_init, gp10x_push_sem_release
 %define GPU_CODE_VA         216     ; u64 (code arena: SET_PROGRAM_REGION base, CPU-mapped at the same VA)
 %define GPU_CTX_SIZE        224
 
+%define GPU_MAX_CARDS       12      ; P106: the rigs have 9; the project supports 3 to 12 cards
 %define GPU_CODE_SIZE       (16 << 20)
 %define GP10X_LMEM_TOTAL    (16 << 20)
 %define GP10X_LMEM_PER_SM   (GP10X_LMEM_TOTAL / 16)  ; covers up to 16 SMs (a P106-090 has 5, a P106-100 10)
@@ -114,10 +120,17 @@ str_dev_ctl:    db "/dev/nvidiactl", 0
 str_dev_uvm:    db "/dev/nvidia-uvm", 0
 str_dev_pfx:    db "/dev/nvidia", 0
 
+section .data
+global g_gpu_cur
+g_gpu_cur:      dq g_gpus                       ; P106: the selected card's context
+
 section .bss
 alignb 64
-global g_gpu
-g_gpu:          resb GPU_CTX_SIZE
+global g_gpu, g_gpus
+g_gpus:                                         ; P106: one context per card
+g_gpu:          resb GPU_CTX_SIZE * GPU_MAX_CARDS
+g_shared_fds:   resd 4                          ; P106: ctl, uvm, uvm2 descriptors and the client, opened once
+g_shared_ready: resd 1
 
 ; Static ioctl scratch buffers (zero stack bloat!)
 alignb 64
@@ -130,6 +143,7 @@ g_dev_path:     resb 32                         ; "/dev/nvidiaX\0"
 
 section .text
 global gpu_init
+global gpu_select
 global gpu_alloc
 global gpu_submit_compute
 global gpu_submit_copy
@@ -167,16 +181,55 @@ do_ioctl:
     syscall
     ret
 
+; P106: build_dev_path(): g_dev_path = "/dev/nvidia<minor>" of the selected card (minor < 100)
+build_dev_path:
+    push    rdi
+    push    rsi
+    push    rcx
+    push    rdx
+    lea     rdi, [rel g_dev_path]
+    lea     rsi, [rel str_dev_pfx]
+    mov     ecx, 11
+    rep     movsb
+    mov     rcx, [rel g_gpu_cur]
+    mov     eax, [rcx + GPU_MINOR]
+    cmp     eax, 10
+    jb      .one
+    xor     edx, edx
+    mov     ecx, 10
+    div     ecx
+    add     al, '0'
+    stosb
+    mov     al, dl
+.one:
+    add     al, '0'
+    stosb
+    mov     byte [rdi], 0
+    pop     rdx
+    pop     rcx
+    pop     rsi
+    pop     rdi
+    ret
+
+; P106: gpu_select(edi = gpu_index): later calls act on that card
+gpu_select:
+    imul    eax, edi, GPU_CTX_SIZE
+    lea     rcx, [rel g_gpus]
+    add     rcx, rax
+    mov     [rel g_gpu_cur], rcx
+    ret
+
 ; open_gpu_dev_fd() -> rax = fd (opens /dev/nvidia<minor> and registers ctl_fd)
 open_gpu_dev_fd:
     push    rbx
     sub     rsp, 16
+    call    build_dev_path              ; P106: the selected card's /dev/nvidia<minor>
     lea     rdi, [rel g_dev_path]
     call    open_rw
     test    rax, rax
     js      .fail
     mov     rbx, rax
-    lea     rcx, [rel g_gpu]
+    mov     rcx, [rel g_gpu_cur]
     mov     edx, [rcx + GPU_FD_CTL]
     mov     [rsp], edx
     mov     rdi, rbx
@@ -211,7 +264,7 @@ rm_alloc:
     mov     dword [rsp + NVOS21_PARMSSIZE], ecx
     mov     dword [rsp + NVOS21_STATUS], 0
 
-    lea     rbx, [rel g_gpu]
+    mov     rbx, [rel g_gpu_cur]
     mov     edi, [rbx + GPU_FD_CTL]
     mov     rsi, IOCTL_NV_RM_ALLOC
     mov     rdx, rsp
@@ -236,7 +289,7 @@ rm_alloc:
 rm_control:
     push    rbx
     sub     rsp, NVOS54_SIZE + 8
-    lea     rbx, [rel g_gpu]
+    mov     rbx, [rel g_gpu_cur]
     mov     eax, [rbx + GPU_HROOT]
     mov     dword [rsp + NVOS54_HCLIENT], eax
     mov     dword [rsp + NVOS54_HOBJECT], edi
@@ -295,7 +348,7 @@ gpu_map_to_cpu:
     mov     rcx, NVOS33FD_SIZE
     call    zero_mem
 
-    lea     r9, [rel g_gpu]
+    mov     r9, [rel g_gpu_cur]
     mov     eax, [r9 + GPU_HROOT]
     mov     [rsp + NVOS33_HCLIENT], eax
     mov     eax, [r9 + GPU_HDEVICE]
@@ -312,7 +365,7 @@ gpu_map_to_cpu:
     call    do_ioctl
     test    rax, rax
     js      .fail_close
-    lea     r9, [rel g_gpu]
+    mov     r9, [rel g_gpu_cur]
     mov     eax, [rsp + NVOS33_STATUS]
     mov     [r9 + GPU_LAST_ERR], eax
     test    eax, eax
@@ -373,7 +426,7 @@ map_userd:
     mov     rdi, rsp
     mov     rcx, NVOS33FD_SIZE
     call    zero_mem
-    lea     r9, [rel g_gpu]
+    mov     r9, [rel g_gpu_cur]
     mov     eax, [r9 + GPU_HROOT]
     mov     [rsp + NVOS33_HCLIENT], eax
     mov     eax, [r9 + GPU_HDEVICE]
@@ -387,7 +440,7 @@ map_userd:
     call    do_ioctl
     test    rax, rax
     js      .fail_close
-    lea     r9, [rel g_gpu]
+    mov     r9, [rel g_gpu_cur]
     mov     eax, [rsp + NVOS33_STATUS]
     mov     [r9 + GPU_LAST_ERR], eax
     test    eax, eax
@@ -426,7 +479,7 @@ map_userd:
 
 ; alloc_va(rdi = size, rsi = align, edx = force_low) -> rax = va
 alloc_va:
-    lea     rcx, [rel g_gpu]
+    mov     rcx, [rel g_gpu_cur]
     test    edx, edx
     jnz     .low
     mov     rax, [rcx + GPU_HIGH_VA_CUR]
@@ -489,7 +542,7 @@ gpu_alloc:
     mov     rcx, NVMEMALLOC_SIZE
     call    zero_mem
 
-    lea     rbx, [rel g_gpu]
+    mov     rbx, [rel g_gpu_cur]
     mov     eax, [rbx + GPU_HROOT]
     mov     [rsp + NVMEMALLOC_OWNER], eax
     mov     dword [rsp + NVMEMALLOC_FORMAT], 6
@@ -671,7 +724,7 @@ gpu_alloc:
 gpu_submit_compute:
     push    r9
     push    r10
-    lea     r8, [rel g_gpu]
+    mov     r8, [rel g_gpu_cur]
     mov     rcx, [r8 + GPU_COMP_PUT]
     mov     r9, rcx
     and     r9, GPFIFO_MASK
@@ -706,7 +759,7 @@ gpu_submit_compute:
 gpu_submit_copy:
     push    r9
     push    r10
-    lea     r8, [rel g_gpu]
+    mov     r8, [rel g_gpu_cur]
     mov     rcx, [r8 + GPU_COPY_PUT]
     mov     r9, rcx
     and     r9, GPFIFO_MASK
@@ -762,7 +815,7 @@ gpu_dma_copy:
     mov     r12, rdi                    ; dst
     mov     r13, rsi                    ; src
     mov     r14, rdx                    ; size
-    lea     rbx, [rel g_gpu]
+    mov     rbx, [rel g_gpu_cur]
     mov     r8, [rbx + GPU_INIT_PB_VA]  ; pushbuffer at +0, semaphore at +0x8000
     lea     r9, [r8 + 0x8000]           ; sem_va (also CPU ptr!)
     inc     qword [rbx + GPU_SEM_SEQ]
@@ -841,16 +894,41 @@ gpu_init:
     push    r15
     sub     rsp, 40
 
-    mov     r12d, edi                   ; requested gpu_index (0..3)
-    lea     rbx, [rel g_gpu]
+    mov     r12d, edi                   ; requested gpu_index (P106: 0 .. GPU_MAX_CARDS-1, by PCI address)
+    cmp     r12d, GPU_MAX_CARDS
+    jae     .err7
+    call    gpu_select                  ; P106: this card's context
+    mov     rbx, [rel g_gpu_cur]
     mov     rdi, rbx
     mov     rcx, GPU_CTX_SIZE
     call    zero_mem
 
-    mov     rax, GPU_LOW_VA_BASE
+    ; P106: per-card VA windows: low 4 GiB apart (all under 40 bits), high 64 GiB apart
+    mov     eax, r12d
+    shl     rax, 32
+    mov     rcx, GPU_LOW_VA_BASE
+    add     rax, rcx
     mov     [rbx + GPU_LOW_VA_CUR], rax
-    mov     rax, GPU_HIGH_VA_BASE
+    mov     eax, r12d
+    shl     rax, 36
+    mov     rcx, GPU_HIGH_VA_BASE
+    add     rax, rcx
     mov     [rbx + GPU_HIGH_VA_CUR], rax
+
+    ; P106: one client and one UVM address space for all cards; later cards take them from the first
+    cmp     dword [rel g_shared_ready], 0
+    je      .first_card
+    lea     rcx, [rel g_shared_fds]
+    mov     eax, [rcx]
+    mov     [rbx + GPU_FD_CTL], eax
+    mov     eax, [rcx + 4]
+    mov     [rbx + GPU_FD_UVM], eax
+    mov     eax, [rcx + 8]
+    mov     [rbx + GPU_FD_UVM2], eax
+    mov     eax, [rcx + 12]
+    mov     [rbx + GPU_HROOT], eax
+    jmp     .card_info
+.first_card:
 
     ; Step 1: Open /dev/nvidiactl, /dev/nvidia-uvm (x2)
     lea     rdi, [rel str_dev_ctl]
@@ -906,6 +984,19 @@ gpu_init:
     mov     rsi, IOCTL_UVM_MM_INITIALIZE
     call    do_ioctl                    ; non-fatal if EBUSY / already initialized
 
+    ; P106: keep the client and the UVM descriptors for the other cards
+    lea     rcx, [rel g_shared_fds]
+    mov     eax, [rbx + GPU_FD_CTL]
+    mov     [rcx], eax
+    mov     eax, [rbx + GPU_FD_UVM]
+    mov     [rcx + 4], eax
+    mov     eax, [rbx + GPU_FD_UVM2]
+    mov     [rcx + 8], eax
+    mov     eax, [rbx + GPU_HROOT]
+    mov     [rcx + 12], eax
+    mov     dword [rel g_shared_ready], 1
+
+.card_info:
     ; Step 4: NV_ESC_CARD_INFO to find gpu_id & minor_number for gpu_index
     lea     rdi, [rel g_card_info]
     mov     rcx, CARDINFO_SIZE * 64

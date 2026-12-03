@@ -177,3 +177,19 @@ instructions with all-code rules; 2,640 in 5,212,878 held-out instructions with 
 read operands at different times (pair latencies, store data apart from addresses); first-reader-only learning missed
 legal closer readers; every-reader learning with pairs overriding the producer's latency quadrupled held-out false
 alarms (10,731), fixed by letting a pair only lower a latency (2,640).
+
+## 2026-12-03 01:13–01:24: nine cards in one process
+
+**What:** `nvrm_gp10x.asm` now drives up to 12 cards in one process, as CUDA does: one client and one UVM address
+space opened by the first `gpu_init`, then per card its objects, channels and memory, a context per card
+(`gpu_select`), VA windows per card (low 4 GiB apart, high 64 GiB apart), and each mapping through the selected card's
+own device file. Details: [driver_gp10x.md](driver_gp10x.md), "Several cards in one process".
+
+**Tests:** `tests/fakerm/check_fakerm.sh` with `gp10x_multi_test.asm` on 9 and on 3 fake cards (numbered by the fake
+driver in the reverse of PCI order): every card initialised, a round trip through each card's VRAM, one launch per
+card, 64 KiB handed through all nine cards and back intact; 0 violations. Two new negative controls (one shared high
+VA window; every card's device file taken from the last card opened) are refused, with the six earlier ones.
+
+**What did not work at first:** the fake driver never reused closed descriptor numbers and ran out at nine cards; the
+first form of the shared-window control passed, because CPU-mapped memory lives in the low window: the fake now
+checks UVM external ranges for overlap (all cards share one UVM address space), which a real driver refuses.

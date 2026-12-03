@@ -22,7 +22,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Pascal launch layer: QMD 2.1, compute setup, launch, semaphores, GPFIFO, constant bank 0, smoke kernel (`tests/check_launch.sh`) | done 2026-12-02 (not yet run on a card) | [docs/launch_gp10x.md](docs/launch_gp10x.md) |
 | Flash-Next's graph specification (dimensions, blocks, operations, CUDA sources) | done 2026-12-02 | [docs/flash_next_graph.md](docs/flash_next_graph.md) |
 | Hazard checker for hand-scheduled sm_61 code, rules learned from the compiler's (`tools/sm61/sched.py`) | done 2026-12-03 | [docs/sm61_hazards.md](docs/sm61_hazards.md) |
-| Pascal driver layer: objects, memory, channels, USERD, submission (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03 on a fake driver (not yet on a card) | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
+| Pascal driver layer: objects, memory, channels, USERD, submission, up to 12 cards in one process (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03 on a fake driver with 1, 3 and 9 cards (not yet on a card) | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
 
 ## How the port works
 

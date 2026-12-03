@@ -1,6 +1,6 @@
 """Check a fakerm log of gp10x_driver_test against what a Pascal card's driver and GPU accept.
 
-    python3 -I check_fakerm.py LOG PROGRAM_OUTPUT OGKM_TREE SMOKE_BIN
+    python3 -I check_fakerm.py LOG PROGRAM_OUTPUT OGKM_TREE SMOKE_BIN [--multi N]
 
 LOG is fakerm's JSON lines; PROGRAM_OUTPUT the test program's stdout; OGKM_TREE a checkout of open-gpu-kernel-modules
 580.178.04 (its class headers name the methods); SMOKE_BIN the smoke kernel's bytes (the code the launch must point
@@ -31,8 +31,59 @@ def methods(path, prefix):
     return {v: n[len(prefix):] for n, v in hexdefs.items() if n in fields and v % 4 == 0 and v < 0x4000}
 
 
+def main_multi(log, out, tree, smoke, n):
+    """gp10x_multi_test on n fake cards."""
+    ev = [json.loads(line) for line in open(log)]
+    text = open(out).read()
+    fails = []
+
+    def check(cond, what):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    end = [e for e in ev if e["ev"] == "end"][-1]
+    viol = [e["what"] for e in ev if e["ev"] == "violation"]
+    check(end["exit"] == 0 and f"cards ok: {n}" in text and "chain ok" in text and end["cards"] == n,
+          f"the program ran through on {n} cards: exit {end['exit']}, output {text.split()!r}")
+    check(not viol, f"no violations ({len(viol)}: {viol[:3]})")
+    allocs = [e for e in ev if e["ev"] == "alloc"]
+    check(all(a["status"] == 0 for a in allocs), f"all {len(allocs)} allocations accepted")
+    count = lambda c: sum(1 for a in allocs if a["cls"] == c)
+    check(count("NV01_ROOT_CLIENT") == 1, "one client for all cards")
+    devs = [e for e in ev if e["ev"] == "alloc_params" and e["cls"] == "NV01_DEVICE_0"]
+    check([d["card"] for d in devs] == list(range(n)) and [d["deviceId"] for d in devs] == [n - 1 - k for k in range(n)],
+          f"cards opened in PCI order 0..{n - 1}, each with the driver's own device instance (the reverse here)")
+    check(all(count(c) == n for c in ("NV01_DEVICE_0", "NV20_SUBDEVICE_0", "FERMI_VASPACE_A", "KEPLER_CHANNEL_GROUP_A",
+                                      "PASCAL_COMPUTE_B", "PASCAL_DMA_COPY_B"))
+          and count("PASCAL_CHANNEL_GPFIFO_A") == 2 * n,
+          f"per card: device, subdevice, address space, channel group, two channels, compute and copy objects")
+    uvm = [e["op"] for e in ev if e["ev"] == "uvm"]
+    check(uvm.count("UVM_INITIALIZE") == 1 and uvm.count("UVM_REGISTER_GPU") == n
+          and uvm.count("UVM_REGISTER_GPU_VASPACE") == n and uvm.count("UVM_REGISTER_CHANNEL") == 2 * n,
+          f"one UVM address space; {n} GPUs, {n} VA spaces and {2 * n} channels registered in it")
+    um = [e for e in ev if e["ev"] == "mmap" and e["of"] == "PASCAL_CHANNEL_GPFIFO_A"]
+    check(len(um) == 2 * n, f"{2 * n} USERD pages mapped, each through its own card's device")
+    defined = {c: methods(os.path.join(tree, "src/common/sdk/nvidia/inc/class", h), PREFIX[c]) for c, h in CLS.items()}
+    meth = [e for e in ev if e["ev"] == "method"]
+    bad = sorted({(e["cls"], e["m"]) for e in meth if e["m"] not in defined.get(e["cls"], {})})
+    check(meth and not bad, f"all {len(meth)} methods defined by the Pascal class headers")
+    la = [e for e in ev if e["ev"] == "launch"]
+    kernel = open(smoke, "rb").read()
+    check(sorted(l["card"] for l in la) == list(range(n)) and all(l["param1"] == l["card"] and
+          l["code0"] == kernel[:8].hex() and l["release0"] == 1 for l in la),
+          f"one launch on each card, each card's own parameters and code, release0 on")
+    cps = [e for e in ev if e["ev"] == "copy"]
+    check(all(sum(1 for c in cps if c["card"] == k) == 4 for k in range(n)) and len(cps) == 4 * n,
+          f"four copies on each card (the round trip and the chain's hop)")
+    print(f"{len(fails)} failed" if fails else "all checks passed")
+    sys.exit(1 if fails else 0)
+
+
 def main():
     log, out, tree, smoke = sys.argv[1:5]
+    if "--multi" in sys.argv:
+        return main_multi(log, out, tree, smoke, int(sys.argv[sys.argv.index("--multi") + 1]))
     ev = [json.loads(line) for line in open(log)]
     text = open(out).read()
     fails = []
