@@ -3,7 +3,7 @@
 bits 64
 default rel
 %include "gp10x_launch.inc"
-extern gp10x_fill_qmd, gp10x_push_compute_init, gp10x_push_launch
+extern gp10x_fill_qmd, gp10x_qmd_bind_cbuf, gp10x_push_compute_init, gp10x_push_launch
 extern gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry, gp10x_fill_cbuf0
 global _start
 section .bss
@@ -51,6 +51,8 @@ _start:
     je      .gp
     cmp     eax, 7
     je      .cb0
+    cmp     eax, 8
+    je      .qmdb
     jmp     .bad
 .qmd:
     lea     rdi, [qmdb]
@@ -62,6 +64,31 @@ _start:
     rep     movsb
     mov     r14, rdi
     add     rbx, LP_SIZE
+    jmp     .next
+.qmdb:                                  ; record 8: an LP record, a count, then (bank, size, VA) triples -> the QMD
+    lea     rdi, [qmdb]
+    mov     rsi, rbx
+    call    gp10x_fill_qmd
+    add     rbx, LP_SIZE
+    mov     r15d, [rbx]
+    add     rbx, 4
+.bind:
+    test    r15d, r15d
+    jz      .qmdb_out
+    lea     rdi, [qmdb]
+    mov     esi, [rbx]
+    mov     ecx, [rbx + 4]
+    mov     rdx, [rbx + 8]
+    call    gp10x_qmd_bind_cbuf
+    add     rbx, 16
+    dec     r15d
+    jmp     .bind
+.qmdb_out:
+    lea     rsi, [qmdb]
+    mov     rdi, r14
+    mov     ecx, 256
+    rep     movsb
+    mov     r14, rdi
     jmp     .next
 .init:
     lea     rdi, [push]

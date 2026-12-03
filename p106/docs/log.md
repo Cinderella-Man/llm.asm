@@ -206,3 +206,17 @@ parameters, global data and relocations from the cubins without CUDA. Details: [
 `kvalues_*` tables, filled by relocation), 27–28 KB of global data per module, and a `vprintf` stub; the launch layer
 binds only bank 0 so far (new row LA26). **What did not work at first:** three attribute ids guessed wrong (the check
 named them); stack records sit in the module's `.nv.info`, not the kernel's; cuobjdump's LOCAL excludes the stack.
+
+## 2026-12-03 01:34–01:43: loading compiled kernels and launching them with all their banks
+
+**What:** `gp10x_qmd_bind_cbuf` (constant banks 0–7 in the QMD), `tools/sm61/gen_module.py` (a cubin as a NASM module
+image: code, launch needs, global data, banks, relocations) and `00-engine/kernels/sm61/gp10x_module.asm` (load an
+image onto a card, fill a kernel's QMD with every bank it reads). Details: [module_loader.md](module_loader.md).
+
+**Tests:** `check_launch.sh`: 2,000 more random QMDs with extra banks identical to NVIDIA's indexed fields.
+`check_fakerm.sh` with two real cubins (8 and 11 kernels): each kernel launched once on the fake GPU, its registers,
+barriers, memory sizes, bank 2 bytes and relocated bank 4 matching the cubin. Four loader mistakes are each refused for
+that mistake. **PASS.**
+
+**What did not work at first:** two kernels of one template share their first 256 bytes of code, so the checker
+matched launches to kernels by 256 bytes ambiguously; it now compares 16 KiB and takes identical kernels in order.

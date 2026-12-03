@@ -2,6 +2,8 @@
 ; gp10x_launch.asm - Pascal GP10x (P106, sm_61) launch descriptors and command-stream words, in pure NASM.
 ;
 ;   gp10x_fill_qmd(rdi = 256-byte QMD buffer, rsi = LP_* parameter record)
+;   gp10x_qmd_bind_cbuf(rdi = QMD, esi = bank 0-7, rdx = GPU VA (256-byte aligned), ecx = size in bytes): binds one
+;                    more constant buffer (compiled kernels read bank 2, their module's bank 4, sometimes bank 3)
 ;   gp10x_push_compute_init(rdi = push buffer, rsi = CI_* record) -> rax = next free dword
 ;   gp10x_push_launch(rdi = push buffer, rsi = QMD GPU VA, 256-byte aligned) -> rax
 ;   gp10x_push_sem_release(rdi = push buffer, rsi = semaphore GPU VA, edx = payload) -> rax
@@ -22,7 +24,7 @@ default rel
 %include "qmd_v02_01.inc"
 %include "gp10x_launch.inc"
 
-global gp10x_fill_qmd, gp10x_push_compute_init, gp10x_push_launch
+global gp10x_fill_qmd, gp10x_qmd_bind_cbuf, gp10x_push_compute_init, gp10x_push_launch
 global gp10x_push_sem_release, gp10x_push_sem_acquire_geq, gp10x_gpfifo_entry, gp10x_fill_cbuf0
 
 ; QSET base, FIELD, value   (FIELD is a QMD21_ name; NASM expands it to dword, shift, width before counting the
@@ -116,6 +118,43 @@ gp10x_fill_qmd:
     QSET    r8, QMD21_QMD_VERSION, eax
 .done:
     ret
+
+; bind constant buffer `bank` (one code path per bank: the field positions come from qmd_v02_01.inc)
+%macro BIND_CBUF 1
+.b%1:
+    mov     r8, rdi
+    mov     r9, rdx
+    QSET    r8, QMD21_CONSTANT_BUFFER_ADDR_LOWER_%1, r9d
+    shr     r9, 32
+    QSET    r8, QMD21_CONSTANT_BUFFER_ADDR_UPPER_%1, r9d
+    lea     eax, [rcx + 15]
+    shr     eax, 4                              ; DIV_ROUND_UP(size, 16)
+    QSET    r8, QMD21_CONSTANT_BUFFER_SIZE_SHIFTED4_%1, eax
+    QSET    r8, QMD21_CONSTANT_BUFFER_VALID_%1, QMD21_CONSTANT_BUFFER_VALID_TRUE
+    ret
+%endmacro
+gp10x_qmd_bind_cbuf:
+    and     esi, 7
+    cmp     esi, 1
+    jb      .b0
+    je      .b1
+    cmp     esi, 3
+    jb      .b2
+    je      .b3
+    cmp     esi, 5
+    jb      .b4
+    je      .b5
+    cmp     esi, 6
+    je      .b6
+    jmp     .b7
+    BIND_CBUF 0
+    BIND_CBUF 1
+    BIND_CBUF 2
+    BIND_CBUF 3
+    BIND_CBUF 4
+    BIND_CBUF 5
+    BIND_CBUF 6
+    BIND_CBUF 7
 
 ; one-time compute object setup on the compute subchannel (Mesa's nve4_screen_compute_setup, GP100 branch)
 gp10x_push_compute_init:

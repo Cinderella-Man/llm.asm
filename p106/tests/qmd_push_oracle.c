@@ -77,10 +77,20 @@ static void flush(void) { fwrite(&n, 4, 1, stdout); fwrite(buf, 4, n, stdout); n
 int main(void) {
     uint32_t tag;
     while (fread(&tag, 4, 1, stdin) == 1) {
-        if (tag == 1) {
-            struct lp p; uint32_t q[64];
+        if (tag == 1 || tag == 8) {
+            struct lp p; uint32_t q[64], nb = 0;
             if (fread(&p, sizeof p, 1, stdin) != 1) return 2;
             qmd(&p, q);
+            if (tag == 8 && fread(&nb, 4, 1, stdin) != 1) return 2;
+            for (uint32_t i = 0; i < nb; i++) {        /* bind constant buffer `bank`: NVIDIA's indexed fields */
+                uint32_t bank, size; uint64_t va;
+                if (fread(&bank, 4, 1, stdin) != 1 || fread(&size, 4, 1, stdin) != 1 || fread(&va, 8, 1, stdin) != 1) return 2;
+                bank &= 7;
+                Q(q, CONSTANT_BUFFER_ADDR_LOWER(bank), va);
+                Q(q, CONSTANT_BUFFER_ADDR_UPPER(bank), va >> 32);
+                Q(q, CONSTANT_BUFFER_SIZE_SHIFTED4(bank), (size + 15) / 16);
+                Q(q, CONSTANT_BUFFER_VALID(bank), NVC1C0_QMDV02_01_CONSTANT_BUFFER_VALID_TRUE);
+            }
             fwrite(q, 256, 1, stdout);
         } else if (tag == 2) {
             struct ci c;

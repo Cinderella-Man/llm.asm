@@ -48,60 +48,8 @@ extern gp10x_push_compute_init, gp10x_push_sem_release
 %define NVC1B5_LINE_LENGTH_IN                   0x0418
 %define NVC1B5_DMA_COPY_PITCH_NP                0x00000182  ; NON_PIPELINED(2) | SRC_PITCH(1<<7) | DST_PITCH(1<<8)
 
-; --- GPU Alloc Flags ---
-%define GPU_ALLOC_SYSMEM    1
-%define GPU_ALLOC_CPU       2
-%define GPU_ALLOC_CONTIG    4
-%define GPU_ALLOC_LOW_VA    8
-%define GPU_ALLOC_WC        16
-%define GPU_ALLOC_CACHED    32
+%include "nvrm_gp10x.inc"                     ; allocation flags, context layout (shared with the module loader)
 
-; --- Global GPU Context Struct (g_gpu) ---
-%define GPU_FD_CTL          0       ; int32
-%define GPU_FD_UVM          4       ; int32
-%define GPU_FD_UVM2         8       ; int32
-%define GPU_FD_DEV          12      ; int32
-%define GPU_HROOT           16      ; u32
-%define GPU_HDEVICE         20      ; u32
-%define GPU_HSUBDEV         24      ; u32
-%define GPU_HVIRTMEM        28      ; u32
-%define GPU_HVASPACE        32      ; u32
-%define GPU_HCHGRP          36      ; u32
-%define GPU_HCTXSHARE       40      ; u32
-%define GPU_HUSERMODE       44      ; u32
-%define GPU_HCH_COMP        48      ; u32
-%define GPU_HOBJ_COMP       52      ; u32
-%define GPU_HCH_COPY        56      ; u32
-%define GPU_HOBJ_COPY       60      ; u32
-%define GPU_TOKEN_COMP      64      ; u32
-%define GPU_TOKEN_COPY      68      ; u32
-%define GPU_MINOR           72      ; u32
-%define GPU_DEV_INST        76      ; u32
-%define GPU_ID              80      ; u32
-%define GPU_LAST_ERR        84      ; u32 (NVRM / UVM rmStatus)
-%define GPU_MMIO_PTR        88      ; u64 (BAR0 usermode CPU ptr; doorbell at +0x90)
-%define GPU_GPFIFO_VA       96      ; u64 (3 MiB contiguous VRAM for rings+USERD)
-%define GPU_GPFIFO_HMEM     104     ; u32
-%define GPU_COMP_PUT        112     ; u64 (running put counter for compute GPFIFO)
-%define GPU_COPY_PUT        120     ; u64 (running put counter for copy GPFIFO)
-%define GPU_LOW_VA_CUR      128     ; u64 (bump allocator <40-bit)
-%define GPU_HIGH_VA_CUR     136     ; u64 (bump allocator >=128GB)
-%define GPU_LMEM_VA         144     ; u64 (shader local memory backing)
-%define GPU_INIT_PB_VA      152     ; u64 (scratch pushbuffer + sem in sysmem, 64KB)
-%define GPU_SEM_SEQ         160     ; u64 (monotonic semaphore counter)
-%define GPU_UUID            168     ; 16 bytes
-%define GPU_FB_SIZE         184     ; u64
-; P106: USERD is the driver's, mapped per channel; kernels live in one code arena
-%define GPU_USERD_COMP      200     ; u64 (CPU pointer to the compute channel's USERD)
-%define GPU_USERD_COPY      208     ; u64 (CPU pointer to the copy channel's USERD)
-%define GPU_CODE_VA         216     ; u64 (code arena: SET_PROGRAM_REGION base, CPU-mapped at the same VA)
-%define GPU_CTX_SIZE        224
-
-%define GPU_MAX_CARDS       12      ; P106: the rigs have 9; the project supports 3 to 12 cards
-%define GPU_CODE_SIZE       (16 << 20)
-%define GP10X_LMEM_TOTAL    (16 << 20)
-%define GP10X_LMEM_PER_SM   (GP10X_LMEM_TOTAL / 16)  ; covers up to 16 SMs (a P106-090 has 5, a P106-100 10)
-%define USERD_C06F_SIZE     0x200   ; NV_RAMUSERD_CHAN_SIZE: kchannelMap accepts offset + length within it
 
 ; GPFIFO layout inside 3 MiB buffer:
 ;   Compute ring:  offset 0x000000 (0x10000 entries * 8B = 0x80000)

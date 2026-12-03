@@ -47,6 +47,48 @@ for n in 9 3; do
 done
 build 00-engine/kernels/sm61/nvrm_gp10x.asm "$tmp/test" || exit 1
 
+# a module of compiled kernels: Miner Llama's cubin MODULE_CUBIN (default: the all-reduce kernels, which read banks
+# 2 and 4), imported, made into a module image, loaded and every kernel launched with all its banks
+modrun() {  # modrun <loader .asm> <cubin> <log> <out>: build the module test and run it on the fake driver
+    nasm -f elf64 -Werror $inc -o "$tmp/loader.o" "$1" || return 1
+    ld -static -nostdlib -o "$tmp/mtest" "$tmp/mtest.o" "$tmp/loader.o" "$tmp/module.o" "$tmp/nvrm.o" "$tmp/launch.o"
+    FAKERM_TIMEOUT=10 "$tmp/fakerm" "$3" "$tmp/mtest" > "$4"
+}
+for MODULE_CUBIN in ${MODULE_CUBINS:-}; do
+    echo "== module $(basename "$MODULE_CUBIN")"
+    zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
+    python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+        "$MODULE_CUBIN" "$tmp/imported.asm" > /dev/null
+    python3 -I p106/tools/sm61/gen_module.py "$MODULE_CUBIN" "$tmp/imported.asm" test_module "$tmp/module.asm"
+    nasm -f elf64 -Werror $inc -o "$tmp/module.o" "$tmp/module.asm"
+    nasm -f elf64 -Werror $inc -o "$tmp/loader.o" 00-engine/kernels/sm61/gp10x_module.asm
+    nasm -f elf64 -Werror $inc -o "$tmp/mtest.o" p106/tests/fakerm/gp10x_module_test.asm
+    ld -static -nostdlib -o "$tmp/mtest" "$tmp/mtest.o" "$tmp/loader.o" "$tmp/module.o" "$tmp/nvrm.o" "$tmp/launch.o"
+    python3 -I scripts/check_isa.py --profile kbl "$tmp/loader.o" | head -n 1
+    "$tmp/fakerm" "$tmp/mod.jsonl" "$tmp/mtest" > "$tmp/mod.txt"
+    cat "$tmp/mod.txt"
+    python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/mod.jsonl" "$tmp/mod.txt" "$OGKM" "$MODULE_CUBIN" --module "$MODULE_CUBIN" || fail=1
+done
+if [ -n "${MODULE_CUBINS:-}" ]; then   # negative controls for the loader, on the last module: the check must fail
+    echo "== negative controls for the module loader"
+    negmod() {  # negmod <name> <expected text> <perl substitution on gp10x_module.asm>
+        perl -0pe "$3" 00-engine/kernels/sm61/gp10x_module.asm > "$tmp/mload.asm"
+        cmp -s "$tmp/mload.asm" 00-engine/kernels/sm61/gp10x_module.asm && { echo "FAIL  negative control $1: nothing changed"; fail=1; return; }
+        modrun "$tmp/mload.asm" "$MODULE_CUBIN" "$tmp/negm.jsonl" "$tmp/negm.txt" || true
+        if python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/negm.jsonl" "$tmp/negm.txt" "$OGKM" "$MODULE_CUBIN" --module "$MODULE_CUBIN" > "$tmp/negm.chk" 2>&1; then
+            echo "FAIL  negative control $1 passed the check"; fail=1
+        elif grep -q "$2" "$tmp/negm.chk"; then
+            echo "ok    negative control $1 refused: $(grep -m1 "^FAIL" "$tmp/negm.chk" | sed -e 's/^FAIL  //' -e 's/.*as loaded; //' | cut -c1-170)"
+        else
+            echo "FAIL  negative control $1 refused for another reason: $(grep -m1 "^FAIL" "$tmp/negm.chk" | cut -c1-200)"; fail=1
+        fi
+    }
+    negmod "relocations against the zeroed part's base" "point" 's/(\.rl_init:\n    add     rax, \[r13 \+ )MR_GLOBAL_VA\]/${1}MR_GZERO_VA]/'
+    negmod "the kernel's bank 2 not bound" "bank 2 not bound" 's/(\.bind2:\n    mov     rdi, r12\n    mov     esi, )2/${1}5/'
+    negmod "every kernel at the module's first" "launched once" 's/    mov     rax, \[rbx \+ MK_CODE_OFF\]\n/    xor     eax, eax\n/'
+    negmod "static shared memory left out" "smem" 's/    add     \[r14 \+ LP_SMEM\], eax/    nop/'
+fi
+
 # negative controls: each must be refused (fakerm exits non-zero)
 neg() {     # neg <name> <expected violation text> <perl substitution on nvrm_gp10x.asm | "ampere">
     if [ "$3" = ampere ]; then src=00-engine/kernels/sm86/dense/nvrm.asm

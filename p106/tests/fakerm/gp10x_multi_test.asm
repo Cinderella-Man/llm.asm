@@ -21,11 +21,7 @@ extern sys_write_str, sys_print_hex64, sys_print_u64
 extern gp10x_fill_qmd, gp10x_fill_cbuf0, gp10x_push_launch, gp10x_push_sem_release
 extern k_smoke_sm61, k_smoke_sm61_end
 
-%define GPU_ALLOC_SYSMEM    1
-%define GPU_ALLOC_CPU       2
-%define GPU_ALLOC_LOW_VA    8
-%define GPU_LAST_ERR        84
-%define GPU_CODE_VA         216
+%include "nvrm_gp10x.inc"
 %define SYS_CPU             (GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA)
 
 %define NBYTES      0x10000

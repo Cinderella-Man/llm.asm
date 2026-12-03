@@ -27,6 +27,14 @@ def records(rng):
         rel = 0 if k % 5 == 0 else rng.getrandbits(40) & ~3
         out.append(struct.pack("<I12IQIIQII", 1, prog, gx, gy, gz, bx, by, bz, smem, regs, bars, local, ver,
                                cb0, rng.randint(0, 65536), 0, rel, rng.getrandbits(32), 0))
+    for k in range(2000):                       # QMDs with more constant buffers bound (banks 0-7, 1 to 4 of them)
+        lp = struct.pack("<12IQIIQII", rng.getrandbits(32), *[rng.randint(1, 65535) for _ in range(3)],
+                         rng.randint(1, 1024), 1, 1, rng.randint(0, 49152), rng.randint(16, 255), rng.randint(0, 16),
+                         rng.randint(0, 4096), 0x21, rng.getrandbits(40) & ~0xff, rng.randint(0, 65536), 0,
+                         0 if k % 3 else rng.getrandbits(40) & ~3, rng.getrandbits(32), 0)
+        binds = [struct.pack("<IIQ", rng.randint(0, 7), rng.choice([rng.randint(0, 65536), 0, 0xfffff]),
+                             rng.getrandbits(40) & ~0xff) for _ in range(rng.randint(1, 4))]
+        out.append(struct.pack("<I", 8) + lp + struct.pack("<I", len(binds)) + b"".join(binds))
     for _ in range(500):
         out.append(struct.pack("<IQQQ", 2, rng.getrandbits(40), rng.getrandbits(40), rng.getrandbits(36)))
         out.append(struct.pack("<IQ", 3, rng.getrandbits(40) & ~0xff))
@@ -42,8 +50,8 @@ def main():
     a = subprocess.run([harness], input=data, capture_output=True, check=True).stdout
     b = subprocess.run([oracle], input=data, capture_output=True, check=True).stdout
     if a == b:
-        print(f"qmd_push_test: PASS ({len(a)} bytes identical: 4,000 QMDs, 500 each of init, launch, release, "
-              f"acquire and GPFIFO records)")
+        print(f"qmd_push_test: PASS ({len(a)} bytes identical: 4,000 QMDs, 2,000 QMDs with extra constant buffers, "
+              f"500 each of init, launch, release, acquire and GPFIFO records)")
         return 0
     i = next(i for i in range(min(len(a), len(b))) if a[i] != b[i]) if len(a) == len(b) else min(len(a), len(b))
     print(f"qmd_push_test: FAIL: lengths {len(a)} and {len(b)}, first difference at byte {i}")

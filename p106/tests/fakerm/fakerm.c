@@ -588,6 +588,14 @@ static int gpu_rd(int card, uint64_t va, void *buf, uint64_t n) {
     return -1;
 }
 
+static int gpu_rd_quiet(int card, uint64_t va, void *buf, uint64_t n) {   // no violation if unmapped
+    uint64_t cpu;
+    uint8_t *sh = find_gpu(card, va, n, &cpu);
+    if (cpu) return rd(cpu, buf, n);
+    if (sh) { memcpy(buf, sh, n); return 0; }
+    return -1;
+}
+
 static int gpu_wr(int card, uint64_t va, const void *buf, uint64_t n) {
     uint64_t cpu;
     uint8_t *sh = find_gpu(card, va, n, &cpu);
@@ -650,6 +658,46 @@ static void launch(struct obj *ch, struct engine *e, NvU32 pcas_b) {
          cbw[2], cbw[3], cbw[4], cbw[5], cbw[6], cbw[7], cbw[0], cbw[1], (unsigned long long)p0, p1,
          QF(QMD_MAJOR_VERSION), QF(QMD_VERSION), QF(SEMAPHORE_RELEASE_ENABLE0), QF(RELEASE0_STRUCTURE_SIZE),
          QF(SM_GLOBAL_CACHING_ENABLE), QF(API_VISIBLE_CALL_LIMIT));
+    // every constant buffer the QMD binds: its bytes, and for banks 3 and 4 (tables of addresses) the 32 bytes each
+    // 8-byte word points at, where it points into this card's memory; the first 256 bytes of the program
+    for (int b = 0; b < 8; b++) {
+        if (!QFI(CONSTANT_BUFFER_VALID, b)) continue;
+        uint64_t va = (uint64_t)QFI(CONSTANT_BUFFER_ADDR_UPPER, b) << 32 | QFI(CONSTANT_BUFFER_ADDR_LOWER, b);
+        uint32_t size = QFI(CONSTANT_BUFFER_SIZE_SHIFTED4, b) << 4, n = size < 2048 ? size : 2048;
+        if (va & 0xff) violation("constant buffer %d at 0x%llx: not 256-byte aligned", b, (unsigned long long)va);
+        uint8_t *buf = calloc(1, n + 1);
+        char *hex = calloc(1, 2 * n + 1);
+        if (gpu_rd(ch->card, va, buf, n) == 0)
+            for (uint32_t i = 0; i < n; i++) sprintf(hex + 2 * i, "%02x", buf[i]);
+        fprintf(logf, "{\"ev\":\"cbuf\",\"card\":%d,\"qmd_va\":%llu,\"bank\":%d,\"va\":%llu,\"size\":%u,\"hex\":\"%s\",\"targets\":{",
+                ch->card, (unsigned long long)qva, b, (unsigned long long)va, size, hex);
+        int first = 1;
+        for (uint32_t i = 0; (b == 3 || b == 4) && i + 8 <= n; i += 8) {
+            uint64_t t; uint64_t cpu; uint8_t tb[32];
+            memcpy(&t, buf + i, 8);
+            uint8_t *sh = t ? find_gpu(ch->card, t, 32, &cpu) : NULL;
+            if (!t || (!sh && !cpu)) continue;
+            if (cpu ? rd(cpu, tb, 32) : (memcpy(tb, sh, 32), 0)) continue;
+            fprintf(logf, "%s\"%u\":\"", first ? "" : ",", i);
+            for (int j = 0; j < 32; j++) fprintf(logf, "%02x", tb[j]);
+            fputc('"', logf);
+            first = 0;
+        }
+        fprintf(logf, "}}\n");
+        fflush(logf);
+        free(buf); free(hex);
+    }
+    {
+        // up to 16 KiB of the program (less where the mapping ends), enough to tell kernels apart
+        enum { CODE_LOG = 16384 };
+        static uint8_t c[CODE_LOG]; static char hx[2 * CODE_LOG + 1];
+        uint32_t n = CODE_LOG;
+        while (n >= 256 && gpu_rd_quiet(ch->card, prog, c, n)) n /= 2;
+        hx[0] = 0;
+        if (n >= 256) for (uint32_t i = 0; i < n; i++) sprintf(hx + 2 * i, "%02x", c[i]);
+        logj("{\"ev\":\"code\",\"card\":%d,\"qmd_va\":%llu,\"program_offset\":%u,\"hex\":\"%s\"}", ch->card,
+             (unsigned long long)qva, QF(PROGRAM_OFFSET), hx);
+    }
     if (QF(SEMAPHORE_RELEASE_ENABLE0)) {
         uint64_t rva = (uint64_t)QF(RELEASE0_ADDRESS_UPPER) << 32 | QF(RELEASE0_ADDRESS_LOWER);
         uint32_t pay = QF(RELEASE0_PAYLOAD);

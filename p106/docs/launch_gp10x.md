@@ -12,6 +12,7 @@ run on a card yet; that is the first-light row (QUEUES LA13).
 | Function | What it writes | Source of truth |
 |---|---|---|
 | `gp10x_fill_qmd` | the 256-byte QMD 2.1: program offset, grid, block, shared memory (rounded to 256), local memory, registers, barriers, constant bank 0, an optional one-word completion semaphore, optionally the QMD version | field positions: NVIDIA `clc1c0qmd.h`; settings: Mesa `gp100_compute_setup_launch_desc` (global caching on, FE system membar on release, L1 system membar, no call limit, CRS 0x800) |
+| `gp10x_qmd_bind_cbuf` (added 2026-12-03) | binds one more constant buffer (bank 0–7: address, size, valid): compiled kernels read bank 2, their module's bank 4, sometimes bank 3 ([kernel_meta.md](kernel_meta.md)) | NVIDIA's indexed `CONSTANT_BUFFER_*(i)` fields; checked by 2,000 random QMDs in `qmd_push_test.py` |
 | `gp10x_push_compute_init` | `SET_OBJECT 0xC1C0`, local memory base and per-SM sizes (non-throttled and throttled), local and shared address windows (`0xff << 24`, `0xfe << 24`), the program region, `SET_SPA_VERSION 0x400` | methods: NVIDIA `clc1c0.h`; sequence: Mesa `nve4_screen_compute_setup` |
 | `gp10x_push_launch` | `SEND_PCAS_A = QMD address >> 8`, `SEND_SIGNALING_PCAS_B = invalidate + schedule` | `clc1c0.h`; Mesa's launch |
 | `gp10x_push_sem_release` / `_acquire_geq` | `SEMAPHOREA`–`D` on the channel: 4-byte release after the work before it; acquire ≥ with channel switching allowed while waiting | NVIDIA `clc06f.h` |

@@ -15,13 +15,7 @@ extern sys_write_str, sys_print_hex64
 extern gp10x_fill_qmd, gp10x_fill_cbuf0, gp10x_push_launch, gp10x_push_sem_release
 extern k_smoke_sm61, k_smoke_sm61_end
 
-; nvrm_gp10x.asm's flags and context offsets
-%define GPU_ALLOC_SYSMEM    1
-%define GPU_ALLOC_CPU       2
-%define GPU_ALLOC_LOW_VA    8
-%define GPU_LAST_ERR        84
-%define GPU_CODE_VA         216
-
+%include "nvrm_gp10x.inc"
 %define NBYTES      0x10000
 ; the work buffer (system memory, CPU-mapped at its GPU VA)
 %define W_QMD       0x0000          ; 256-byte QMD, 256-byte aligned

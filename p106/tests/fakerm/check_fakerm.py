@@ -1,6 +1,6 @@
 """Check a fakerm log of gp10x_driver_test against what a Pascal card's driver and GPU accept.
 
-    python3 -I check_fakerm.py LOG PROGRAM_OUTPUT OGKM_TREE SMOKE_BIN [--multi N]
+    python3 -I check_fakerm.py LOG PROGRAM_OUTPUT OGKM_TREE SMOKE_BIN [--multi N | --module CUBIN]
 
 LOG is fakerm's JSON lines; PROGRAM_OUTPUT the test program's stdout; OGKM_TREE a checkout of open-gpu-kernel-modules
 580.178.04 (its class headers name the methods); SMOKE_BIN the smoke kernel's bytes (the code the launch must point
@@ -80,8 +80,100 @@ def main_multi(log, out, tree, smoke, n):
     sys.exit(1 if fails else 0)
 
 
+def main_module(log, out, tree, cubin):
+    """gp10x_module_test on the module image of CUBIN: every kernel launched once with all its banks."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/sm61"))
+    import kernel_meta
+    mod, kernels = kernel_meta.extract(cubin)
+    secs, _ = kernel_meta.elf(open(cubin, "rb").read())
+    text = {s["name"][6:]: s["data"] for s in secs if s["name"].startswith(".text.")}
+    ev = [json.loads(line) for line in open(log)]
+    out_text = open(out).read()
+    fails = []
+
+    def check(cond, what):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    end = [e for e in ev if e["ev"] == "end"][-1]
+    viol = [e["what"] for e in ev if e["ev"] == "violation"]
+    n = len(kernels)
+    check(end["exit"] == 0 and "module loaded" in out_text and f"module launches ok: {n}" in out_text,
+          f"the program loaded the module and launched its {n} kernels: exit {end['exit']}, output {out_text.split()!r}")
+    check(not viol, f"no violations ({len(viol)}: {viol[:3]})")
+    defined = {c: methods(os.path.join(tree, "src/common/sdk/nvidia/inc/class", h), PREFIX[c]) for c, h in CLS.items()}
+    meth = [e for e in ev if e["ev"] == "method"]
+    check(meth and all(e["m"] in defined.get(e["cls"], {}) for e in meth), f"all {len(meth)} methods defined")
+    launches = [e for e in ev if e["ev"] == "launch"]
+    codes = {e["qmd_va"]: e for e in ev if e["ev"] == "code"}
+    cbufs = {}
+    for e in ev:
+        if e["ev"] == "cbuf":
+            cbufs.setdefault(e["qmd_va"], {})[e["bank"]] = e
+    ginit = bytes.fromhex(mod["global_init_bytes"])
+    b4 = mod["banks"].get("4", {"bytes": "", "relocs": []})
+    seen, problems = set(), []
+    for L in launches:
+        code = bytes.fromhex(codes[L["qmd_va"]]["hex"])
+        # the kernel whose code this is: compared over as much as the fake logged; kernels that agree that far (the
+        # same template for different types) are taken in launch order, which is the module's order
+        names = [k for k, t in text.items() if code[:min(len(code), len(t))] == t[:len(code)] and k not in seen]
+        if not names:
+            problems.append(f"launch at {L['qmd_va']}: code matches no kernel not yet launched")
+            continue
+        k = names[0]
+        e = kernels[k]
+        seen.add(k)
+        banks = cbufs.get(L["qmd_va"], {})
+        local = (max(e.get("frame", 0), e.get("max_stack", e.get("min_stack", 0))) + 15) & ~15
+        want = {"regs": e["regs"], "barriers": e["barriers"], "smem": (e["shared"] + 255) & ~255, "lmem_low": local}
+        for key, v in want.items():
+            if L[key] != v:
+                problems.append(f"{k[:50]}: {key} {L[key]}, the cubin says {v}")
+        if 0 not in banks or banks[0]["size"] < e["banks"]["0"]["size"]:
+            problems.append(f"{k[:50]}: bank 0 missing or short")
+        b2 = e["banks"].get("2")
+        if b2 and b2["size"]:
+            if 2 not in banks or bytes.fromhex(banks[2]["hex"])[:b2["size"]] != bytes.fromhex(b2["bytes"]):
+                problems.append(f"{k[:50]}: bank 2 not bound or its bytes differ from the cubin's")
+        elif 2 in banks:
+            problems.append(f"{k[:50]}: bank 2 bound for a kernel without one")
+        if 4 not in banks:
+            problems.append(f"{k[:50]}: bank 4 not bound")
+            continue
+        got4 = bytes.fromhex(banks[4]["hex"])
+        tmpl = bytearray(bytes.fromhex(b4["bytes"]))
+        for r in b4["relocs"]:
+            off = r["offset"]
+            if r["type"] == 2:
+                tgt = banks[4]["targets"].get(str(off))
+                if tgt is None:
+                    problems.append(f"{k[:50]}: bank 4 + {off} ({r['symbol']}) does not point into card memory")
+                    continue
+                exp = (ginit[r["value"]: r["value"] + 32] if r["section"] == ".nv.global.init" else b"\0" * 32)
+                if bytes.fromhex(tgt)[:len(exp)] != exp:
+                    problems.append(f"{k[:50]}: bank 4 + {off} ({r['symbol']}) points at other bytes than the cubin's")
+                tmpl[off: off + 8] = got4[off: off + 8]
+            else:
+                if int.from_bytes(got4[off: off + 4], "little") == 0:
+                    problems.append(f"{k[:50]}: bank 4 + {off} ({r['symbol']}) left zero")
+                tmpl[off: off + 4] = got4[off: off + 4]
+        if got4[:len(tmpl)] != bytes(tmpl):
+            problems.append(f"{k[:50]}: bank 4's other bytes differ from the cubin's template")
+    check(seen == set(kernels) and len(launches) == n, f"each of the {n} kernels launched once, found by its code")
+    n4 = len(b4["relocs"])
+    check(not problems, f"per launch: registers, barriers, shared and local memory as the cubin says; bank 0; bank 2 "
+          f"with the cubin's bytes where the kernel has one; bank 4 with its {n4} relocated entries pointing at the "
+          f"module's global data as loaded{'; ' + '; '.join(problems[:4]) if problems else ''}")
+    print(f"{len(fails)} failed" if fails else "all checks passed")
+    sys.exit(1 if fails else 0)
+
+
 def main():
     log, out, tree, smoke = sys.argv[1:5]
+    if "--module" in sys.argv:
+        return main_module(log, out, tree, sys.argv[sys.argv.index("--module") + 1])
     if "--multi" in sys.argv:
         return main_multi(log, out, tree, smoke, int(sys.argv[sys.argv.index("--multi") + 1]))
     ev = [json.loads(line) for line in open(log)]
