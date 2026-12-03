@@ -373,7 +373,7 @@ and at `performance`, restored after), added to the first-light kit and to `chec
 CPU model. **PASS.** **What did not work at first:** under qemu the round trip hung: qemu-user creates a thread only
 with `CLONE_SYSVSEM` in the clone flags (upstream's thread pool lacks it too).
 
-## 2026-12-03 03:09–03:15: instruction latencies, ready for the rig (LA23)
+## 2026-12-03 03:09–03:12: instruction latencies, ready for the rig (LA23)
 
 **What:** `tools/sm61/gen_timing.py` (45 timing kernels: IADD, FFMA, XMAD chains at stall 1–15, written with the port's
 macros) and `bench/sm61_timing.asm` (runs them, reports each instruction's smallest right stall); in the first-light
