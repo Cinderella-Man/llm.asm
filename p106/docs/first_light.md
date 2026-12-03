@@ -238,3 +238,14 @@ x / sqrt(mean(x²) + eps) · w · sigmoid(z), in both of two runs; the negative 
 refused at float 0. Fifteen of the pass's 87 kernel instances replayed now, covering 1,593 of its 2,690 launches (212
 of card 0's 342). What is left needs longer CPU references: the quantized products with their dequantization, the
 F32 router product and its top-k, the Gated DeltaNet recurrence and convolution, the indexer and attention.
+
+**Eight more of Miner Llama's kernels replayed, each with its negative control (12:55–12:57, rig 2, kit `5ec2122e`,
+`replays/replays.sh`):** the RMS norm test now takes its sizes from the census block, so it replays the 32-thread
+norm (launch 195: 2 rows of 128, the indexer's key norm) and the 128-thread one (launch 202: 24 heads of 256 over 4
+tokens, x read with a row stride of 512, the attention's query norm) besides launch 1, and the unary test the
+softplus (launch 12), the log (card 8's 2609), the square root (59) within 1e-5, and the absolute value (57), the sign
+(56) and the step (card 8's 2603) bit for bit. Every test passed in both of two runs and every negative control was
+refused. The square root first failed bit for bit at one of its 16 values, a last bit off
+(`0x406c1087` against the correctly rounded `0x406c1086`): Miner Llama's CUDA code is built with `-use_fast_math`, so
+its `sqrtf` is the approximate one; it is now checked within 1e-5 like the other approximate functions. 23 of the
+pass's 87 kernel instances replayed, 1,692 of its 2,690 launches (224 of card 0's 342).

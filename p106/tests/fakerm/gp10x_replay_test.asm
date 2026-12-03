@@ -8,15 +8,24 @@
 ; broadcast over the channels) is the census's. Inputs: x uniform in [-2, 2), the weights uniform in [0.5, 1.5), from
 ; a xorshift. The CPU computes in double what the kernel computes: per row r and channel c,
 ; y = x / sqrt(mean(x * x) + eps) * w[r]; each of the 40,960 outputs must be within 1e-5 of it, relative.
+; The sizes come from the block itself (columns @16, channels @20, x's row and channel strides @32 and @40, the
+; weights' strides @72 and @80, their rows and channels as the divisors of the packed constants @116 and @128; the
+; rows are the grid's x), so -DREPLAY_INC='"<include>"' replays the other rms_norm_f32 instances: launch 195, the
+; 32-thread one (2 rows of 128, the indexer's key norm), and launch 202, the 128-thread one (24 heads of 256 over 4
+; tokens, x read with a row stride of 512, the attention's query norm).
 ; Exit 0 and "replay ok ..." on a card; exit 3 and "... not written" when nothing ran (the fake GPU); 1 otherwise.
-; -DREPLAY_BREAK: the CPU's weights row taken by channel instead of row (a negative control: must report a difference).
+; -DREPLAY_BREAK: the CPU reads the weights at column c ^ 1 instead of c (a negative control: must report a
+; difference).
 ; ============================================================================
 bits 64
 default rel
 
 %include "gp10x_launch.inc"
 %include "nvrm_gp10x.inc"
-%include "replay_block.inc"
+%ifndef REPLAY_INC
+%define REPLAY_INC "replay_block.inc"
+%endif
+%include REPLAY_INC
 
 %if RB_NREL != 3 || RB_REL0_OFF != 0 || RB_REL1_OFF != 8 || RB_REL2_OFF != 64
 %error "replay_block.inc is not the rms_norm launch this test checks (x at 0, dst at 8, the weights at 64)"
@@ -28,11 +37,22 @@ extern gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel, gp10x_module_fi
 extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
 extern test_module
 
-%define NCOLS       2560
-%define NROWS       4                           ; the launch's grid x
-%define NCH         4                           ; its grid y
-%define N           (NCOLS * NROWS * NCH)
-%define NW          (NCOLS * NROWS)             ; the weights: [2560, 4], one row per grid row
+%define NCOLS       RB_W32_16                   ; ncols
+%define NROWS       RB_GRID_X                   ; the kernel's rows are its grid x
+%define NCH         RB_W32_20                   ; nchannels
+%define SROW        RB_W32_32                   ; x's row stride, in floats
+%define SCH         RB_W32_40                   ; x's channel stride
+%define MSROW       RB_W32_72                   ; the weights' row and channel strides
+%define MSCH        RB_W32_80
+%define MROWS       RB_W32_116                  ; the weights' rows and channels (the packed divisors' d)
+%define MCH         RB_W32_128
+%define N           (NCOLS * NROWS * NCH)       ; dst, contiguous
+%defstr RB_BX_STR RB_BLOCK_X
+%define NX          ((NCH - 1) * SCH + (NROWS - 1) * SROW + NCOLS)
+%define NW          ((MCH - 1) * MSCH + (MROWS - 1) * MSROW + NCOLS)
+%if RB_W32_24 != 1 || RB_GRID_Y != NCH || RB_GRID_Z != 1 || RB_W32_36 || RB_W32_44 || RB_W32_76 || RB_W32_84 || (NCOLS % 4)
+%error "a launch this test does not size: more than one sample, channels beyond the grid, 64-bit strides, or ragged columns"
+%endif
 %define MARK        0x7fc0a5a5
 %define MK_BANK0    48
 %define W_CB0       0x100
@@ -42,7 +62,7 @@ extern test_module
 
 section .rodata
 s_fail:     db "replay test failed at step ", 0
-s_ok:       db "replay ok: rms_norm_f32 with the census's parameter block, 40960 values within 1e-5 of the CPU", 10, 0
+s_ok:       db "replay ok: rms_norm_f32<", RB_BX_STR, "> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
 s_unrun:    db "replay launched; its output was not written (no card ran it)", 10, 0
 s_bad:      db "replay output differs from the CPU's at float ", 0
 s_got:      db ": got ", 0
@@ -50,7 +70,6 @@ s_want:     db ", the CPU ", 0
 s_nl:       db 10, 0
 align 16
 abs_mask:   dq 0x7fffffffffffffff, 0
-d_ncols:    dq 2560.0
 d_one:      dq 1.0
 d_tol:      dq 1.0e-5
 f_scale:    dd 0x33800000                       ; 2^-24
@@ -96,7 +115,7 @@ _start:
     js      .fail
     mov     r14d, eax
     inc     r15d                                ; 4: buffers
-    mov     edi, N * 4
+    mov     edi, NX * 4
     xor     esi, esi
     call    gpu_alloc
     test    rax, rax
@@ -121,7 +140,7 @@ _start:
     test    rax, rax
     jz      .fail
     mov     r13, rax                            ; host: the marker, then the read-back
-    mov     edi, N * 4
+    mov     edi, NX * 4
     mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
     call    gpu_alloc
     test    rax, rax
@@ -142,7 +161,7 @@ _start:
     ; the inputs: x = u * 4 - 2, w = u + 0.5, u = (xorshift >> 40) * 2^-24 in [0, 1)
     mov     rax, 0x9E3779B97F4A7C15
     mov     rdi, [hx]
-    mov     ecx, N
+    mov     ecx, NX
     call    gen
     mov     rdi, [hw]
     mov     ecx, NW
@@ -150,7 +169,7 @@ _start:
     ; x and the weights to VRAM; the marker into dst
     mov     rdi, r12
     mov     rsi, [hx]
-    mov     edx, N * 4
+    mov     edx, NX * 4
     call    gpu_dma_copy
     mov     rdi, [rsp + 8]
     mov     rsi, [hw]
@@ -234,17 +253,29 @@ _start:
     mov     rsi, [hx]
     mov     rdi, [hw]
     xor     edx, edx                            ; outputs still holding the marker
-    xor     r9d, r9d                            ; row group g = channel * NROWS + row (x is contiguous)
+    xor     r9d, r9d                            ; group g = channel * NROWS + row: dst's row g
+    xor     r12d, r12d                          ; row
+    xor     r14d, r14d                          ; channel
 .grp:
     cmp     r9d, NROWS * NCH
     jae     .done
-    imul    r10d, r9d, NCOLS                    ; the group's first float
-    mov     r11d, r9d
-%ifdef REPLAY_BREAK                             ; negative control: the CPU takes the weights' row by channel, not row
-    shr     r11d, 2
-%endif
-    and     r11d, NROWS - 1
-    imul    r11d, r11d, NCOLS                   ; its weights' row
+    imul    r10d, r14d, SCH
+    imul    eax, r12d, SROW
+    add     r10d, eax                           ; the group's first x
+    imul    ebx, r9d, NCOLS                     ; its first output
+    push    rdx
+    xor     edx, edx
+    mov     eax, r14d
+    mov     r8d, MCH
+    div     r8d
+    imul    r11d, edx, MSCH                     ; the weights' channel: channel % MCH
+    xor     edx, edx
+    mov     eax, r12d
+    mov     r8d, MROWS
+    div     r8d
+    imul    edx, edx, MSROW                     ; and row: row % MROWS
+    add     r11d, edx                           ; the group's weights
+    pop     rdx
     xorpd   xmm1, xmm1
     xor     ecx, ecx
 .sq:
@@ -255,7 +286,9 @@ _start:
     inc     ecx
     cmp     ecx, NCOLS
     jb      .sq
-    divsd   xmm1, [d_ncols]
+    mov     eax, NCOLS
+    cvtsi2sd xmm6, eax
+    divsd   xmm1, xmm6
     lea     rax, [rb_block + 56]                ; eps (float @56), the census's value
     cvtss2sd xmm0, [rax]
     addsd   xmm1, xmm0
@@ -264,16 +297,21 @@ _start:
     divsd   xmm2, xmm1                          ; 1 / sqrt(mean + eps)
     xor     ecx, ecx
 .val:
-    lea     eax, [r10d + ecx]
+    lea     eax, [ebx + ecx]
     mov     r8d, [r13 + rax * 4]
     cmp     r8d, MARK
     jne     .cmp
     inc     edx
     jmp     .vnext
 .cmp:
-    cvtss2sd xmm0, [rsi + rax * 4]
+    lea     r8d, [r10d + ecx]
+    cvtss2sd xmm0, [rsi + r8 * 4]
     mulsd   xmm0, xmm2
-    lea     r8d, [r11d + ecx]
+    mov     r8d, ecx
+%ifdef REPLAY_BREAK                             ; negative control: the weights' neighbouring column
+    xor     r8d, 1
+%endif
+    add     r8d, r11d
     cvtss2sd xmm3, [rdi + r8 * 4]
     mulsd   xmm0, xmm3                          ; the CPU's value
     cvtss2sd xmm4, [r13 + rax * 4]
@@ -289,6 +327,11 @@ _start:
     cmp     ecx, NCOLS
     jb      .val
     inc     r9d
+    inc     r12d
+    cmp     r12d, NROWS
+    jb      .grp
+    xor     r12d, r12d
+    inc     r14d
     jmp     .grp
 .done:
     cmp     edx, N

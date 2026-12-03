@@ -184,6 +184,43 @@ for op in add mul; do
     ld -static -nostdlib -o "$kit/gp10x_replay_${op}_test" "$tmp/r${op}.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
         "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 done
+# LA55's replays from here on, each built twice: the test and its negative control (-DREPLAY_BREAK, a CPU reference
+# made wrong on purpose, which must report a difference), in replays/ with their list replays/replays.tsv (binary,
+# launch, what it checks, the line a pass prints). replays/replays.sh runs them on card 0.
+mkdir -p "$kit/replays"
+: > "$kit/replays/replays.tsv"
+mod() {     # mod <cubin>: the carved cubin as a module object, once
+    [ -f "$tmp/$1.mod.o" ] && return 0
+    python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+        "$CUBINS/$1.sm_61.cubin" "$tmp/$1.asm" > /dev/null
+    python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$1.sm_61.cubin" "$tmp/$1.asm" test_module "$tmp/$1.mod.asm" \
+        > /dev/null
+    nasm -f elf64 -Werror $inc -o "$tmp/$1.mod.o" "$tmp/$1.mod.asm"
+}
+replay() {  # replay <name> <launch of the verify pass> <cubin> <test source> <what it checks> <pass line> [defines]
+    local name=$1 idx=$2 cub=$3 src=$4 what=$5 okl=$6 v
+    shift 6
+    mod "$cub"
+    python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz "$idx" \
+        --cubin "$CUBINS/$cub.sm_61.cubin" > "$tmp/rb_$name.inc"
+    for v in "" _break; do
+        nasm -f elf64 -Werror $inc -I "$tmp/" -DREPLAY_INC="\"rb_$name.inc\"" ${v:+-DREPLAY_BREAK} "$@" \
+            -o "$tmp/r_$name$v.o" "$src"
+        ld -static -nostdlib -o "$kit/replays/$name$v" "$tmp/r_$name$v.o" "$tmp/gp10x_module.o" "$tmp/$cub.mod.o" \
+            "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
+    done
+    printf '%s\t%s\t%s\t%s\n' "$name" "$idx" "$what" "$okl" >> "$kit/replays/replays.tsv"
+}
+t=p106/tests/fakerm
+replay rms32 195 llama-server.22 $t/gp10x_replay_test.asm "rms_norm_f32<32>, the indexer's key norm" "replay ok"
+replay rms128 202 llama-server.22 $t/gp10x_replay_test.asm "rms_norm_f32<128>, the attention's query norm" "replay ok"
+replay softplus 12 llama-server.51 $t/gp10x_replay_silu_test.asm "the softplus" "replay ok" -DOP_SOFTPLUS
+replay log 2609 llama-server.51 $t/gp10x_replay_silu_test.asm "the log (card 8)" "replay ok" -DOP_LOG
+replay abs 57 llama-server.51 $t/gp10x_replay_silu_test.asm "the absolute value" "replay ok" -DOP_ABS
+replay sgn 56 llama-server.51 $t/gp10x_replay_silu_test.asm "the sign" "replay ok" -DOP_SGN
+replay step 2603 llama-server.51 $t/gp10x_replay_silu_test.asm "the step (card 8)" "replay ok" -DOP_STEP
+replay sqrt 59 llama-server.51 $t/gp10x_replay_silu_test.asm "the square root" "replay ok" -DOP_SQRT
+cp p106/rig/replays.sh "$kit/replays/"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
@@ -224,6 +261,6 @@ cp p106/bench/run_host_costs.sh "$kit/"
 git_rev=${KIT_REV:-unknown}
 echo "$git_rev, $N cards" > "$kit/KIT_VERSION"
 (cd "$out" && tar czf first_light.tar.gz first_light && md5sum first_light.tar.gz > first_light.tar.gz.md5)
-python3 -I scripts/check_isa.py --profile kbl "$kit"/gp10x_*
+python3 -I scripts/check_isa.py --profile kbl "$kit"/gp10x_* $(find "$kit/replays" -type f ! -name "*.sh" ! -name "*.tsv")
 echo "kit: $out/first_light.tar.gz ($(wc -l < "$kit/nv_status.tsv") status names; $(ls "$kit" | wc -l) files)"
 rm -rf "$tmp"

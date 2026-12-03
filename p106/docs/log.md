@@ -1071,3 +1071,15 @@ recurrence, attention): the next sessions' work (LA55).
 **Found:** every output agrees. Fifteen kernel instances of the verify pass replayed, 1,593 of its 2,690 launches.
 
 **Tests:** on rig 2 **PASS** twice; the negative control (the gate left out) refused; no kernel-log error.
+
+## 2026-12-03 12:50–12:58: eight more kernels replayed, with their negative controls in the kit
+
+**What:** the RMS norm and unary replay tests sized from the census block; `replay()` in `build_first_light.sh` builds
+each new replay with its negative control into `replays/`, `rig/replays.sh` runs them; `replay_coverage.py` counts the
+coverage.
+
+**Found:** the 32- and 128-thread norms, the softplus, log, absolute value, sign, step and square root agree with the
+CPU. Miner Llama's kernels are built with `-use_fast_math`: its `sqrtf` is a last bit off at times, so the square root
+is checked within 1e-5, not bit for bit. 23 kernel instances replayed, 1,692 of the pass's 2,690 launches.
+
+**Tests:** on rig 2 every test **PASS** twice and every negative control refused; no new kernel-log error.

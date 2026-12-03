@@ -6,8 +6,16 @@
 ; rest in double; each output within 1e-5 of it, relative. -DOP_SIGMOID with launch 15's include
 ; (-DREPLAY_INC='"<include>"') replays the sigmoid the same way: 1 / (1 + expf(-x)); -DOP_SCALE with launch 3's,
 ; scale_f32 (in the census 0.25 x + 0 over 1,280 values, in place), every value bit for bit the CPU's float.
+; The other unary_op_kernel instances of the pass the same way, each with its launch's include: -DOP_SOFTPLUS
+; (launch 12: x > 20 ? x : log1p(expf(x)), the log in the x87's extended precision), -DOP_LOG (card 8's launch 2609:
+; ln x, the x87's) and -DOP_SQRT (launch 59; Miner Llama is built with -use_fast_math, so its sqrtf is the
+; approximate one, a last bit off at times: on rig 2 one of 16 values) within 1e-5 relative; -DOP_ABS (launch 57),
+; -DOP_SGN (56) and -DOP_STEP (card 8's 2603: x > 0) bit for bit. The square root and the log get inputs in (0, 16)
+; instead.
 ; Exit 0 and "replay ok ..." on a card; exit 3 and "... not written" when nothing ran (the fake GPU); 1 otherwise.
-; -DREPLAY_BREAK: the CPU computes x * sigmoid(-x) instead (a negative control: must report a difference).
+; -DREPLAY_BREAK: the CPU computes x * sigmoid(-x) instead (a negative control: must report a difference); for the
+; softplus log1p(expf(-x)), for the log log2 x, for the square root x * x, for the exact ones the value with its
+; last bit flipped.
 ; ============================================================================
 bits 64
 default rel
@@ -30,6 +38,17 @@ extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
 extern test_module
 extern gp10x_expf
 
+%ifdef OP_ABS
+%define OP_EXACT
+%elifdef OP_SGN
+%define OP_EXACT
+%elifdef OP_STEP
+%define OP_EXACT
+%elifdef OP_SQRT
+%define POSITIVE_INPUT
+%elifdef OP_LOG
+%define POSITIVE_INPUT
+%endif
 %ifdef OP_SCALE
 %define N           RB_W32_24                   ; scale_f32's k
 %else
@@ -49,6 +68,18 @@ s_fail:     db "replay test failed at step ", 0
 s_ok:       db "replay ok: scale_f32 with the census's parameter block, every value bit for bit as the CPU's", 10, 0
 %elifdef OP_SIGMOID
 s_ok:       db "replay ok: unary_op_kernel<op_sigmoid> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
+%elifdef OP_SOFTPLUS
+s_ok:       db "replay ok: unary_op_kernel<op_softplus> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
+%elifdef OP_LOG
+s_ok:       db "replay ok: unary_op_kernel<op_log> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
+%elifdef OP_ABS
+s_ok:       db "replay ok: unary_op_kernel<op_abs> with the census's parameter block, every value bit for bit as the CPU's", 10, 0
+%elifdef OP_SGN
+s_ok:       db "replay ok: unary_op_kernel<op_sgn> with the census's parameter block, every value bit for bit as the CPU's", 10, 0
+%elifdef OP_STEP
+s_ok:       db "replay ok: unary_op_kernel<op_step> with the census's parameter block, every value bit for bit as the CPU's", 10, 0
+%elifdef OP_SQRT
+s_ok:       db "replay ok: unary_op_kernel<op_sqrt> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
 %else
 s_ok:       db "replay ok: unary_op_kernel<op_silu> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
 %endif
@@ -66,6 +97,8 @@ f_scale:    dd 0x33800000                       ; 2^-24
 f_sixteen:  dd 16.0
 f_eight:    dd 8.0
 f_half:     dd 0.5
+f_twenty:   dd 20.0
+f_tiny:     dd 0x3a800000                       ; 2^-10
 
 section .bss
 alignb 16
@@ -73,6 +106,7 @@ mr:         resb 64
 lp:         resb LP_SIZE
 hx:         resq 1                              ; host copies of x and the weights
 hw:         resq 1
+ftmp:       resq 1                              ; the x87's operand
 
 section .text
 global _start
@@ -259,6 +293,76 @@ _start:
     jne     .wrong_v
     jmp     .vnext
 %endif
+%ifdef OP_EXACT
+    mov     eax, [rsi + r9 * 4]
+%ifdef OP_ABS
+    and     eax, 0x7fffffff                     ; fabsf
+%else
+    movd    xmm0, eax                           ; x > 0 ? 1 : (sgn: x < 0 ? -1 : 0; step: 0)
+    xorps   xmm1, xmm1
+    comiss  xmm0, xmm1
+    mov     eax, 0x3f800000
+    ja      .e_done
+%ifdef OP_SGN
+    mov     eax, 0xbf800000
+    jb      .e_done
+%endif
+    xor     eax, eax
+.e_done:
+%endif
+%ifdef REPLAY_BREAK
+    xor     eax, 1
+%endif
+    movd    xmm0, eax
+    cvtss2sd xmm0, xmm0                         ; (for the report)
+    cmp     eax, [r13 + r9 * 4]
+    jne     .wrong_v
+    jmp     .vnext
+%endif
+%ifdef OP_SOFTPLUS
+    movss   xmm0, [rsi + r9 * 4]
+    ucomiss xmm0, [f_twenty]
+    ja      .sp_big                             ; x > 20: x itself
+%ifdef REPLAY_BREAK
+    mov     eax, [rsi + r9 * 4]
+    xor     eax, 0x80000000
+    movd    xmm0, eax
+%endif
+    call    gp10x_expf                          ; expf(x), as glibc
+    cvtss2sd xmm0, xmm0
+    addsd   xmm0, [d_one]
+    movsd   [ftmp], xmm0
+    fldln2
+    fld     qword [ftmp]
+    fyl2x                                       ; ln 2 * log2(1 + e)
+    fstp    qword [ftmp]
+    movsd   xmm1, [ftmp]
+    jmp     .tol
+.sp_big:
+    cvtss2sd xmm1, xmm0
+    jmp     .tol
+%elifdef OP_SQRT
+    cvtss2sd xmm1, [rsi + r9 * 4]
+%ifdef REPLAY_BREAK
+    mulsd   xmm1, xmm1                          ; x * x
+%else
+    sqrtsd  xmm1, xmm1
+%endif
+    jmp     .tol
+%elifdef OP_LOG
+    cvtss2sd xmm0, [rsi + r9 * 4]
+    movsd   [ftmp], xmm0
+%ifdef REPLAY_BREAK
+    fld1                                        ; log2 x
+%else
+    fldln2                                      ; ln x = ln 2 * log2 x
+%endif
+    fld     qword [ftmp]
+    fyl2x
+    fstp    qword [ftmp]
+    movsd   xmm1, [ftmp]
+    jmp     .tol
+%endif
     mov     eax, [rsi + r9 * 4]
 %ifndef REPLAY_BREAK
     xor     eax, 0x80000000                     ; -x
@@ -274,6 +378,7 @@ _start:
     cvtss2sd xmm1, [rsi + r9 * 4]               ; x / (1 + expf(-x))
 %endif
     divsd   xmm1, xmm0                          ; the CPU's value
+.tol:
     movapd  xmm0, xmm1
     cvtss2sd xmm4, [r13 + r9 * 4]
     subsd   xmm4, xmm1
@@ -341,7 +446,11 @@ _start:
 gen:
     call    next_u
     mulss   xmm0, [f_sixteen]
+%ifdef POSITIVE_INPUT
+    addss   xmm0, [f_tiny]                      ; (0, 16)
+%else
     subss   xmm0, [f_eight]
+%endif
     movss   [rdi], xmm0
     add     rdi, 4
     dec     ecx

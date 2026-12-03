@@ -165,7 +165,10 @@ embeddings in its layout: 117 and 977):
 blocks (only their pointers moved), each output against a CPU reference (the add and multiply bit for bit): all pass
 on rig 2 ([first_light.md](first_light.md)). With the BF16 product's four instances, the sigmoid, the scale, the
 activation quantizer, the hyper-connection mixer's input and output, the MoE's weighted sum and the gated norm that
-is fifteen of the pass's 87 kernel instances, 1,593 of its 2,690 launches. `replay_block.py` makes any launch of
+is fifteen of the pass's 87 kernel instances, 1,593 of its 2,690 launches. With the 32- and 128-thread norms, the
+softplus, the log, the absolute value, the sign, the step and the square root (each built with its negative control
+by `replay()` in `rig/build_first_light.sh`, run by `rig/replays.sh`) that is 23 instances, 1,692 launches (224 of
+card 0's 342; `tools/launch_census/replay_coverage.py` counts it from the replayed launches). `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
