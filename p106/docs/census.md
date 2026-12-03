@@ -171,7 +171,7 @@ by `replay()` in `rig/build_first_light.sh`, run by `rig/replays.sh`) that is 23
 card 0's 342; `tools/launch_census/replay_coverage.py` counts it from the replayed launches). With the MoE's Q2_0
 expert products for several tokens at once (`mul_mat_vec_q2_0_pascal_mtok`: up and gate fused with SwiGLU, with and
 without the shared expert in the same launch, and the down rows; `gp10x_replay_mtok_test.asm`) 25 instances, 1,788
-launches (232 of card 0's 342). `tools/launch_census/find_cubin.py` names the carved cubin that holds a launch's
+launches (236 of card 0's 342). `tools/launch_census/find_cubin.py` names the carved cubin that holds a launch's
 kernel. `replay_block.py` makes any launch of
 the table into the include such a test reads.
 

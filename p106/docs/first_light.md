@@ -259,4 +259,4 @@ blocks and the activations with random Q8_1 blocks, and picks the expert ids so 
 entries that share an expert) come in sizes 1, 2, 3 and 4, with one slot skipped (id -1, whose rows must be exactly
 0). Every output agrees with the CPU's double-precision sum (within 1e-5 of the sum of its terms' magnitudes, carried
 through the SwiGLU), in both of two runs each; each negative control (the CPU taking the neighbouring expert)
-refused. 25 of the pass's 87 kernel instances replayed, 1,788 of its 2,690 launches (232 of card 0's 342).
+refused. 25 of the pass's 87 kernel instances replayed, 1,788 of its 2,690 launches (236 of card 0's 342).
