@@ -93,8 +93,8 @@ Each thread computes its output slot from its thread and block ids, then runs in
 for the fixed-latency instructions, issued a cycle apart (so each chain's next step comes 8 cycles later, past every
 learned latency), or 6 chains on their own scoreboards for the variable-latency ones; it stores its two clock readings.
 Per block the program takes the first start and the last end over its threads, and from the median block prints
-`<op> <x.y> per clock per SM (thread-instructions; block cycles: …)`. On Pascal one would expect 128 FFMA a clock per
-SM (four 32-wide schedulers), fewer for XMAD and IDP.4A, 16 or 32 for MUFU; the rig says.
+`<op> <x.y> per clock per SM (thread-instructions; block cycles: …)`. A GP106 SM has 128 FP32 lanes, so FFMA can reach
+128 a clock; the other pipes' rates are what the run is for.
 
 | Check (`check_timing.sh`, `check_ttiming.py`) | Result |
 |---|---|
