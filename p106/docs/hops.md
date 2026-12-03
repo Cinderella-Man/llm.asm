@@ -88,5 +88,10 @@ a whole four-token verify hop (43,520 bytes) 444.6 µs, which is the bytes at th
 out) plus 8 to 14 µs. Miner Llama v5's staged ring moves the same bytes in 126.7 µs (one token) and 336.9 µs (four
 tokens in 4 chunks). Without the CPU the hop is no cheaper at one token: the PCIe 1.0 x1 link is the floor. What a hop
 can still gain is overlap of card *i*'s copy out with card *i*+1's copy in (chunks), at best about the slower
-direction plus one chunk (est. 231.5 + 25.6 µs at 8 chunks for the verify hop). A hop-only run measures that next
-(QUEUES LA47); details in [first_light.md](first_light.md).
+direction plus one chunk (est. 231.5 + 25.6 µs at 8 chunks for the verify hop).
+
+**The hop alone, chunked** (the test built with `-DHOP_ONLY`: card 0's bytes in its VRAM before the clock, card 1's
+checked after it): one token 110 µs in 2 chunks (all three loads; Miner Llama v5: 126.7) and four tokens 323, 324 and
+324 µs in 4 chunks (Miner Llama v5: 336.9). The CPU-free hop is faster at Miner Llama's own best chunk counts, by est.
+0.1 ms a verify pass over eight hops. Each chunk costs est. 7 µs beyond its bytes, so 8 chunks lose to 4; the copy
+channel's semaphore acquire retry is the suspect (QUEUES LA48). Details in [first_light.md](first_light.md).

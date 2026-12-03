@@ -207,6 +207,48 @@ def main_hop(log, out, tree, n):
     sys.exit(1 if fails else 0)
 
 
+def main_hop_only(log, out, tree, n):
+    """gp10x_hop_test built with -DHOP_ONLY on n fake cards: after the checked run, each timed run puts new bytes in card
+    0's VRAM (outside the clock), times the hop alone (card 0 copies out, card i+1 copies in from card i's hop buffer)
+    and copies the last card's VRAM out to be checked (outside the clock)."""
+    ev = [json.loads(line) for line in open(log)]
+    text = open(out).read()
+    fails = []
+
+    def check(cond, what):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    end = [e for e in ev if e["ev"] == "end"][-1]
+    viol = [e["what"] for e in ev if e["ev"] == "violation"]
+    lines = text.count("hop-only timing,")
+    check(end["exit"] == 0 and f"hop ok through {n} cards" in text and lines == 9,
+          f"the bytes arrived in every run: exit {end['exit']}, {lines} of 9 hop-only timings")
+    check(not viol, f"no violations ({len(viol)}: {viol[:3]})")
+    cps = [e for e in ev if e["ev"] == "copy"]
+    per = {k: [c for c in cps if c["card"] == k] for k in range(n)}
+    chunks = [1, 1, 2, 4, 8, 1, 2, 4, 8]       # the nine timings' chunks a hop, 20 runs each
+    timed, hop = 20 * len(chunks), 1 + 20 * sum(chunks)
+    src, dst = per[0][0]["src"], per[n - 1][1]["dst"]
+    ins = {0: [c for c in per[0] if c["src"] == src], n - 1: [c for c in per[n - 1] if c["dst"] != dst]}
+    outs = {0: [c for c in per[0] if c["src"] != src], n - 1: [c for c in per[n - 1] if c["dst"] == dst]}
+    for k in range(1, n - 1):
+        ins[k], outs[k] = per[k][0::2], per[k][1::2]
+    check(len(ins[0]) == 1 + timed and len(outs[0]) == hop and len(ins[n - 1]) == hop and len(outs[n - 1]) == 1 + timed
+          and all(len(ins[k]) == len(outs[k]) == hop for k in range(1, n - 1)),
+          f"card 0 copied the source in {len(ins[0])} times (the checked run and each of {timed} timed runs, outside the "
+          f"clock) and out {len(outs[0])} times; the last card copied in {len(ins[n - 1])} times and out "
+          f"{len(outs[n - 1])} times")
+    check(all([c["src"] for c in ins[k]] == [c["dst"] for c in outs[k - 1]] for k in range(1, n)),
+          "each card read every chunk from the very buffer the card before wrote it to, in order")
+    waits = [e for e in ev if e["ev"] == "acquire_wait"]
+    check(len({w["card"] for w in waits}) >= 1, f"cards held by their semaphore: {len({w['card'] for w in waits})} of "
+          f"{n - 1} waited")
+    print(f"{len(fails)} failed" if fails else "all checks passed")
+    sys.exit(1 if fails else 0)
+
+
 def main_graph(log, out, tree, cubin, runs=3):
     """gp10x_graph_test on the module image of CUBIN: every kernel in one graph, run three times with patches."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/sm61"))
@@ -250,6 +292,8 @@ def main():
     log, out, tree, smoke = sys.argv[1:5]
     if "--graph" in sys.argv:
         return main_graph(log, out, tree, sys.argv[sys.argv.index("--graph") + 1])
+    if "--hop-only" in sys.argv:
+        return main_hop_only(log, out, tree, int(sys.argv[sys.argv.index("--hop-only") + 1]))
     if "--hop" in sys.argv:
         return main_hop(log, out, tree, int(sys.argv[sys.argv.index("--hop") + 1]))
     if "--module" in sys.argv:

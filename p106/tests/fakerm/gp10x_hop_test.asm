@@ -9,7 +9,9 @@
 ; time a run (N-1 hops, every card copying in and out, the host's submission of N push buffers included) and the mean
 ; a hop; then the decode size again in 2, 4 and 8 chunks a hop (each chunk released and acquired on its own, so card i+1
 ; copies a chunk while card i copies the next); then a four-token verify hop (43,520 bytes) whole and in 2, 4 and 8
-; chunks. Built with -DN_CARDS=2 it times one hop alone (card 0 to card 1). Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS,
+; chunks. Built with -DN_CARDS=2 it times one hop alone (card 0 to card 1), but each card's channel then also carries the
+; source and output copies; built with -DHOP_ONLY each timed run is the hop alone: card 0's bytes are put in its VRAM
+; and the last card's copied out to be checked outside the clock, each run with new bytes. Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS,
 ; or on a rig.
 ; ============================================================================
 bits 64
@@ -39,7 +41,11 @@ s_share:    db "gpu_share failed on card ", 0
 s_bad:      db "hop mismatch", 10, 0
 s_ok:       db "hop ok through ", 0
 s_cards:    db " cards", 10, 0
+%ifdef HOP_ONLY
+s_tim:      db "hop-only timing, ", 0
+%else
 s_tim:      db "hop timing, ", 0
+%endif
 s_in:       db " bytes in ", 0
 s_chunks:   db " chunks through ", 0
 s_tim2:     db " bytes through ", 0
@@ -66,6 +72,7 @@ hop_k:      resd 1                      ; chunks a hop (1: the whole hop at once
 hop_cs:     resd 1                      ; bytes a chunk
 hop_len:    resd 1                      ; this chunk's bytes
 hop_keff:   resd 1                      ; the chunks the last run used
+hop_mode:   resd 1                      ; 1: the hop alone (card 0 copies nothing in, the last card nothing out)
 
 section .text
 global _start
@@ -284,6 +291,8 @@ hop_run:                                        ; r14d = the run, r15d = bytes, 
     mov     [hop_len], ecx
     test    r12d, r12d
     jnz     .from_prev
+    cmp     dword [hop_mode], 0
+    jne     .after_in                           ; the hop alone: card 0's bytes are already in its VRAM
     mov     rdx, [p_src]                        ; card 0: its own source
     add     rdx, rbp
     jmp     .in
@@ -306,6 +315,7 @@ hop_run:                                        ; r14d = the run, r15d = bytes, 
     mov     ecx, [hop_len]
     call    gp10x_push_copy                     ; into this card's VRAM
     mov     rdi, rax
+.after_in:
     lea     rcx, [p_vram]
     mov     rdx, [rcx + r12 * 8]
     add     rdx, rbp
@@ -323,11 +333,14 @@ hop_run:                                        ; r14d = the run, r15d = bytes, 
     add     rsi, H_SEM
     jmp     .release
 .to_out:
+    cmp     dword [hop_mode], 0
+    jne     .final                              ; the hop alone: the bytes stay in the last card's VRAM
     mov     rsi, [p_out]
     add     rsi, rbp
     mov     ecx, [hop_len]
     call    gp10x_push_copy                     ; the last card: to its output
     mov     rdi, rax
+.final:
     lea     rsi, [r13 + 0xf00]                  ; the final semaphore
 .release:
     mov     edx, r14d
@@ -374,6 +387,79 @@ hop_run:                                        ; r14d = the run, r15d = bytes, 
     pop     rbx
     ret
 
+%ifdef HOP_ONLY
+; card 0: edi bytes from the source into its VRAM; released at its push buffer + 0xf00 with the run's value, waited for
+hop_prep:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    xor     edi, edi
+    call    gpu_select
+    mov     r12, [p_pb]
+    lea     r13, [r12 + 0xf00]
+    mov     qword [r13], 0
+    mov     rdi, r12
+    mov     rsi, [p_vram]
+    mov     rdx, [p_src]
+    mov     ecx, ebx
+    call    gp10x_push_copy
+    mov     rdi, rax
+    mov     rsi, r13
+    mov     edx, [t_val]
+    call    gp10x_push_sem_release
+    mov     rsi, rax
+    sub     rsi, r12
+    shr     rsi, 2
+    mov     rdi, r12
+    call    gpu_submit_copy
+    mov     rdi, r13
+    mov     esi, [t_val]
+    call    gpu_wait_u64
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; the last card: edi bytes from its VRAM to the output; released on the final semaphore with run * 16 + 15, waited for
+hop_drain:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    mov     edi, N_CARDS - 1
+    call    gpu_select
+    lea     rcx, [p_pb]
+    mov     r12, [rcx + (N_CARDS - 1) * 8]
+    lea     r13, [r12 + 0xf00]
+    mov     rdi, r12
+    mov     rsi, [p_out]
+    lea     rcx, [p_vram]
+    mov     rdx, [rcx + (N_CARDS - 1) * 8]
+    mov     ecx, ebx
+    call    gp10x_push_copy
+    mov     rdi, rax
+    mov     rsi, r13
+    mov     edx, [t_val]
+    shl     edx, 4
+    add     edx, 15
+    call    gp10x_push_sem_release
+    mov     rsi, rax
+    sub     rsi, r12
+    shr     rsi, 2
+    mov     rdi, r12
+    call    gpu_submit_copy
+    mov     rdi, r13
+    mov     esi, [t_val]
+    shl     esi, 4
+    add     esi, 15
+    call    gpu_wait_u64
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
+
 now_us:                                         ; -> rax = CLOCK_MONOTONIC in microseconds
     mov     eax, 228
     mov     edi, 1
@@ -409,11 +495,37 @@ hop_timing:
     inc     dword [t_val]
     mov     r14d, [t_val]
     mov     r15d, ebp
+%ifdef HOP_ONLY
+    mov     rdi, [p_src]                        ; new bytes each run: qword j = run << 32 | j
+    mov     eax, r14d
+    shl     rax, 32
+    mov     ecx, ebp
+    shr     ecx, 3
+.pat:
+    mov     [rdi], rax
+    add     rdi, 8
+    inc     rax
+    dec     ecx
+    jnz     .pat
+    sfence
+    mov     edi, ebp
+    call    hop_prep                            ; card 0's VRAM gets them, outside the clock
+    mov     dword [hop_mode], 1
+%endif
     call    now_us
     mov     r12, rax
     call    hop_run
     call    now_us
     sub     rax, r12
+%ifdef HOP_ONLY
+    mov     dword [hop_mode], 0
+    push    rax
+    push    rax
+    mov     edi, ebp
+    call    hop_drain                           ; the last card's VRAM out to be checked, outside the clock
+    pop     rax
+    pop     rax
+%endif
     add     [t_sum], rax
     cmp     rax, [t_min]
     jae     .nomin

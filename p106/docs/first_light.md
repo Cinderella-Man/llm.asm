@@ -124,3 +124,20 @@ chunks at 43,520 bytes (the copies alone predict 873, 654, 545 and 491 µs plus 
 also copies the source in before each chunk goes out and card 1 copies each chunk on to the output, in the same
 channel, so each card's channel carries twice a hop's copies. A hop-only run (card 0's chunks already in VRAM, card 1's
 check after the clock) is the number that settles what chunked hops give without the CPU (QUEUES LA47).
+
+**The hop alone (10:08, rig 2, kit `e7cc29ce`, `gp10x_hopo_test`):** built with `-DHOP_ONLY`, each timed run puts new
+bytes in card 0's VRAM before the clock, times card 0's copy out, the semaphore and card 1's copy in (the host's
+submission of both push buffers and its wait on the last semaphore included, as in Miner Llama's bench), and copies
+card 1's VRAM out after the clock to check every byte. Mean of 20 runs, three loads:
+
+| hop | whole | 2 chunks | 4 chunks | 8 chunks | Miner Llama v5 (C140) |
+|---|---|---|---|---|---|
+| one token, 10,880 bytes | 129, 129, 129 µs | **110, 110, 110** | 122, 122, 121 | 147, 147, 147 | 126.7 (2 chunks), 130.2 (4) |
+| four tokens, 43,520 bytes | 456, 457, 457 | 362, 362, 362 | **323, 324, 324** | 331, 332, 330 | 377.7 (2 chunks), 336.9 (4) |
+
+So the hop without the CPU is faster than Miner Llama's staged ring at its own best chunk counts: 110 against 126.7 µs
+at one token (−16.7 µs) and 323, 324 and 324 against 336.9 µs at four tokens (−13 µs, the preset's 4 chunks). On a
+verify pass's eight hops that is est. 0.1 ms: a small gain, the hop is not where the port wins. 8 chunks lose to 4
+because each chunk costs est. 7 µs beyond its bytes (the four-token hop's bytes at 8 chunks, the slower copy in plus
+one chunk out, predict 257 µs and the fixed part 20); the copy channel's semaphore acquire retry is the suspect (QUEUES
+LA48).

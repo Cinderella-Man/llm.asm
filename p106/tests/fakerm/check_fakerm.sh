@@ -52,7 +52,7 @@ build 00-engine/kernels/sm61/nvrm_gp10x.asm "$tmp/test" || exit 1
 
 # the CPU-free hop: 64 KiB through every card, each card waiting on the one before's semaphore in a shared host buffer
 hoprun() {  # hoprun <n> <driver .o> <test .asm> <log> <out>
-    nasm -f elf64 -Werror $inc -DN_CARDS=$1 -o "$tmp/hop.o" "$3" || return 1
+    nasm -f elf64 -Werror $inc -DN_CARDS=$1 ${HOPDEF:-} -o "$tmp/hop.o" "$3" || return 1
     ld -static -nostdlib -o "$tmp/hop" "$tmp/hop.o" "$2" "$tmp/launch.o"
     FAKERM_CARDS=$1 FAKERM_TIMEOUT=${HOP_TIMEOUT:-60} "$tmp/fakerm" "$4" "$tmp/hop" > "$5"
 }
@@ -62,6 +62,24 @@ for n in 9 3; do
     cat "$tmp/hop.txt"
     python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/hop.jsonl" "$tmp/hop.txt" "$OGKM" "$tmp/smoke.bin" --hop $n || fail=1
 done
+# the hop alone (-DHOP_ONLY): card 0's bytes put in its VRAM and the last card's checked outside the clock, new bytes
+# each run; the negative control leaves card 0's VRAM as it was, so the old bytes arrive and the check must see it
+for n in 2 3; do
+    echo "== the hop alone, $n cards"
+    HOPDEF=-DHOP_ONLY hoprun $n "$tmp/nvrm.o" p106/tests/fakerm/gp10x_hop_test.asm "$tmp/hop.jsonl" "$tmp/hop.txt"
+    cat "$tmp/hop.txt"
+    python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/hop.jsonl" "$tmp/hop.txt" "$OGKM" "$tmp/smoke.bin" --hop-only $n || fail=1
+done
+perl -0pe 's/    call    hop_prep  /    nop                /' p106/tests/fakerm/gp10x_hop_test.asm > "$tmp/hopo.asm"
+if cmp -s "$tmp/hopo.asm" p106/tests/fakerm/gp10x_hop_test.asm; then
+    echo "FAIL  negative control the hop alone without card 0's new bytes: nothing changed"; fail=1
+elif HOPDEF=-DHOP_ONLY HOP_TIMEOUT=10 hoprun 2 "$tmp/nvrm.o" "$tmp/hopo.asm" "$tmp/negh.jsonl" "$tmp/negh.txt"; then
+    echo "FAIL  negative control the hop alone without card 0's new bytes was accepted"; fail=1
+elif grep -q "output differs" "$tmp/negh.txt"; then
+    echo "ok    negative control the hop alone without card 0's new bytes refused: $(grep -m1 differs "$tmp/negh.txt")"
+else
+    echo "FAIL  negative control the hop alone without card 0's new bytes refused for another reason: $(tail -n 1 "$tmp/negh.txt")"; fail=1
+fi
 echo "== negative controls for the hop"
 neghop() {  # neghop <name> <expected text> <perl on nvrm_gp10x.asm or ""> <perl on the test or "">
     cp 00-engine/kernels/sm61/nvrm_gp10x.asm "$tmp/hopn.asm"; cp p106/tests/fakerm/gp10x_hop_test.asm "$tmp/hopt.asm"

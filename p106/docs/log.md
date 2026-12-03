@@ -885,3 +885,17 @@ run is next (LA47).
 **Tests:** `check_fakerm.sh` (the hop on 9 and 3 fake cards: 61 whole hops and 560 chunks a card, each card reading
 what the card before wrote; the negative controls) **PASS** on the build machine; the two-card and nine-card hop on
 rig 2, every run's bytes checked, **PASS**, no kernel-log error.
+
+## 2026-12-03 10:06–10:15: the hop alone, chunked
+
+**What:** the hop test built with `-DHOP_ONLY`: each timed run is card 0's copy out, the semaphore and card 1's copy in,
+with new bytes put in card 0's VRAM before the clock and card 1's VRAM checked after it.
+
+**Found:** the CPU-free hop is faster than Miner Llama v5's staged ring at its best chunk counts: one token 110 µs in 2
+chunks (Miner Llama: 126.7), four tokens 323, 324 and 324 µs in 4 chunks (Miner Llama: 336.9), the same in three loads.
+Est. 0.1 ms a verify pass. Each chunk costs est. 7 µs beyond its bytes (LA48: the semaphore acquire retry is the
+suspect).
+
+**Tests:** `check_fakerm.sh` (the hop alone on 2 and 3 fake cards: 181 source copies outside the clock, 621 chunks a
+card, each read from the buffer the card before wrote; the negative control without card 0's new bytes refused with
+"a run's output differs") **PASS**; on rig 2 every run's bytes checked, **PASS**, no kernel-log error.

@@ -23,6 +23,8 @@ ld -static -nostdlib -o "$kit/gp10x_multi_test" "$tmp/multi.o" "$tmp/nvrm_gp10x.
 ld -static -nostdlib -o "$kit/gp10x_hop_test" "$tmp/hop.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 nasm -f elf64 -Werror $inc -DN_CARDS=2 -o "$tmp/hop2.o" p106/tests/fakerm/gp10x_hop_test.asm   # one hop alone
 ld -static -nostdlib -o "$kit/gp10x_hop2_test" "$tmp/hop2.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+nasm -f elf64 -Werror $inc -DN_CARDS=2 -DHOP_ONLY -o "$tmp/hopo.o" p106/tests/fakerm/gp10x_hop_test.asm   # the hop alone
+ld -static -nostdlib -o "$kit/gp10x_hopo_test" "$tmp/hopo.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 for f in gp10x_split gguf_p106 gp10x_load; do
     nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
 done
