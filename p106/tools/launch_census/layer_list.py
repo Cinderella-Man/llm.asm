@@ -21,6 +21,9 @@ run again with the router's own weights (blk.<n>.ffn_gate_inp, 512 rows) into th
 test writes to router_<line>.bin next to the snapshot's peek of that line, so the port's product can be compared with
 cuBLAS's logits.
 
+With --own-router as well, the router check is the router itself: its output goes into the buffer the peek would
+fill (the top-k's input), and the peek is left out, so no byte of the replay comes from cuBLAS (QUEUES LA56).
+
 A 2-D copy (cudaMemcpy2DAsync) is replayed row by row with the pitches, width and height the logger recorded after
 its usual columns; a log from before the logger recorded them needs --copy2d, which gives them for every 2-D copy of
 the window (the replay's comparison then shows whether they were right).
@@ -262,8 +265,9 @@ def main():
             if hit is not None and hit[0] >= 0:
                 results.append((hit[0], hit[1], int(f[4])))
     # the router checks: before each peek, the next mul_mat_vec_f launch with the router's weights
+    own = "--own-router" in a
     if lay_names:
-        extra = []
+        extra, drop = [], set()
         for k, (t, kind, x) in enumerate(ops):
             if kind != "peek":
                 continue
@@ -283,9 +287,14 @@ def main():
             nb = bytearray(blob)
             nb[128:132] = struct.pack("<I", ne0)                    # stride_row
             nb[136:140] = struct.pack("<I", ne1)                    # stride_col_dst: [512 experts, tokens]
-            nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (104, -2, 0)]
-            extra.append((t - 2, "router", (line, name, (ne1, 1, 1), b, smem, bytes(nb), nrel, x[3])))
-        ops = sorted(ops + extra, key=lambda o: o[0])
+            if own:
+                nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (104, x[0], x[1])]
+                extra.append((t - 2, "launch", (line, name, (ne1, 1, 1), b, smem, bytes(nb), nrel)))
+                drop.add(k)
+            else:
+                nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (104, -2, 0)]
+                extra.append((t - 2, "router", (line, name, (ne1, 1, 1), b, smem, bytes(nb), nrel, x[3])))
+        ops = sorted([o for k, o in enumerate(ops) if k not in drop] + extra, key=lambda o: o[0])
     # the kernels per cubin
     where_k = {}
     for fn in sorted(os.listdir(cdir)):
