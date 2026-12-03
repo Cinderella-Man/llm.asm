@@ -58,6 +58,9 @@ def main():
     maxb = int(a[a.index("--max-bytes") + 1]) if "--max-bytes" in a else 1 << 30
     c2d = [int(x) for x in a[a.index("--copy2d") + 1].split(",")] if "--copy2d" in a else None
     px = a[a.index("--prefix") + 1] if "--prefix" in a else "ll"
+    # --window <n>: the snapshot's n-th window (launch_log.c's SNAP_FIRSTS<n>: dumps named before<n> and after<n>)
+    win = a[a.index("--window") + 1] if "--window" in a else "1"
+    w_before, w_after = ("before", "after") if win == "1" else ("before" + win, "after" + win)
     PX = px.upper()
     lay_names = {}
     if "--tensors" in a:
@@ -77,8 +80,11 @@ def main():
         if len(f) >= 7 and int(f[6]) != card:
             continue                                    # another card's snapshot of the same run
         what, line, addr, n, name, ok = f[0], int(f[1]), int(f[2], 16), int(f[3]), f[4], f[5]
+        if re.fullmatch(r"(before|after)[0-9]*", what) and what not in (w_before, w_after):
+            continue                                    # the other window's dumps
         if ok != "ok":
             raise SystemExit(f"{name}: {ok}")
+        what = {w_before: "before", w_after: "after"}.get(what, what)
         lines.append((what, line))
         if what == "before":
             before[addr] = (n, name)

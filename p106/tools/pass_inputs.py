@@ -3,11 +3,13 @@
 and checked byte for byte against the uploads a census run saved (launch_log.c with UPLOAD_DIR). A reference for the
 port's own host code (desk only: numpy in float32, so every dequantized value rounds as ggml's CPU code rounds it).
 
-  pass_inputs.py <first shard's first 48 MB> <prompt_tokens.json> <uploads dir> <rows file>
+  pass_inputs.py <shard 1's first 48 MB> <shard 3's first 8 MB> <prompt_tokens.json> <uploads dir> <rows file>
 
 <rows file>: the raw bytes of the rows the check needs, fetched from the shards by --plan's list:
-  pass_inputs.py <head> <prompt_tokens.json> --plan > plan.tsv          (shard, offset, bytes per needed row)
-  (on the machine with the shards) read each row in order into one file
+  pass_inputs.py <head 1> <head 3> <prompt_tokens.json> --plan > plan.tsv     (shard, file offset, bytes per row)
+  fetch_rows.py <shard 1> <shard 2> <shard 3> < plan.tsv > rows.bin           (on the machine with the shards)
+
+The model's metadata and token_embd are in shard 1; per_layer_token_embd is shard 3's only tensor.
 
 Computed per prompt token: the token's embedding (token_embd, Q3_K, 2,560 values) and its n-gram rows (16 rows of
 per_layer_token_embd, IQ4_NL, 160 values each, by the hash in src/llama-ngram-prefetch.cpp). Each upload of
@@ -129,24 +131,23 @@ def iq4nl_row(raw):
 
 
 def main():
-    head, tok_json = sys.argv[1], sys.argv[2]
-    kv, tens, data0 = meta(head)
+    head1, head3, tok_json = sys.argv[1], sys.argv[2], sys.argv[3]
+    kv, tens, data0 = meta(head1)
+    _, tens3, data3 = meta(head3)
     tokens = json.load(open(tok_json))["tokens"]
     tokens = [t["id"] if isinstance(t, dict) else t for t in tokens]
     emb_t, emb_dims, emb_off = tens["token_embd.weight"]
-    ple_t, ple_dims, ple_off = tens["per_layer_token_embd.weight"]
+    ple_t, ple_dims, ple_off = tens3["per_layer_token_embd.weight"]
     emb_row, ple_row = emb_dims[0] // 256 * 110, ple_dims[0] // 32 * 18
     rows = ngram_rows(tokens, kv)
-    if sys.argv[3] == "--plan":
-        # token_embd is in shard 1, per_layer_token_embd in shard 3 (both at their data offsets; the shard's own data
-        # start must be added on the shard's machine: written as "data+" for shard 3)
+    if sys.argv[4] == "--plan":
         for t in tokens:
             print(f"1\t{data0 + emb_off + t * emb_row}\t{emb_row}")
         for rs in rows:
             for r in rs:
-                print(f"3\tdata+{ple_off + r * ple_row}\t{ple_row}")
+                print(f"3\t{data3 + ple_off + r * ple_row}\t{ple_row}")
         return
-    up_dir, rows_file = sys.argv[3], sys.argv[4]
+    up_dir, rows_file = sys.argv[4], sys.argv[5]
     raw = open(rows_file, "rb").read()
     o = 0
     emb = []

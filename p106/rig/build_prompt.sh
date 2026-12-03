@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The prompt replay (QUEUES LA58, toward M3): gp10x_prompt_test built for one census run with a three-window snapshot
+# of all nine cards (launch_log.c: windows 1, 2 and 3 the prompt's first, second and last 4-token pass; run_census.sh
+# with -ub 4, no draft, no context checkpoints): layer_list.py makes each card's three lists (prefixes c<k>, m<k>,
+# l<k>); each cubin the lists need becomes one module of the union of their kernels; prompt_inputs.inc
+# (prompt_inputs.py) says where each pass's inputs go. In the build image:
+#   CUBINS=<carved sm_61 cubins> KTABLE=<kernel_named.tsv> RUN=<the census run: launches.tsv, allocs.tsv, snap/index.tsv>
+#   PINC=<prompt_inputs.inc> [LIST_ARGS=<more layer_list.py options>] p106/rig/build_prompt.sh <out dir>
+# On the rig: ./gp10x_prompt_test <first GGUF shard> <the run's snap folder>
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+out=${1:?out dir}
+CUBINS=${CUBINS:?} KTABLE=${KTABLE:?} RUN=${RUN:?} PINC=${PINC:?}
+mkdir -p "$out"
+tmp=$(mktemp -d)
+mkdir -p "$tmp/inc" "$tmp/union"
+cp "$PINC" "$tmp/inc/prompt_inputs.inc"
+list() {    # list <card> <prefix> <window>
+    # shellcheck disable=SC2086
+    python3 -I p106/tools/launch_census/layer_list.py "$RUN/launches.tsv" "$RUN/allocs.tsv" "$KTABLE" "$RUN/snap" \
+        --cubins "$CUBINS" --out "$tmp/list_$2" --card "$1" --prefix "$2" --window "$3" ${LIST_ARGS:-}
+    cp "$tmp/list_$2/layer_list.inc" "$tmp/inc/$2.inc"
+    while read -r c sym; do
+        [ -n "$c" ] || continue
+        cat "$tmp/list_$2/kernels_$c.txt" >> "$tmp/union/kernels_$c.txt"
+        echo "$c" >> "$tmp/union/modules.txt"
+    done < "$tmp/list_$2/modules_sym.txt"
+}
+for k in 0 1 2 3 4 5 6 7 8; do
+    list "$k" "c$k" 1
+    list "$k" "m$k" 2
+    list "$k" "l$k" 3
+done
+sort -u -o "$tmp/union/modules.txt" "$tmp/union/modules.txt"
+zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
+inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/ -I $tmp/inc/"
+objs=""
+while read -r c; do
+    sort -u -o "$tmp/union/kernels_$c.txt" "$tmp/union/kernels_$c.txt"
+    python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+        "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
+    python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" "llmod_${c#llama-server.}" \
+        "$tmp/$c.mod.asm" --only "$tmp/union/kernels_$c.txt" > /dev/null
+    nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
+    objs="$objs $tmp/$c.mod.o"
+done < "$tmp/union/modules.txt"
+echo "modules: $(wc -l < "$tmp/union/modules.txt") cubins, $(cat "$tmp"/union/kernels_*.txt | wc -l) kernels"
+for f in nvrm_gp10x gp10x_launch gp10x_module gp10x_split gguf_p106 gp10x_load; do
+    nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
+done
+python3 -I p106/tools/launch_census/gen_prompt_test.py > /dev/null
+nasm -f elf64 -Werror $inc -o "$tmp/prompt.o" p106/tests/load/gp10x_prompt_test.asm
+# shellcheck disable=SC2086
+ld -static -nostdlib -o "$out/gp10x_prompt_test" "$tmp/prompt.o" $objs "$tmp/gp10x_module.o" "$tmp/nvrm_gp10x.o" \
+    "$tmp/gp10x_launch.o" "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o"
+python3 -I scripts/check_isa.py --profile kbl "$out/gp10x_prompt_test"
+md5sum "$out/gp10x_prompt_test"
+rm -rf "$tmp"

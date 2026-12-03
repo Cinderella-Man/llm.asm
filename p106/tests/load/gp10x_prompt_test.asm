@@ -1,0 +1,1617 @@
+; ============================================================================
+; gp10x_prompt_test.asm - a whole prompt of Flash-Next on the nine cards, fed 4 tokens a pass, from Miner Llama's state
+; before the prompt to the first token of its reply (LA58, toward M3). Each card has three launch lists, from three
+; snapshot windows of one census run (Miner Llama's server with -ub 4, no draft, no context checkpoints, a prompt of a
+; multiple of 4 tokens): the prompt's first pass, its second (the list every middle pass runs) and its last (card 8's
+; output head and sampler); the whole model loaded at Miner Llama's offsets (gp10x_load.asm).
+; - Once per card: its buffers filled from the first window's "before" dumps (Miner Llama's state before the prompt).
+; - Per pass, per card: the pass's inputs (files from prompt_inputs.py: the host's inputs as the port computes them)
+;   written into their buffers; on cards 1 to 8 the hop's bytes the port computed on the card before; the card's
+;   operations; its hop out kept. After the first, the second and the last pass every buffer is compared with Miner
+;   Llama's after that pass (the window's "after" dumps); in the last pass card 8's results to the host (the sampled
+;   token) are printed as 32-bit words.
+;
+;   gp10x_prompt_test <first GGUF shard> <the run's snapshot folder> [-v]
+;
+; Prints the compared passes' buffers as the pass test does, card 8's results in the last pass; last "prompt: every
+; buffer as Miner Llama's after the first, second and last pass" (exit 0), or the counts that differ (exit 1); exit 2
+; when a step fails (the step and the card are printed).
+; GENERATED from gp10x_pass_test.asm (p106/tools/launch_census/gen_prompt_test.py); the lists come from
+; rig/build_prompt.sh, the inputs from prompt_inputs.py (prompt_inputs.inc).
+; ============================================================================
+bits 64
+default rel
+
+%include "gp10x_launch.inc"
+%include "nvrm_gp10x.inc"
+%include "c0.inc"
+%include "c1.inc"
+%include "c2.inc"
+%include "c3.inc"
+%include "c4.inc"
+%include "c5.inc"
+%include "c6.inc"
+%include "c7.inc"
+%include "c8.inc"
+%include "m0.inc"
+%include "m1.inc"
+%include "m2.inc"
+%include "m3.inc"
+%include "m4.inc"
+%include "m5.inc"
+%include "m6.inc"
+%include "m7.inc"
+%include "m8.inc"
+%include "l0.inc"
+%include "l1.inc"
+%include "l2.inc"
+%include "l3.inc"
+%include "l4.inc"
+%include "l5.inc"
+%include "l6.inc"
+%include "l7.inc"
+%include "l8.inc"
+%include "prompt_inputs.inc"
+
+extern gpu_init, gpu_select, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu_verbose
+extern sys_write_str, sys_print_u64, sys_print_hex64
+extern gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel, gp10x_module_find
+extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
+extern gguf_open, gguf_find_kv, gp10x_load_model, g_ld_base
+
+%define N_CARDS     9
+%define N_REC       27                          ; three records a card: the first, a middle and the last pass
+%define STAGING     0x40000                     ; the loader's staging half
+%define CHUNK       (16 << 20)                  ; file <-> VRAM chunks
+%define GK_VALUE    16
+%define MR_SIZE     64
+%define MK_BANK0    48
+%define SLOT        0x1000                      ; per launch: QMD at +0, bank 0 at +0x100, its release at +0xf00
+%define PB_BYTES    0x10000
+%define MAXMOD      64                          ; per card: modules, kernels, buffers
+%define MAXKERN     256
+%define MAXREG      64
+%define HOPBUF      0x20000
+%define OP_KIND     0
+%define OP_KIDX     4
+%define OP_GX       8
+%define OP_SMEM     32
+%define OP_BYTES    36
+%define OP_NREL     40
+%define OP_BLOB     48
+%define OP_REL      56
+%define OP_VAL      4
+%define OP_DREG     8
+%define OP_SREG     12
+%define OP_W        16
+%define OP_H        20
+%define OP_SP       24
+%define OP_DP       28
+%define OP_DDELTA   32
+%define OP_SDELTA   40
+%define OP_N        48
+%define OP_SIZE     64
+%define MAX_RUNS    64
+%define MAX_DW      64
+%define SCRATCH     0x10000
+; the card table (128 bytes a card)
+%define CR_OPS      0
+%define CR_NOPS     8
+%define CR_REG      16
+%define CR_NREG     24
+%define CR_MODS     32
+%define CR_NMOD     40
+%define CR_KERN     48
+%define CR_NKERN    56
+%define CR_RESULTS  64
+%define CR_HIN_REG  72
+%define CR_HIN_DELTA 80
+%define CR_HIN_BYTES 88
+%define CR_HOUT_REG 96
+%define CR_HOUT_DELTA 104
+%define CR_HOUT_BYTES 112
+%define CR_RFILES   120
+%define CR_PIN      128                         ; the pass inputs: region, delta, bytes
+%define CR_NIN      136
+%define CR_PINNAMES 144                         ; their files: pass-major, NIN a pass
+%define CR_SHARE    152                         ; -1, or the record whose buffers this one uses
+%define CR_SIZE     160
+
+%macro CARD 3                                   ; CARD <symbol prefix>, <define prefix>, <shared record or -1>
+    dq %1_ops, %2_NOPS, %1_reg, %2_NREG, %1_mods, %2_NMOD, %1_kern, %2_NKERN, %1_results
+%ifdef %2_HOPIN_REG
+    dq %2_HOPIN_REG, %2_HOPIN_DELTA, %2_HOPIN_BYTES
+%else
+    dq -1, 0, 0
+%endif
+%ifdef %2_HOPOUT_REG
+    dq %2_HOPOUT_REG, %2_HOPOUT_DELTA, %2_HOPOUT_BYTES
+%else
+    dq -1, 0, 0
+%endif
+    dq %1_rfiles
+    dq %1_pin, %2_NIN, %1_pinnames, %3
+%endmacro
+
+section .rodata
+align 8
+cards:
+    CARD c0, C0, -1
+    CARD c1, C1, -1
+    CARD c2, C2, -1
+    CARD c3, C3, -1
+    CARD c4, C4, -1
+    CARD c5, C5, -1
+    CARD c6, C6, -1
+    CARD c7, C7, -1
+    CARD c8, C8, -1
+    CARD m0, M0, 0
+    CARD m1, M1, 1
+    CARD m2, M2, 2
+    CARD m3, M3, 3
+    CARD m4, M4, 4
+    CARD m5, M5, 5
+    CARD m6, M6, 6
+    CARD m7, M7, 7
+    CARD m8, M8, 8
+    CARD l0, L0, 0
+    CARD l1, L1, 1
+    CARD l2, L2, 2
+    CARD l3, L3, 3
+    CARD l4, L4, 4
+    CARD l5, L5, 5
+    CARD l6, L6, 6
+    CARD l7, L7, 7
+    CARD l8, L8, 8
+split:      dd 6.0, 6.0, 6.0, 6.0, 5.0, 6.0, 5.0, 6.0, 3.0, 1.0, 1.0, 1.0
+k_blocks:   db "qwen4exp.block_count", 0
+s_step:     db "pass replay failed at step ", 0
+s_on:       db " on card ", 0
+s_code:     db ", code ", 0
+s_b:        db "  B ", 0
+s_sp:       db " ", 0
+s_same:     db " same", 10, 0
+s_differs:  db " differs: ", 0
+s_words:    db " of its 4-byte words, the first at +", 0
+s_got:      db ": got ", 0
+s_want:     db ", Miner Llama ", 0
+s_nl:       db 10, 0
+s_run:      db "    run +", 0
+s_to:       db " to +", 0
+s_runs:     db "    and more runs (counted up to): ", 0
+s_dw:       db "      word +", 0
+s_card:     db "card ", 0
+s_sum1:     db ": ", 0
+s_sum2:     db " launches, ", 0
+s_sum3:     db " other operations; ", 0
+s_allsame:  db "every buffer as Miner Llama's", 10, 0
+s_ndiff:    db " buffers differ", 10, 0
+s_hop1:     db "hop into card ", 0
+s_hop2:     db ": ", 0
+s_hop_same: db " bytes, the same as Miner Llama's hop", 10, 0
+s_hop_diff: db " bytes; bytes that differ from Miner Llama's hop: ", 0
+s_res:      db "card 8's result to the host, ", 0
+s_res2:     db " bytes: ", 0
+s_load:     db "the model on the nine cards: ", 0
+s_ms:       db " ms", 10, 0
+s_pass:     db "prompt: ", 0
+s_passn:    db "pass ", 0
+s_passcmp:  db ", every buffer against Miner Llama's after it:", 10, 0
+s_passdone: db " done", 10, 0
+s_pass_ok:  db "every buffer as Miner Llama's after the first, second and last pass", 10, 0
+s_pass_bad1: db " buffers and ", 0
+s_pass_bad2: db " hops differ from Miner Llama's", 10, 0
+
+section .bss
+alignb 16
+ld:         resb 176
+place:      resd 8192
+vaddr:      resq 8192
+lp:         resb LP_SIZE
+mr_all:     resb MR_SIZE * MAXMOD * N_REC
+kix_all:    resd MAXKERN * N_REC
+regva_all:  resq MAXREG * N_REC
+cur_rec:    resb CR_SIZE                        ; the current card's record
+cur_r:      resq 1                              ; the current record (cur_k: its card)
+pc_stage:   resq N_REC                          ; per record, kept between passes: its staging, file buffer,
+pc_fbuf:    resq N_REC                          ; launch slots, push buffer and its cursor, semaphore
+pc_cmd:     resq N_REC                          ; sequence and scratch
+pc_pb:      resq N_REC
+pc_pbcur:   resq N_REC
+pc_seq:     resq N_REC
+pc_scratch: resq N_REC
+pass_k:     resq 1
+cmp_pass:   resq 1                              ; 1: the current pass is compared with Miner Llama's
+cur_k:      resq 1
+cur_mr:     resq 1
+cur_kix:    resq 1
+cur_regva:  resq 1
+argv1:      resq 1
+argv2:      resq 1
+stage:      resq 1
+fbuf:       resq 1
+cmd:        resq 1
+pb:         resq 1
+pbcur:      resq 1
+seq:        resq 1
+nlaunch:    resq 1
+nother:     resq 1
+nodd:       resq 1
+scratch:    resq 1
+nrouter:    resq 1
+c2_spre:    resq 1
+c2_dpre:    resq 1
+c2_dlen:    resq 1
+c2_dbase:   resq 1
+ndiff:      resq 1
+ndiff_all:  resq 1
+nhopdiff:   resq 1
+hop_have:   resq 1
+hop_diff:   resq 1
+hopbuf:     resb HOPBUF
+path:       resb 1024
+t_ts:       resq 2
+t0:         resq 1
+
+section .text
+global _start
+_start:
+    mov     rax, [rsp]
+    cmp     rax, 3
+    jb      .usage
+    mov     rcx, [rsp + 16]
+    mov     [argv1], rcx
+    mov     rcx, [rsp + 24]
+    mov     [argv2], rcx
+    cmp     rax, 4
+    jb      .quiet
+    mov     rcx, [rsp + 32]
+    cmp     word [rcx], '-v'
+    jne     .quiet
+    mov     dword [g_gpu_verbose], 1
+.quiet:
+    and     rsp, -16
+    mov     r15d, 1                             ; 1: the model and the nine cards
+    mov     qword [cur_k], 0
+    mov     rdi, [argv1]
+    call    gguf_open
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    xor     r12d, r12d
+.init:
+    mov     [cur_k], r12
+    mov     edi, r12d
+    call    gpu_init
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    inc     r12d
+    cmp     r12d, N_CARDS
+    jb      .init
+    inc     r15d                                ; 2: the whole model, at Miner Llama's offsets
+    call    now_ms
+    mov     [t0], rax
+    lea     rbx, [ld]
+    lea     rax, [split]
+    mov     [rbx + 0], rax
+    mov     dword [rbx + 8], N_CARDS
+    lea     rdi, [k_blocks]
+    call    gguf_find_kv
+    mov     rax, [rax + GK_VALUE]
+    mov     eax, [rax]
+    mov     [rbx + 12], eax
+    mov     dword [rbx + 16], 99
+    mov     dword [rbx + 20], STAGING
+    lea     rax, [place]
+    mov     [rbx + 24], rax
+    lea     rax, [vaddr]
+    mov     [rbx + 32], rax
+    mov     dword [rbx + 168], 0                ; LD_ONLY 0: every card
+    mov     rdi, rbx
+    call    gp10x_load_model
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    lea     rdi, [s_load]
+    call    sys_write_str
+    call    now_ms
+    sub     rax, [t0]
+    mov     rdi, rax
+    call    sys_print_u64
+    lea     rdi, [s_ms]
+    call    sys_write_str
+    mov     qword [cur_k], 0
+    mov     qword [cur_r], 0
+    mov     qword [hop_have], 0
+.card:
+    mov     rax, [cur_r]
+    cmp     rax, N_REC
+    jae     .setup_done
+    mov     r15d, 3
+    call    load_card                           ; the record, its card selected, its tables
+    cmp     qword [cur_rec + CR_NMOD], MAXMOD
+    ja      .fail
+    cmp     qword [cur_rec + CR_NKERN], MAXKERN
+    ja      .fail
+    cmp     qword [cur_rec + CR_NREG], MAXREG
+    ja      .fail
+    xor     eax, eax
+    mov     [nlaunch], rax
+    mov     [nother], rax
+    mov     [nodd], rax
+    mov     [nrouter], rax
+    mov     [ndiff], rax
+    xor     r12d, r12d
+.mod:
+    cmp     r12, [cur_rec + CR_NMOD]
+    jae     .kern
+    mov     rax, [cur_rec + CR_MODS]
+    mov     rdi, [rax + r12 * 8]
+    imul    esi, r12d, MR_SIZE
+    mov     rax, [cur_mr]
+    add     rsi, rax
+    call    gp10x_module_load
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    inc     r12d
+    jmp     .mod
+.kern:
+    xor     r12d, r12d
+.kn:
+    cmp     r12, [cur_rec + CR_NKERN]
+    jae     .bufs
+    mov     rax, r12
+    shl     rax, 4
+    mov     rcx, [cur_rec + CR_KERN]
+    add     rcx, rax
+    imul    edi, [rcx], MR_SIZE
+    mov     rax, [cur_mr]
+    add     rdi, rax
+    mov     rsi, [rcx + 8]
+    call    gp10x_module_find
+    mov     r14, r12
+    test    eax, eax
+    js      .fail
+    mov     rcx, [cur_kix]
+    mov     [rcx + r12 * 4], eax
+    inc     r12d
+    jmp     .kn
+.bufs:
+    inc     r15d                                ; 4: the buffers, filled with their "before" dumps
+    mov     edi, CHUNK
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [stage], rax
+    mov     edi, CHUNK
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [fbuf], rax
+    mov     rdi, [cur_rec + CR_NOPS]
+    inc     rdi
+    shl     rdi, 12                             ; a slot a launch, and one more
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [cmd], rax
+    mov     edi, PB_BYTES
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [pb], rax
+    mov     [pbcur], rax
+    push    rax
+    mov     edi, SCRATCH
+    xor     esi, esi
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [scratch], rax
+    pop     rax
+    mov     qword [rax + PB_BYTES - 0x100], 0
+    mov     qword [seq], 0
+    xor     r12d, r12d
+.ba:
+    cmp     r12, [cur_rec + CR_NREG]
+    jae     .setup_next
+    mov     rax, r12
+    shl     rax, 5
+    mov     rbx, [cur_rec + CR_REG]
+    add     rbx, rax
+    cmp     qword [cur_rec + CR_SHARE], 0
+    jl      .ba_own
+    mov     rax, [cur_rec + CR_SHARE]           ; the card's first record's buffer
+    imul    rax, rax, 8 * MAXREG
+    lea     rcx, [regva_all]
+    add     rax, rcx
+    mov     rax, [rax + r12 * 8]
+    mov     rcx, [cur_regva]
+    mov     [rcx + r12 * 8], rax
+    inc     r12d
+    jmp     .ba
+.ba_own:
+    mov     rdi, [rbx]
+    add     rdi, 0xff                           ; whole 256-byte steps
+    and     rdi, -0x100
+    xor     esi, esi
+    call    gpu_alloc
+    mov     r14, r12
+    test    rax, rax
+    jz      .fail
+    mov     rcx, [cur_regva]
+    mov     [rcx + r12 * 8], rax
+    mov     rdi, [rbx + 8]                      ; the before dump
+    mov     rsi, rax
+    mov     rdx, [rbx]
+    call    file_to_vram
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    inc     r12d
+    jmp     .ba
+
+.setup_next:
+    call    save_card
+    inc     qword [cur_r]
+    jmp     .card
+.setup_done:
+    mov     qword [pass_k], 0
+.pass:
+    mov     qword [cur_k], 0
+    mov     qword [hop_have], 0
+    mov     rax, [pass_k]                       ; compared: the first, the second and the last pass
+    xor     ecx, ecx
+    cmp     rax, 1
+    jbe     .pass_cmp
+    inc     rax
+    cmp     rax, N_PASS
+    jne     .pass_nocmp
+.pass_cmp:
+    lea     rdi, [s_passn]
+    call    sys_write_str
+    mov     rdi, [pass_k]
+    call    sys_print_u64
+    lea     rdi, [s_passcmp]
+    call    sys_write_str
+    mov     ecx, 1
+.pass_nocmp:
+    mov     [cmp_pass], rcx
+.pcard:
+    mov     r15d, 7                             ; 7: a pass's inputs
+    xor     eax, eax                            ; the record: the first pass's, the middle passes', the last pass's
+    cmp     qword [pass_k], 0
+    je      .pcard_w
+    mov     eax, 1
+    mov     rcx, [pass_k]
+    inc     rcx
+    cmp     rcx, N_PASS
+    jne     .pcard_w
+    mov     eax, 2
+.pcard_w:
+    imul    rax, rax, N_CARDS
+    add     rax, [cur_k]
+    mov     [cur_r], rax
+    call    load_card
+    xor     r12d, r12d
+.pin:
+    cmp     r12, [cur_rec + CR_NIN]
+    jae     .ops
+    imul    rax, r12, 24
+    mov     rbx, [cur_rec + CR_PIN]
+    add     rbx, rax
+    mov     edi, [rbx]
+    mov     rsi, [rbx + 8]
+    call    reg_addr
+    mov     rsi, rax
+    mov     rax, [pass_k]
+    imul    rax, [cur_rec + CR_NIN]
+    add     rax, r12
+    mov     rcx, [cur_rec + CR_PINNAMES]
+    mov     rdi, [rcx + rax * 8]
+    mov     rdx, [rbx + 16]
+    call    file_to_vram
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    inc     r12d
+    jmp     .pin
+
+.ops:
+    ; the hop into this card (cards 1 to 8): the bytes the previous card's replay produced, compared with what Miner
+    ; Llama's run delivered (in this card's "before" dump), then written over them, so this card computes from the port's
+    ; own data
+    cmp     qword [cur_rec + CR_HIN_REG], -1
+    je      .hop_in_done
+    mov     rax, [cur_rec + CR_HIN_BYTES]
+    cmp     rax, [hop_have]
+    jne     .hop_missing
+    mov     edi, [cur_rec + CR_HIN_REG]
+    mov     rsi, [cur_rec + CR_HIN_DELTA]
+    call    reg_addr
+    mov     r13, rax
+    cmp     qword [pass_k], 0
+    jne     .hop_write
+    mov     rdi, [stage]
+    mov     rsi, r13
+    mov     rdx, [hop_have]
+    call    gpu_dma_copy                        ; what Miner Llama's hop delivered
+    mov     rsi, [stage]
+    lea     rdi, [hopbuf]
+    mov     rcx, [hop_have]
+    xor     r8d, r8d                            ; bytes that differ
+.hop_cmp:
+    test    rcx, rcx
+    jz      .hop_cmp_done
+    mov     al, [rsi]
+    cmp     al, [rdi]
+    je      .hop_cmp_n
+    inc     r8
+.hop_cmp_n:
+    inc     rsi
+    inc     rdi
+    dec     rcx
+    jmp     .hop_cmp
+.hop_cmp_done:
+    mov     [hop_diff], r8
+    lea     rdi, [s_hop1]
+    call    sys_write_str
+    mov     rdi, [cur_k]
+    call    sys_print_u64
+    lea     rdi, [s_hop2]
+    call    sys_write_str
+    mov     rdi, [hop_have]
+    call    sys_print_u64
+    cmp     qword [hop_diff], 0
+    jne     .hop_bad
+    lea     rdi, [s_hop_same]
+    call    sys_write_str
+    jmp     .hop_write
+.hop_bad:
+    inc     qword [nhopdiff]
+    lea     rdi, [s_hop_diff]
+    call    sys_write_str
+    mov     rdi, [hop_diff]
+    call    sys_print_u64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+.hop_write:
+    mov     rdi, [stage]                        ; the port's bytes, over Miner Llama's
+    lea     rsi, [hopbuf]
+    mov     rcx, [hop_have]
+    rep     movsb
+    sfence
+    mov     rdi, r13
+    mov     rsi, [stage]
+    mov     rdx, [hop_have]
+    call    gpu_dma_copy
+    jmp     .hop_in_done
+.hop_missing:
+    mov     r14, rax
+    jmp     .fail
+.hop_in_done:
+    inc     r15d                                ; 5: the window's operations, in order
+    xor     r12d, r12d                          ; op
+.op:
+    cmp     r12, [cur_rec + CR_NOPS]
+    jae     .ops_done
+    mov     rax, r12
+    shl     rax, 6
+    mov     rbx, [cur_rec + CR_OPS]
+    add     rbx, rax
+    mov     eax, [rbx + OP_KIND]
+    test    eax, eax
+    jz      .launch
+    cmp     eax, 5
+    je      .launch                             ; a router check: a launch, then its output to a file
+    call    flush                               ; the launches before it are done
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    inc     qword [nother]
+    mov     eax, [rbx + OP_KIND]
+    cmp     eax, 1
+    je      .copy
+    cmp     eax, 2
+    je      .peek
+    cmp     eax, 4
+    je      .copy2d
+    ; 3: a fill: the byte value from host memory, by the copy engine
+    mov     rdi, [stage]
+    mov     eax, [rbx + OP_VAL]
+    mov     rcx, [rbx + OP_N]
+    cmp     rcx, CHUNK
+    ja      .fail
+    rep     stosb
+    sfence
+    mov     edi, [rbx + OP_DREG]
+    mov     rsi, [rbx + OP_DDELTA]
+    call    reg_addr
+    mov     rdi, rax
+    mov     rsi, [stage]
+    mov     rdx, [rbx + OP_N]
+    call    gpu_dma_copy
+    jmp     .op_next
+.copy:
+    mov     edi, [rbx + OP_SREG]
+    mov     rsi, [rbx + OP_SDELTA]
+    call    reg_addr
+    push    rax
+    mov     edi, [rbx + OP_DREG]
+    mov     rsi, [rbx + OP_DDELTA]
+    call    reg_addr
+    pop     rsi
+    mov     rdi, rax
+    mov     rdx, [rbx + OP_N]
+    mov     rax, rsi
+    or      rax, rdi
+    or      rax, rdx
+    test    eax, 3
+    jnz     .copy_odd
+    call    gpu_dma_copy
+    jmp     .op_next
+.copy_odd:
+    ; a source or size not on a 4-byte step (ggml_cpy of a view into an F16 tensor): read the 256-byte-aligned
+    ; span around it into host memory, move it down on the CPU, then copy it to the destination from there
+    test    edi, 3
+    jnz     .fail                               ; (a destination off a 4-byte step is not handled)
+    push    rdi                                 ; the destination
+    push    rdx                                 ; the bytes
+    mov     rax, rsi
+    and     rax, -0x100
+    push    rsi
+    sub     [rsp], rax                          ; [rsp]: the source's offset in the span
+    lea     rdx, [rdx + 0xff]
+    add     rdx, [rsp]
+    and     rdx, -0x100
+    cmp     rdx, CHUNK
+    ja      .fail
+    mov     rsi, rax
+    mov     rdi, [stage]
+    call    gpu_dma_copy                        ; the span, card -> host
+    pop     rsi
+    add     rsi, [stage]
+    mov     rdi, [stage]
+    mov     rcx, [rsp]
+    rep     movsb                               ; down to the buffer's start
+    sfence
+    pop     rdx
+    pop     rdi
+    mov     rsi, [stage]
+    call    gpu_dma_copy                        ; host -> the destination
+    inc     qword [nodd]
+    jmp     .op_next
+.copy2d:
+    ; a 2-D copy (cudaMemcpy2DAsync: h rows of w bytes, the source's rows sp bytes apart, the destination's dp): the
+    ; source's span and the destination's, each read 256-byte aligned into host memory (the staging buffer, fbuf), the
+    ; rows moved on the CPU, the destination's span written back
+    mov     edi, [rbx + OP_SREG]
+    mov     rsi, [rbx + OP_SDELTA]
+    call    reg_addr
+    mov     r13, rax                            ; the source
+    mov     edi, [rbx + OP_DREG]
+    mov     rsi, [rbx + OP_DDELTA]
+    call    reg_addr
+    mov     r14, rax                            ; the destination
+    mov     eax, [rbx + OP_H]
+    dec     eax
+    imul    eax, [rbx + OP_SP]
+    add     eax, [rbx + OP_W]                   ; the source's span
+    mov     rcx, r13
+    and     rcx, 0xff
+    lea     rdx, [rax + rcx + 0xff]
+    and     rdx, -0x100
+    cmp     rdx, CHUNK
+    ja      .fail
+    mov     [c2_spre], rcx
+    mov     rsi, r13
+    and     rsi, -0x100
+    mov     rdi, [stage]
+    call    gpu_dma_copy
+    mov     eax, [rbx + OP_H]
+    dec     eax
+    imul    eax, [rbx + OP_DP]
+    add     eax, [rbx + OP_W]                   ; the destination's span
+    mov     rcx, r14
+    and     rcx, 0xff
+    lea     rdx, [rax + rcx + 0xff]
+    and     rdx, -0x100
+    cmp     rdx, CHUNK
+    ja      .fail
+    mov     [c2_dpre], rcx
+    mov     [c2_dlen], rdx
+    mov     rsi, r14
+    and     rsi, -0x100
+    mov     [c2_dbase], rsi
+    mov     rdi, [fbuf]
+    call    gpu_dma_copy
+    mov     rsi, [stage]
+    add     rsi, [c2_spre]
+    mov     rdi, [fbuf]
+    add     rdi, [c2_dpre]
+    mov     r8d, [rbx + OP_H]
+.c2row:
+    test    r8d, r8d
+    jz      .c2done
+    push    rsi
+    push    rdi
+    mov     ecx, [rbx + OP_W]
+    rep     movsb
+    pop     rdi
+    pop     rsi
+    mov     eax, [rbx + OP_SP]
+    add     rsi, rax
+    mov     eax, [rbx + OP_DP]
+    add     rdi, rax
+    dec     r8d
+    jmp     .c2row
+.c2done:
+    sfence
+    mov     rdi, [c2_dbase]
+    mov     rsi, [fbuf]
+    mov     rdx, [c2_dlen]
+    call    gpu_dma_copy
+    inc     qword [nodd]
+    jmp     .op_next
+.peek:
+    mov     edi, [rbx + OP_DREG]
+    mov     rsi, [rbx + OP_DDELTA]
+    call    reg_addr
+    mov     rsi, rax
+    mov     rdi, [rbx + OP_SDELTA]              ; the peek's file
+    mov     rdx, [rbx + OP_N]
+    call    file_to_vram
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    jmp     .op_next
+.launch:
+    inc     qword [nlaunch]
+    mov     r13, r12
+    shl     r13, 12
+    add     r13, [cmd]                          ; the launch's slot
+    lea     rdi, [lp]
+    xor     eax, eax
+    mov     ecx, LP_SIZE / 8
+    rep     stosq
+    lea     rsi, [lp]
+    mov     eax, [rbx + OP_GX]
+    mov     [rsi + LP_GRID_X], eax
+    mov     eax, [rbx + OP_GX + 4]
+    mov     [rsi + LP_GRID_Y], eax
+    mov     eax, [rbx + OP_GX + 8]
+    mov     [rsi + LP_GRID_Z], eax
+    mov     eax, [rbx + OP_GX + 12]
+    mov     [rsi + LP_BLOCK_X], eax
+    mov     eax, [rbx + OP_GX + 16]
+    mov     [rsi + LP_BLOCK_Y], eax
+    mov     eax, [rbx + OP_GX + 20]
+    mov     [rsi + LP_BLOCK_Z], eax
+    mov     eax, [rbx + OP_SMEM]
+    mov     [rsi + LP_SMEM], eax
+    mov     dword [rsi + LP_QMD_VERSION], 0x21
+    lea     rax, [r13 + 0x100]
+    mov     [rsi + LP_CB0_VA], rax
+    lea     rax, [r13 + 0xf00]
+    mov     [rsi + LP_RELEASE0_VA], rax
+    mov     dword [rsi + LP_RELEASE0_PAYLOAD], 0x5106
+    ; the kernel: its module record and index
+    mov     eax, [rbx + OP_KIDX]
+    mov     ecx, eax
+    shl     rcx, 4
+    mov     rdx, [cur_rec + CR_KERN]
+    imul    r9d, [rdx + rcx], MR_SIZE
+    mov     rdx, [cur_mr]
+    add     r9, rdx                             ; the module record
+    mov     rdx, [cur_kix]
+    mov     r10d, [rdx + rax * 4]               ; the kernel's index in it
+    push    r9
+    push    r10
+    mov     rdi, r9
+    mov     esi, r10d
+    call    gp10x_module_kernel
+    mov     eax, [rax + MK_BANK0]
+    lea     rsi, [lp]
+    mov     [rsi + LP_CB0_SIZE], eax
+    pop     rdx                                 ; kernel index
+    pop     rsi                                 ; module record
+    mov     rdi, r13
+    lea     rcx, [lp]
+    call    gp10x_module_qmd
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    lea     rdi, [r13 + 0x100]
+    lea     rsi, [lp]
+    call    gp10x_fill_cbuf0
+    lea     rdi, [r13 + 0x100 + 0x140]          ; the census's block (pointers zeroed), then its pointers
+    mov     rsi, [rbx + OP_BLOB]
+    mov     ecx, [rbx + OP_BYTES]
+    rep     movsb
+    mov     ecx, [rbx + OP_NREL]
+    mov     r8, [rbx + OP_REL]
+.rel:
+    test    ecx, ecx
+    jz      .rel_done
+    push    rcx
+    push    r8
+    mov     edi, [r8 + 4]                       ; region (-1: the weights)
+    mov     rsi, [r8 + 8]                       ; delta
+    call    reg_addr
+    pop     r8
+    pop     rcx
+    mov     edx, [r8]                           ; offset in the block
+    mov     [r13 + 0x100 + 0x140 + rdx], rax
+    add     r8, 16
+    dec     ecx
+    jmp     .rel
+.rel_done:
+    ; wait for the previous launch, then this one
+    mov     rdi, [pbcur]
+    mov     dword [rdi], PUSH_INCR(SUBCH_COMPUTE, NVC1C0_WAIT_FOR_IDLE, 1)
+    mov     dword [rdi + 4], 0
+    add     rdi, 8
+    mov     rsi, r13
+    call    gp10x_push_launch
+    mov     [pbcur], rax
+    cmp     dword [rbx + OP_KIND], 5
+    je      .router_out
+    mov     rcx, [pb]
+    sub     rax, rcx
+    cmp     rax, PB_BYTES - 0x400
+    jb      .op_next
+    call    flush                               ; a full push buffer
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+.op_next:
+    inc     r12d
+    jmp     .op
+.router_out:
+    ; the router check's product (QUEUES LA56) into router_<line>.bin in the snapshot folder
+    dec     qword [nlaunch]
+    call    flush
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    mov     rdi, [stage]
+    mov     rsi, [scratch]
+    mov     edx, SCRATCH
+    call    gpu_dma_copy
+    mov     rax, [nrouter]
+    mov     rcx, [cur_rec + CR_RFILES]
+    mov     rdi, [rcx + rax * 8]
+    inc     qword [nrouter]
+    mov     rsi, [stage]
+    mov     edx, SCRATCH
+    call    write_out
+    mov     r14, rax
+    test    rax, rax
+    js      .fail
+    jmp     .op_next
+.ops_done:
+    call    flush
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    cmp     qword [cmp_pass], 0
+    je      .card_hop
+    mov     r15d, 6                             ; 6: every buffer against its "after" dump
+    xor     r12d, r12d
+.cmp:
+    cmp     r12, [cur_rec + CR_NREG]
+    jae     .summary
+    mov     rax, r12
+    shl     rax, 5
+    mov     rbx, [cur_rec + CR_REG]
+    add     rbx, rax
+    lea     rdi, [s_b]
+    call    sys_write_str
+    mov     edi, r12d
+    call    sys_print_u64
+    lea     rdi, [s_sp]
+    call    sys_write_str
+    mov     rdi, [rbx]
+    call    sys_print_u64
+    mov     rdi, [rbx + 16]                     ; the after dump
+    mov     rcx, [cur_regva]
+    mov     rsi, [rcx + r12 * 8]
+    mov     rdx, [rbx]
+    call    compare_file
+    test    rax, rax
+    js      .cmp_fail
+    jnz     .cmp_diff
+    lea     rdi, [s_same]
+    call    sys_write_str
+    jmp     .cmp_next
+.cmp_fail:
+    mov     r14, rax
+    jmp     .fail
+.cmp_diff:
+    inc     qword [ndiff]
+    push    rax
+    lea     rdi, [s_differs]
+    call    sys_write_str
+    pop     rdi
+    call    sys_print_u64
+    lea     rdi, [s_words]
+    call    sys_write_str
+    mov     rdi, [cmp_first]
+    call    sys_print_u64
+    lea     rdi, [s_got]
+    call    sys_write_str
+    mov     edi, [cmp_got]
+    call    sys_print_hex64
+    lea     rdi, [s_want]
+    call    sys_write_str
+    mov     edi, [cmp_want]
+    call    sys_print_hex64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    xor     r13d, r13d                          ; its runs
+.runs:
+    cmp     r13, [nruns]
+    jae     .runs_end
+    cmp     r13, MAX_RUNS
+    jae     .runs_more
+    lea     rdi, [s_run]
+    call    sys_write_str
+    mov     rax, r13
+    shl     rax, 4
+    lea     rcx, [runs]
+    mov     rdi, [rcx + rax]
+    call    sys_print_u64
+    lea     rdi, [s_to]
+    call    sys_write_str
+    mov     rax, r13
+    shl     rax, 4
+    lea     rcx, [runs]
+    mov     rdi, [rcx + rax + 8]
+    call    sys_print_u64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    inc     r13
+    jmp     .runs
+.runs_more:
+    lea     rdi, [s_runs]
+    call    sys_write_str
+    mov     rdi, [nruns]
+    call    sys_print_u64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+.runs_end:
+    xor     r13d, r13d                          ; the first differing words, both values
+.dw:
+    cmp     r13, [ndw]
+    jae     .dw_end
+    lea     rdi, [s_dw]
+    call    sys_write_str
+    imul    rax, r13, 24
+    lea     rcx, [dws]
+    mov     rdi, [rcx + rax]
+    call    sys_print_u64
+    lea     rdi, [s_got]
+    call    sys_write_str
+    imul    rax, r13, 24
+    lea     rcx, [dws]
+    mov     rdi, [rcx + rax + 8]
+    call    sys_print_hex64
+    lea     rdi, [s_want]
+    call    sys_write_str
+    imul    rax, r13, 24
+    lea     rcx, [dws]
+    mov     rdi, [rcx + rax + 16]
+    call    sys_print_hex64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    inc     r13
+    jmp     .dw
+.dw_end:
+.cmp_next:
+    inc     r12d
+    jmp     .cmp
+.summary:
+    ; the card's summary; its hop out kept for the next card; card 8's results shown
+    lea     rdi, [s_card]
+    call    sys_write_str
+    mov     rdi, [cur_k]
+    call    sys_print_u64
+    lea     rdi, [s_sum1]
+    call    sys_write_str
+    mov     rdi, [nlaunch]
+    call    sys_print_u64
+    lea     rdi, [s_sum2]
+    call    sys_write_str
+    mov     rdi, [nother]
+    call    sys_print_u64
+    lea     rdi, [s_sum3]
+    call    sys_write_str
+    cmp     qword [ndiff], 0
+    jne     .card_some
+    lea     rdi, [s_allsame]
+    call    sys_write_str
+    jmp     .card_hop
+.card_some:
+    mov     rdi, [ndiff]
+    call    sys_print_u64
+    lea     rdi, [s_ndiff]
+    call    sys_write_str
+    mov     rax, [ndiff]
+    add     [ndiff_all], rax
+.card_hop:
+    mov     qword [hop_have], 0
+    cmp     qword [cur_rec + CR_HOUT_REG], -1
+    je      .card_results
+    mov     rdx, [cur_rec + CR_HOUT_BYTES]
+    cmp     rdx, HOPBUF
+    ja      .fail
+    mov     edi, [cur_rec + CR_HOUT_REG]
+    mov     rsi, [cur_rec + CR_HOUT_DELTA]
+    call    reg_addr
+    mov     rsi, rax
+    mov     rdi, [stage]
+    mov     rdx, [cur_rec + CR_HOUT_BYTES]
+    call    gpu_dma_copy                        ; the hop's bytes as the port computed them
+    lea     rdi, [hopbuf]
+    mov     rsi, [stage]
+    mov     rcx, [cur_rec + CR_HOUT_BYTES]
+    mov     [hop_have], rcx
+    rep     movsb
+.card_results:
+    mov     rax, [pass_k]
+    inc     rax
+    cmp     rax, N_PASS
+    jne     .card_next
+    mov     rbx, [cur_rec + CR_RESULTS]         ; the card's results to the host: region, delta, bytes
+.res:
+    mov     rdx, [rbx + 16]
+    test    rdx, rdx
+    jz      .card_next
+    lea     rdi, [s_res]
+    call    sys_write_str
+    mov     rdi, [rbx + 16]
+    call    sys_print_u64
+    lea     rdi, [s_res2]
+    call    sys_write_str
+    mov     edi, [rbx]
+    mov     rsi, [rbx + 8]
+    call    reg_addr
+    mov     rsi, rax
+    mov     rdi, [stage]
+    mov     rdx, [rbx + 16]
+    call    gpu_dma_copy
+    xor     r13d, r13d
+.res_w:
+    lea     rax, [r13 * 4 + 4]
+    cmp     rax, [rbx + 16]
+    ja      .res_end
+    mov     rax, [stage]
+    mov     edi, [rax + r13 * 4]
+    call    sys_print_hex64
+    lea     rdi, [s_sp]
+    call    sys_write_str
+    inc     r13
+    jmp     .res_w
+.res_end:
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    add     rbx, 24
+    jmp     .res
+.card_next:
+    call    save_card
+    inc     qword [cur_k]
+    cmp     qword [cur_k], N_CARDS
+    jb      .pcard
+    cmp     qword [cmp_pass], 0
+    jne     .pass_next
+    lea     rdi, [s_passn]
+    call    sys_write_str
+    mov     rdi, [pass_k]
+    call    sys_print_u64
+    lea     rdi, [s_passdone]
+    call    sys_write_str
+.pass_next:
+    inc     qword [pass_k]
+    cmp     qword [pass_k], N_PASS
+    jb      .pass
+.all_done:
+    lea     rdi, [s_pass]
+    call    sys_write_str
+    cmp     qword [ndiff_all], 0
+    jne     .pass_bad
+    cmp     qword [nhopdiff], 0
+    jne     .pass_bad
+    lea     rdi, [s_pass_ok]
+    call    sys_write_str
+    xor     edi, edi
+    jmp     .exit
+.pass_bad:
+    mov     rdi, [ndiff_all]
+    call    sys_print_u64
+    lea     rdi, [s_pass_bad1]
+    call    sys_write_str
+    mov     rdi, [nhopdiff]
+    call    sys_print_u64
+    lea     rdi, [s_pass_bad2]
+    call    sys_write_str
+    mov     edi, 1
+    jmp     .exit
+.usage:
+    mov     edi, 2
+    jmp     .exit
+.fail:
+    lea     rdi, [s_step]
+    call    sys_write_str
+    mov     edi, r15d
+    call    sys_print_u64
+    lea     rdi, [s_on]
+    call    sys_write_str
+    mov     rdi, [cur_k]
+    call    sys_print_u64
+    lea     rdi, [s_code]
+    call    sys_write_str
+    mov     rdi, r14
+    call    sys_print_hex64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    mov     edi, 2
+.exit:
+    mov     eax, 60
+    syscall
+
+; save_card(): the current record's state into the per-record arrays (cur_r)
+save_card:
+    mov     rcx, [cur_r]
+    mov     rax, [stage]
+    lea     rdx, [pc_stage]
+    mov     [rdx + rcx * 8], rax
+    mov     rax, [fbuf]
+    lea     rdx, [pc_fbuf]
+    mov     [rdx + rcx * 8], rax
+    mov     rax, [cmd]
+    lea     rdx, [pc_cmd]
+    mov     [rdx + rcx * 8], rax
+    mov     rax, [pb]
+    lea     rdx, [pc_pb]
+    mov     [rdx + rcx * 8], rax
+    mov     rax, [pbcur]
+    lea     rdx, [pc_pbcur]
+    mov     [rdx + rcx * 8], rax
+    mov     rax, [seq]
+    lea     rdx, [pc_seq]
+    mov     [rdx + rcx * 8], rax
+    mov     rax, [scratch]
+    lea     rdx, [pc_scratch]
+    mov     [rdx + rcx * 8], rax
+    ret
+
+; load_card(): record cur_r's card (cur_k) selected, the record into cur_rec, its tables and state back; counters zeroed
+load_card:
+    push    rbx
+    mov     rax, [cur_r]
+    xor     edx, edx
+    mov     ecx, N_CARDS
+    div     rcx
+    mov     [cur_k], rdx                        ; record = window * 9 + card
+    mov     edi, edx
+    call    gpu_select
+    mov     rax, [cur_r]
+    imul    rsi, rax, CR_SIZE
+    lea     rcx, [cards]
+    add     rsi, rcx
+    lea     rdi, [cur_rec]
+    mov     ecx, CR_SIZE / 8
+    rep     movsq
+    mov     rax, [cur_r]                        ; the record's tables and state
+    imul    rcx, rax, MR_SIZE * MAXMOD
+    lea     rdx, [mr_all]
+    add     rcx, rdx
+    mov     [cur_mr], rcx
+    imul    rcx, rax, 4 * MAXKERN
+    lea     rdx, [kix_all]
+    add     rcx, rdx
+    mov     [cur_kix], rcx
+    imul    rcx, rax, 8 * MAXREG
+    lea     rdx, [regva_all]
+    add     rcx, rdx
+    mov     [cur_regva], rcx
+    mov     rcx, rax
+    lea     rdx, [pc_stage]
+    mov     rax, [rdx + rcx * 8]
+    mov     [stage], rax
+    lea     rdx, [pc_fbuf]
+    mov     rax, [rdx + rcx * 8]
+    mov     [fbuf], rax
+    lea     rdx, [pc_cmd]
+    mov     rax, [rdx + rcx * 8]
+    mov     [cmd], rax
+    lea     rdx, [pc_pb]
+    mov     rax, [rdx + rcx * 8]
+    mov     [pb], rax
+    lea     rdx, [pc_pbcur]
+    mov     rax, [rdx + rcx * 8]
+    mov     [pbcur], rax
+    lea     rdx, [pc_seq]
+    mov     rax, [rdx + rcx * 8]
+    mov     [seq], rax
+    lea     rdx, [pc_scratch]
+    mov     rax, [rdx + rcx * 8]
+    mov     [scratch], rax
+    xor     eax, eax
+    mov     [nlaunch], rax
+    mov     [nother], rax
+    mov     [nodd], rax
+    mov     [nrouter], rax
+    mov     [ndiff], rax
+    pop     rbx
+    ret
+
+; flush() -> rax = 0: submit the push buffer's launches with a semaphore release after them, wait for it, start over
+; (nothing to do when it is empty); clobbers rcx, rdx, rsi, rdi, r8-r11
+flush:
+    mov     rdi, [pbcur]
+    mov     rax, [pb]
+    cmp     rdi, rax
+    je      .empty
+    inc     qword [seq]
+    lea     rsi, [rax + PB_BYTES - 0x100]
+    mov     rdx, [seq]
+    call    gp10x_push_sem_release
+    mov     rdi, [pb]
+    sub     rax, rdi
+    shr     rax, 2
+    mov     rsi, rax
+    call    gpu_submit_compute
+    mov     rdi, [pb]
+    add     rdi, PB_BYTES - 0x100
+    mov     rsi, [seq]
+    call    gpu_wait_u64
+    mov     rax, [pb]
+    mov     [pbcur], rax
+.empty:
+    xor     eax, eax
+    ret
+
+; reg_addr(edi = region, -1 the weights, -2 the scratch buffer; rsi = delta) -> rax = the address on the card
+reg_addr:
+    cmp     edi, -1
+    je      .w
+    cmp     edi, -2
+    je      .s
+    mov     rax, [cur_regva]
+    mov     rax, [rax + rdi * 8]
+    add     rax, rsi
+    ret
+.w:
+    push    rcx
+    mov     rcx, [cur_k]
+    lea     rax, [g_ld_base]
+    mov     rax, [rax + rcx * 8]
+    pop     rcx
+    add     rax, rsi
+    ret
+.s:
+    mov     rax, [scratch]
+    add     rax, rsi
+    ret
+
+; write_out(rdi = file name in the snapshot folder, rsi = bytes, edx = count) -> rax = 0, or < 0
+write_out:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rsi
+    mov     r13d, edx
+    mov     rbx, rdi
+    lea     rdi, [path]
+    mov     rsi, [argv2]
+.c1:
+    mov     al, [rsi]
+    test    al, al
+    jz      .slash
+    mov     [rdi], al
+    inc     rsi
+    inc     rdi
+    jmp     .c1
+.slash:
+    mov     byte [rdi], '/'
+    inc     rdi
+.c2:
+    mov     al, [rbx]
+    mov     [rdi], al
+    inc     rbx
+    inc     rdi
+    test    al, al
+    jnz     .c2
+    mov     eax, 2                              ; open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
+    lea     rdi, [path]
+    mov     esi, 0x241
+    mov     edx, 0o644
+    syscall
+    test    rax, rax
+    js      .ret
+    mov     ebx, eax
+    mov     eax, 1                              ; write
+    mov     edi, ebx
+    mov     rsi, r12
+    mov     edx, r13d
+    syscall
+    push    rax
+    mov     eax, 3
+    mov     edi, ebx
+    syscall
+    pop     rax
+    cmp     rax, r13
+    jne     .short
+    xor     eax, eax
+    jmp     .ret
+.short:
+    mov     rax, -1
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; open_in(rdi = file name in the snapshot folder) -> rax = fd, or < 0
+open_in:
+    push    rbx
+    mov     rbx, rdi
+    lea     rdi, [path]
+    mov     rsi, [argv2]
+.c1:
+    mov     al, [rsi]
+    test    al, al
+    jz      .slash
+    mov     [rdi], al
+    inc     rsi
+    inc     rdi
+    jmp     .c1
+.slash:
+    mov     byte [rdi], '/'
+    inc     rdi
+.c2:
+    mov     al, [rbx]
+    mov     [rdi], al
+    inc     rbx
+    inc     rdi
+    test    al, al
+    jnz     .c2
+    mov     eax, 2                              ; open(path, O_RDONLY)
+    lea     rdi, [path]
+    xor     esi, esi
+    xor     edx, edx
+    syscall
+    pop     rbx
+    ret
+
+; read_full(edi = fd, rsi = buffer, rdx = bytes) -> rax = 0, or < 0 (a short file or an error)
+read_full:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    mov     r12, rsi
+    mov     r13, rdx
+.r:
+    test    r13, r13
+    jz      .ok
+    xor     eax, eax                            ; read
+    mov     edi, ebx
+    mov     rsi, r12
+    mov     rdx, r13
+    syscall
+    test    rax, rax
+    jle     .bad
+    add     r12, rax
+    sub     r13, rax
+    jmp     .r
+.ok:
+    xor     eax, eax
+    jmp     .ret
+.bad:
+    mov     rax, -1
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; file_to_vram(rdi = file name, rsi = card address, rdx = bytes) -> rax = 0, or < 0; through the staging buffer
+file_to_vram:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     r12, rsi
+    mov     r13, rdx
+    call    open_in
+    test    rax, rax
+    js      .ret
+    mov     ebx, eax
+.chunk:
+    test    r13, r13
+    jz      .done
+    mov     r14, r13
+    cmp     r14, CHUNK
+    jbe     .sz
+    mov     r14d, CHUNK
+.sz:
+    mov     edi, ebx
+    mov     rsi, [stage]
+    mov     rdx, r14
+    call    read_full
+    test    rax, rax
+    js      .close
+    mov     rdi, r12
+    mov     rsi, [stage]
+    mov     rdx, r14
+    call    gpu_dma_copy
+    add     r12, r14
+    sub     r13, r14
+    jmp     .chunk
+.done:
+    xor     eax, eax
+.close:
+    push    rax
+    mov     eax, 3                              ; close
+    mov     edi, ebx
+    syscall
+    pop     rax
+.ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; compare_file(rdi = file name, rsi = card address, rdx = bytes) -> rax = 4-byte words that differ (0: the same), or
+; < 0 on an error; the first difference's offset and both words in cmp_first, cmp_got, cmp_want
+compare_file:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    push    rbp
+    mov     r12, rsi
+    mov     r13, rdx
+    xor     r15d, r15d                          ; words that differ
+    xor     ebp, ebp                            ; offset of this chunk
+    mov     qword [cmp_first], -1
+    mov     qword [nruns], 0
+    mov     qword [ndw], 0
+    call    open_in
+    test    rax, rax
+    js      .ret
+    mov     ebx, eax
+.chunk:
+    test    r13, r13
+    jz      .done
+    mov     r14, r13
+    cmp     r14, CHUNK
+    jbe     .sz
+    mov     r14d, CHUNK
+.sz:
+    mov     rdi, [stage]                        ; the card's bytes
+    mov     rsi, r12
+    mov     rdx, r14
+    call    gpu_dma_copy
+    mov     edi, ebx                            ; Miner Llama's
+    mov     rsi, [fbuf]
+    mov     rdx, r14
+    call    read_full
+    test    rax, rax
+    js      .close
+    mov     rsi, [stage]
+    mov     rdi, [fbuf]
+    xor     ecx, ecx
+.w:
+    lea     rax, [rcx + 4]
+    cmp     rax, r14
+    ja      .tail
+    mov     eax, [rsi + rcx]
+    cmp     eax, [rdi + rcx]
+    je      .wn
+    inc     r15
+    cmp     qword [cmp_first], -1
+    jne     .run
+    lea     rdx, [rbp + rcx]
+    mov     [cmp_first], rdx
+    mov     [cmp_got], rax
+    mov     edx, [rdi + rcx]
+    mov     [cmp_want], rdx
+.run:                                           ; the runs of differences (gaps under 256 bytes joined)
+    mov     r8, [ndw]                           ; and the first MAX_DW differing words themselves
+    cmp     r8, MAX_DW
+    jae     .run_r
+    imul    r8, r8, 24
+    lea     r9, [dws]
+    lea     rdx, [rbp + rcx]
+    mov     [r9 + r8], rdx
+    mov     eax, [rsi + rcx]
+    mov     [r9 + r8 + 8], rax
+    mov     eax, [rdi + rcx]
+    mov     [r9 + r8 + 16], rax
+    inc     qword [ndw]
+.run_r:
+    lea     rdx, [rbp + rcx]
+    mov     r8, [nruns]
+    test    r8, r8
+    jz      .newrun
+    cmp     r8, MAX_RUNS
+    ja      .wn                                 ; (past the kept runs: counted in nruns only once)
+    mov     r9, r8
+    dec     r9
+    shl     r9, 4
+    lea     r10, [runs]
+    mov     rax, [r10 + r9 + 8]
+    add     rax, 256
+    cmp     rdx, rax
+    ja      .newrun
+    lea     rax, [rdx + 4]
+    mov     [r10 + r9 + 8], rax
+    jmp     .wn
+.newrun:
+    inc     qword [nruns]
+    cmp     r8, MAX_RUNS
+    jae     .wn
+    shl     r8, 4
+    lea     r10, [runs]
+    mov     [r10 + r8], rdx
+    lea     rax, [rdx + 4]
+    mov     [r10 + r8 + 8], rax
+.wn:
+    add     rcx, 4
+    jmp     .w
+.tail:                                          ; (dumps are whole 4-byte words)
+    add     r12, r14
+    add     rbp, r14
+    sub     r13, r14
+    jmp     .chunk
+.done:
+    mov     rax, r15
+.close:
+    push    rax
+    mov     eax, 3
+    mov     edi, ebx
+    syscall
+    pop     rax
+.ret:
+    pop     rbp
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+now_ms:                                         ; -> rax = CLOCK_MONOTONIC in milliseconds
+    mov     eax, 228
+    mov     edi, 1
+    lea     rsi, [t_ts]
+    syscall
+    mov     rax, [t_ts]
+    imul    rax, rax, 1000
+    mov     rcx, rax
+    mov     rax, [t_ts + 8]
+    xor     edx, edx
+    mov     r8d, 1000000
+    div     r8
+    add     rax, rcx
+    ret
+
+section .bss
+cmp_first:  resq 1
+cmp_got:    resq 1
+cmp_want:   resq 1
+nruns:      resq 1
+runs:       resq 2 * (MAX_RUNS + 1)
+ndw:        resq 1
+dws:        resq 3 * MAX_DW                     ; offset, the card's word, Miner Llama's

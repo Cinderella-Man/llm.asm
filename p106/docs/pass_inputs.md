@@ -41,21 +41,47 @@ That gives 16 rows (I32). ggml's CPU backend gathers them from the memory-mapped
 160 values each): 16 × 160 = 2,560 floats a token. The multipliers, head vocabulary sizes, offsets and the EOS id are
 GGUF metadata (`LLM_KV_PLE_*`).
 
+## The k-pool update and the small inputs, decoded (census r9 and r10)
+
+`pass_bookkeeping.py` computes every small input of a pass for one sequence fed in order and checks it against a census
+run's uploads. **Every input of every pass is byte for byte Miner Llama's:** r9 (the 62-token prompt as passes of 42,
+16 and 4 tokens, then 8 verify passes; cards 0 to 7, 12 passes each) and r10 (the 64-token prompt in 4-token passes
+without the draft, then 1-token passes; cards 0, 4 and 8, 42 passes each). With `pass_inputs.py` the embeddings and
+n-gram rows match too (r9: all three prompt passes; r10: all 16).
+
+Per pass of n tokens at positions s to s+n-1 (cells are positions: one sequence, written in order; a verify pass's
+rejected drafts are overwritten by the next pass, which starts at the first rejected position):
+- **positions** (I32, 4n): the n positions for M-RoPE's 3 sections, then n zeros;
+- **cache rows** (I64, n), twice: the positions;
+- **pool ranges** (I32, [2, n]): (0, (p+1) // 4) for the token at p (a pool of 4 cells is complete with its last);
+- **the state slot** (I32) twice: 0;
+- **`kpool_upd`** (F32), the pool tables' update (`kpool_dev_build`, `set_input_kpool_upd`, `set_input_small`):
+  - the tables have `kpool_pad(n_pool) = max(64, pad(n_pool + 1, 64))` rows, n_pool = (s+n) // 4 complete pools;
+    row i of a complete pool holds its last cell (4i+3) and its 4 cells; the padded rows hold the pass's first cell s
+    and the sentinel n_kv (the used cells padded to 256) 4 times;
+  - only the rows that changed since the last update are sent (every row the first time: the server's warm-up);
+    their number is padded to `pad(64 + n/4 + 2 + 8, 64)` (128 here) with rows numbered from 32,832 (the tables'
+    capacity, `kpool_pad(32,768)`), cell 0 and members 0;
+  - laid out as: the rows' numbers, their cells, their 4 members each; then `k_idxs` (the n cells), `tail_idxs`
+    (per token the cells of its incomplete pool, newest first, (p+1) % 4 of them, the rest the sentinel),
+    `new_pool_idxs` (4 cells per pool completed in this pass, then padded entries: the lowest cells that are no pool's
+    last cell, 4 times each), `new_pool_rep` (their last cells, or the padded cell), `new_pool_pos` (4 sections of
+    the pool's first position, zeros for the padded entries); the new pools' list has max(new, 1, n/4 + 1) entries.
+
+## How Miner Llama cuts a prompt into passes
+
+- Its server cuts a prompt for its context checkpoints (`--ctx-checkpoints`): at the start of the last user message,
+  4 + n_ubatch tokens before the end and 4 before the end (r9: 42 + 16 + 4 tokens; r10 with -ub 4: 2-token passes
+  at 40 and 54).
+- With the MTP draft it also keeps a call's last 4 tokens in one micro-batch (`n_keep_tail`, the draft's rollback),
+  so its micro-batches must be over 4 tokens.
+- For a reference of 4-token prompt passes: no draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0` and a prompt of
+  a multiple of 4 tokens (`run_census.sh` with NO_DRAFT, EXTRA_ARGS and ALIGN=4; census r10, r11). Then every prompt
+  pass is a 4-token pass. The first runs 11 launches more on card 0 (first-time work), the last runs card 8's output
+  head and sampler, and the middle ones differ only in which of the server's rotating input copies their launches
+  read.
+
 ## What the port needs, and what is open
 
-- **To produce these for one sequence fed in order** (the prompt, then one token or four at a time, nothing
-  rejected):
-  - the token embedding (Q3_K row dequantization);
-  - the n-gram rows (the hash, IQ4_NL rows from the table on the SSD);
-  - positions, cache rows and the state slot;
-  - the pool ranges;
-  - the k-pool update: which pools completed, their members and rows, the rope position of each new pool's first
-    cell.
-- **Open:**
-  - the exact layout `kpool_upd` takes for a pass (sizes padded "to a stable bound");
-  - the draft count's role;
-  - the sampler's random number source (Miner Llama's seeded generator, to draw the same tokens).
-
-Census run r9 (seed 42) saves the bytes of every upload of a whole request and the prompt's token ids
-(`launch_log.c` with `UPLOAD_DIR`; `run_census.sh` asks the server's `/apply-template` and `/tokenize`). That gives the
-port's generator its byte-for-byte check.
+- **Done at the desk:** the embeddings, the n-gram rows and every small input, for one sequence fed in order.
+- **Next:** these in assembly; the sampler's random number (Miner Llama's seeded generator); the draft count's role.

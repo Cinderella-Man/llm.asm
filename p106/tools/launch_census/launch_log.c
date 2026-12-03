@@ -113,17 +113,28 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
 // ---- the layer snapshot (SNAP_DIR) ----
 // Several cards in one run: SNAP_DEVS="1,2,3" with SNAP_FIRSTS="<spec>;<spec>;<spec>" and SNAP_LENS="321,301,325" (or
 // one SNAP_DEV / SNAP_FIRST / SNAP_LEN for all), SNAP_SKIPS="0,1,1" (or one SNAP_SKIP); SNAP_PEEK applies to every
-// card. The dumps are ordered on
+// card. More windows a card (LA58: a prompt's first, a middle and its last pass in one run, so the lists share the run's
+// addresses): SNAP_FIRSTS2, SNAP_LENS2, SNAP_SKIPS2 for the second, ...3 and ...4 likewise (the same forms; each
+// one's n-th match counted from the end of the window before), dumps named before2/after2 and so on. SNAP_ENDS (and
+// SNAP_ENDS2 ...), ';'-separated a card: a window ends after the first launch whose name holds the part, or with a
+// leading '<' just before it (its "after" dump then names the launch before), or after SNAP_LEN launches if that comes
+// first (keep-alive launches make a pass's count vary). The dumps are ordered on
 // the launch's own stream (cudaMemcpyAsync there, then that stream synchronized), so a kernel spinning on another
 // stream (Miner Llama's clock keep-alive) does not hold them up.
 struct buf { uint64_t a, n; int dev; };
 static struct buf bufs[16384];
 static int nbufs;
 #define SNAP_MAXDEV 16
-struct snapdev {
-    int on, n, len, skip, seen, left, wait;
+#define SNAP_MAXWIN 4
+struct snapwin {
+    int n, len, skip;
     unsigned g[3];
     char part[256];
+    char end[128];                                  // "" (len only), "<part" (ends before it), "part" (ends after it)
+};
+struct snapdev {
+    int on, seen, left, wait, win, nwin;            // win: the current window, 0-based
+    struct snapwin w[SNAP_MAXWIN];
 };
 static struct snapdev sd[SNAP_MAXDEV];
 static int snap_on = -1, snap_peek_bytes = 8192;
@@ -180,18 +191,18 @@ static int nth_item(const char * list, char sep, int k, char * out, size_t cap) 
     return 1;
 }
 
-static int snap_spec(struct snapdev * d, const char * f) {
+static int snap_spec(struct snapwin * w, const char * f) {
     const char * at = strchr(f, '@');
     const char * hash = strchr(f, '#');
-    if (!at || !hash || hash < at || (size_t) (at - f) >= sizeof(d->part)) {
+    if (!at || !hash || hash < at || (size_t) (at - f) >= sizeof(w->part)) {
         return 0;
     }
-    memcpy(d->part, f, at - f);
-    d->part[at - f] = 0;
-    if (sscanf(at + 1, "%u,%u,%u", &d->g[0], &d->g[1], &d->g[2]) != 3) {
+    memcpy(w->part, f, at - f);
+    w->part[at - f] = 0;
+    if (sscanf(at + 1, "%u,%u,%u", &w->g[0], &w->g[1], &w->g[2]) != 3) {
         return 0;
     }
-    d->n = atoi(hash + 1);
+    w->n = atoi(hash + 1);
     return 1;
 }
 
@@ -217,24 +228,44 @@ static void snap_init(void) {
         return;
     }
     char item[300];
-    for (int k = 0; nth_item(devs, ',', k, item, sizeof(item)); k++) {
-        int dev = atoi(item);
-        if (dev < 0 || dev >= SNAP_MAXDEV) {
-            continue;
+    for (int wi = 0; wi < SNAP_MAXWIN; wi++) {
+        char kf[32], kl[32], ks[32], ke[32];
+        const char * sfx = wi == 0 ? "" : (wi == 1 ? "2" : (wi == 2 ? "3" : "4"));
+        snprintf(kf, sizeof(kf), "SNAP_FIRSTS%s", sfx);
+        snprintf(kl, sizeof(kl), "SNAP_LENS%s", sfx);
+        snprintf(ks, sizeof(ks), "SNAP_SKIPS%s", sfx);
+        snprintf(ke, sizeof(ke), "SNAP_ENDS%s", sfx);
+        const char * fw = wi == 0 ? firsts : getenv(kf);
+        const char * lw = wi == 0 ? lens : ((e = getenv(kl)) ? e : "1");
+        const char * sw = wi == 0 ? skips : ((e = getenv(ks)) ? e : "0");
+        const char * ew = getenv(ke);
+        for (int k = 0; fw && nth_item(devs, ',', k, item, sizeof(item)); k++) {
+            int dev = atoi(item);
+            if (dev < 0 || dev >= SNAP_MAXDEV || (wi > 0 && sd[dev].nwin != wi)) {
+                continue;                           // a card's windows follow each other: none missing before
+            }
+            struct snapdev * d = &sd[dev];
+            struct snapwin * w = &d->w[wi];
+            char spec[300], len[32], sk[32], en[128];
+            if (!(nth_item(fw, ';', k, spec, sizeof(spec)) || nth_item(fw, ';', 0, spec, sizeof(spec))) ||
+                !snap_spec(w, spec)) {
+                continue;
+            }
+            w->len = (nth_item(lw, ',', k, len, sizeof(len)) || nth_item(lw, ',', 0, len, sizeof(len))) ? atoi(len) : 1;
+            w->skip = (nth_item(sw, ',', k, sk, sizeof(sk)) || nth_item(sw, ',', 0, sk, sizeof(sk))) ? atoi(sk) : 0;
+            w->end[0] = 0;
+            if (ew && (nth_item(ew, ';', k, en, sizeof(en)) || nth_item(ew, ';', 0, en, sizeof(en)))) {
+                snprintf(w->end, sizeof(w->end), "%s", en);
+            }
+            d->nwin = wi + 1;
+            if (wi == 0) {
+                d->left = -1;
+                d->wait = -1;
+                d->win = 0;
+                d->on = 1;
+                snap_on = 1;
+            }
         }
-        struct snapdev * d = &sd[dev];
-        char spec[300], len[32];
-        if (!(nth_item(firsts, ';', k, spec, sizeof(spec)) || nth_item(firsts, ';', 0, spec, sizeof(spec))) ||
-            !snap_spec(d, spec)) {
-            continue;
-        }
-        d->len = (nth_item(lens, ',', k, len, sizeof(len)) || nth_item(lens, ',', 0, len, sizeof(len))) ? atoi(len) : 1;
-        char sk[32];
-        d->skip = (nth_item(skips, ',', k, sk, sizeof(sk)) || nth_item(skips, ',', 0, sk, sizeof(sk))) ? atoi(sk) : 0;
-        d->left = -1;
-        d->wait = -1;
-        d->on = 1;
-        snap_on = 1;
     }
 }
 
@@ -320,7 +351,26 @@ static int has_part(const char * name, const char * list) {
     return 0;
 }
 
-// before a launch on a card: does its window start here, and does this launch's input need a peek
+static void snap_name(char * out, size_t cap, const char * what, int win) {
+    if (win == 0) {
+        snprintf(out, cap, "%s", what);
+    } else {
+        snprintf(out, cap, "%s%d", what, win + 1);
+    }
+}
+
+// a window's end: its "after" dump, then the next window armed (its n-th match counted from here)
+static void snap_end(struct snapdev * d, int dev, uint64_t line, cudaStream_t s) {
+    char what[16];
+    snap_name(what, sizeof(what), "after", d->win);
+    snap_all(what, dev, line, s);
+    d->win++;
+    d->seen = 0;
+    d->wait = -1;
+    d->left = d->win < d->nwin ? -1 : 0;
+}
+
+// before a launch on a card: does a window end just before it, does one start here, does its input need a peek
 static void snap_before(int dev, const char * name, dim3 g, void ** args, cudaStream_t s) {
     if (snap_on < 0) {
         snap_init();
@@ -333,13 +383,22 @@ static void snap_before(int dev, const char * name, dim3 g, void ** args, cudaSt
     pthread_mutex_lock(&mu);
     line = nlines;
     pthread_mutex_unlock(&mu);
-    if (d->left < 0 && d->wait < 0 && strstr(name, d->part) && g.x == d->g[0] && g.y == d->g[1] && g.z == d->g[2] &&
-        ++d->seen == d->n) {
-        d->wait = d->skip;                          // the trigger: the window starts here or skip launches on
+    if (d->left > 0 && d->w[d->win].end[0] == '<' && strstr(name, d->w[d->win].end + 1)) {
+        snap_end(d, dev, line - 1, s);              // ends before this launch: the after dump names the one before
+    }
+    if (d->win >= d->nwin) {
+        return;
+    }
+    struct snapwin * w = &d->w[d->win];
+    if (d->left < 0 && d->wait < 0 && strstr(name, w->part) && g.x == w->g[0] && g.y == w->g[1] && g.z == w->g[2] &&
+        ++d->seen == w->n) {
+        d->wait = w->skip;                          // the trigger: the window starts here or skip launches on
     }
     if (d->left < 0 && d->wait == 0) {
-        snap_all("before", dev, line, s);
-        d->left = d->len;
+        char what[16];
+        snap_name(what, sizeof(what), "before", d->win);
+        snap_all(what, dev, line, s);
+        d->left = w->len;
         d->wait = -2;
     } else if (d->left < 0 && d->wait > 0) {
         d->wait--;
@@ -351,16 +410,19 @@ static void snap_before(int dev, const char * name, dim3 g, void ** args, cudaSt
 }
 
 // after it: does the window end here
-static void snap_after(int dev, cudaStream_t s) {
+static void snap_after(int dev, const char * name, cudaStream_t s) {
     if (!snap_on || dev < 0 || dev >= SNAP_MAXDEV || !sd[dev].on || sd[dev].left <= 0) {
         return;
     }
-    if (--sd[dev].left == 0) {
+    struct snapdev * d = &sd[dev];
+    const char * end = d->w[d->win].end;
+    int at_end = end[0] && end[0] != '<' && name && strstr(name, end);
+    if (--d->left == 0 || at_end) {
         uint64_t line;
         pthread_mutex_lock(&mu);
         line = nlines;
         pthread_mutex_unlock(&mu);
-        snap_all("after", dev, line, s);
+        snap_end(d, dev, line, s);
     }
 }
 
@@ -655,7 +717,7 @@ cudaError_t cudaLaunchKernel(const void * func, dim3 g, dim3 b, void ** args, si
     record(dev, "rt", name, g.x, g.y, g.z, b.x, b.y, b.z, smem, s, params);
     snap_before(dev, name, g, args, s);
     cudaError_t r = real(func, g, b, args, smem, s);
-    snap_after(dev, s);
+    snap_after(dev, name, s);
     return r;
 }
 
