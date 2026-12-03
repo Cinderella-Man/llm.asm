@@ -81,6 +81,16 @@ python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" 
 nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
 ld -static -nostdlib -o "$kit/gp10x_replay_test" "$tmp/rtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# and the next one, the mixer's BF16 product mul_mat_vec_bf16_pascal (launch 2)
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 2 > "$tmp/replay_mmv_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rmtest.o" p106/tests/fakerm/gp10x_replay_mmv_test.asm
+c=llama-server.13
+python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+    "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
+python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null
+nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
+ld -static -nostdlib -o "$kit/gp10x_replay_mmv_test" "$tmp/rmtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):

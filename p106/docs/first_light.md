@@ -157,3 +157,16 @@ pointers moved to the test's buffers (x, dst and the weights). All 40,960 output
 computation, in both of two runs; the negative control (the CPU's weights row taken by channel instead of row) is
 refused at float 2,560. It is the first of the 2,690 launches of a verify pass done the way the port will do them all
 (census.md, "A verify pass as a replay table").
+
+**The second launch replayed (10:50, rig 2, kit `a95d3e9f`, `gp10x_replay_mmv_test`):** launch 2 of the same pass, the
+mixer's BF16 product `mul_mat_vec_bf16_pascal<32, 4, 4, false>` (llama-server.13) with its 52-byte census block (320
+rows of 10,240 BF16 weights, 4 token columns), only the weights, the activations and dst moved to the test's buffers:
+all 1,280 sums within 1e-5 of the sum of their terms' magnitudes from the CPU's double sums, in both of two runs; the
+negative control (the CPU taking the next row's weights) refused at float 0. `gp10x_replay_test` passed again in the
+same minute.
+
+**The upload alone (10:34–10:52, `gp10x_load_test -n`, the preset's file):** rig 2 202,558 ms (3:22.6, 37.47 GB, about
+185 MB/s); rig 1 268,536 ms (4:28.5). Miner Llama's own upload of the same file on rig 1 took about 281 s (the census
+run's allocation log: its first weight buffer allocated at 0.02 s, the K/V cache, which follows the upload, at
+281.04 s). So the port's load is as fast as Miner Llama's on the same rig and both are bound by the drives, which is
+what LA46 (filling the cards in parallel) has to beat.

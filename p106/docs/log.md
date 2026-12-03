@@ -962,3 +962,14 @@ be 4-byte aligned). Each card's memory per pass is tabled in census.md (card 8: 
 
 **Tests:** the replay test on the fake driver: one launch, no violation, exit 3 (no card runs it); on rig 2 **PASS**
 twice; its negative control (the CPU's weights row taken by channel) refused at float 2,560; no kernel-log error.
+
+## 2026-12-03 10:48–10:55: the second launch replayed; the upload alone on both rigs
+
+**What:** `gp10x_replay_mmv_test` (launch 2: the BF16 product, its census block, a CPU reference in double); the load
+test's `-n` (no read-back) on rig 1 and rig 2.
+
+**Found:** the BF16 product replays: 1,280 sums within 1e-5 of their magnitudes' sum, twice. The port's upload takes
+268,536 ms on rig 1 against Miner Llama's about 281 s there, 202,558 ms on rig 2: the drives set the pace.
+
+**Tests:** the replay on the fake driver (one launch, no violation, exit 3) and on rig 2 **PASS** twice; its negative
+control (the next row's weights) refused; no kernel-log error.
