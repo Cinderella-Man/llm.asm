@@ -48,8 +48,12 @@ reports what fails in plain terms.
 1. **The CPU only feeds the cards.** The engine's host code is built for SSE2–SSE4.2, because the rig's Celeron has no
    AVX, and checked under `qemu-x86_64 -cpu` with the rig's features ([host_kbl.md](docs/host_kbl.md)). The host's
    own per-token work is Miner Llama's, reproduced exactly: the n-gram table rows each token reads
-   ([ngram_rows.md](docs/ngram_rows.md)), the sampler's random draws ([sampler_draws.md](docs/sampler_draws.md)), how
-   a prompt is cut into micro-batches ([ubatch_taper.md](docs/ubatch_taper.md)).
+   ([ngram_rows.md](docs/ngram_rows.md)), the sampler's random draws ([sampler_draws.md](docs/sampler_draws.md)), the
+   speculative step's draft sampling and rejection verify ([spec_draws.md](docs/spec_draws.md), with glibc's `expf`
+   bit for bit, [host_expf.md](docs/host_expf.md)), how a prompt is cut into micro-batches
+   ([ubatch_taper.md](docs/ubatch_taper.md)), and the tokenizer: the text split with Miner Llama's own Unicode
+   classes, the merges, special tokens and decoding ([pretokenizer.md](docs/pretokenizer.md)). The prompt itself will
+   be checked against the fork's own chat layer ([prompt_oracle.md](docs/prompt_oracle.md)).
 2. **The driver layer speaks Pascal to NVIDIA's 580 driver:** channel `0xC06F`, compute `0xC1C0`, copy `0xC1B5`; the
    driver's own USERD mapped per channel and `GPPut` as the kick (there is no doorbell before Volta); one client and
    one UVM address space for up to 12 cards ([driver_gp10x.md](docs/driver_gp10x.md)). Launch descriptors are QMD 2.1
@@ -58,7 +62,9 @@ reports what fails in plain terms.
    rebuilt byte for byte ([sm61_encoding.md](docs/sm61_encoding.md), [sm61_import.md](docs/sm61_import.md)); a cubin
    becomes a module that is loaded per card with its global tables and relocated constant banks
    ([module_loader.md](docs/module_loader.md)). Kernels changed by hand are checked by a hazard checker whose rules
-   are learned from the compiler's schedules ([sm61_hazards.md](docs/sm61_hazards.md)).
+   are learned from the compiler's schedules, dual issue included ([sm61_hazards.md](docs/sm61_hazards.md)); the
+   card's own latencies and throughputs are measured by kernels written with the port's macros
+   ([instruction_timing.md](docs/instruction_timing.md)).
 4. **The model is placed as Miner Llama places it:** the three Swift shards read without libraries
    ([gguf_reader.md](docs/gguf_reader.md)), each layer on the card llama.cpp's `-ts` split gives
    ([layer_split.md](docs/layer_split.md)), the bytes streamed to VRAM through a small double-buffered staging area
@@ -67,7 +73,8 @@ reports what fails in plain terms.
    ordered by semaphores, with no CPU step ([hops.md](docs/hops.md)).
 6. **Tested without a card** on a fake NVIDIA driver and GPU front end built on NVIDIA's own headers, which checks
    every driver call, every method and every launch descriptor, and refuses the mistakes a card would refuse
-   (`tests/fakerm/`). The first run on a card is a kit that reports what fails in plain terms
+   (`tests/fakerm/`). The first run on a card is a kit that reports what fails in plain terms and measures what only
+   the rig can (instruction timings, the host's costs, the n-gram table's reads from the SSD)
    ([first_light.md](docs/first_light.md)).
 
 ## Checking the port without a card
