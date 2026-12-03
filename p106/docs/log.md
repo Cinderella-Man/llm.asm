@@ -1083,3 +1083,13 @@ CPU. Miner Llama's kernels are built with `-use_fast_math`: its `sqrtf` is a las
 is checked within 1e-5, not bit for bit. 23 kernel instances replayed, 1,692 of the pass's 2,690 launches.
 
 **Tests:** on rig 2 every test **PASS** twice and every negative control refused; no new kernel-log error.
+
+## 2026-12-03 13:00–13:07: the MoE's Q2_0 expert products replayed
+
+**What:** `gp10x_replay_mtok_test.asm` replays `mul_mat_vec_q2_0_pascal_mtok` (launches 32, 118 and 34) with random
+Q2_0 experts and Q8_1 activations; `find_cubin.py` finds the cubin that holds a launch's kernel.
+
+**Found:** the routed experts' up and gate with SwiGLU, the shared expert in the same launch, and the down rows all
+agree with the CPU, groups of 1 to 4 tokens per expert and a skipped slot included. 25 instances, 1,788 launches.
+
+**Tests:** on rig 2 every test **PASS** twice, every negative control refused; no new kernel-log error.

@@ -249,3 +249,14 @@ refused. The square root first failed bit for bit at one of its 16 values, a las
 (`0x406c1087` against the correctly rounded `0x406c1086`): Miner Llama's CUDA code is built with `-use_fast_math`, so
 its `sqrtf` is the approximate one; it is now checked within 1e-5 like the other approximate functions. 23 of the
 pass's 87 kernel instances replayed, 1,692 of its 2,690 launches (224 of card 0's 342).
+
+**The MoE's expert products replayed (13:06, rig 2, kit `115b34aa`, `replays/replays.sh`):** Miner Llama's Q2_0
+product for several tokens at once, `mul_mat_vec_q2_0_pascal_mtok` (llama-server.132), with its census blocks and
+only the pointers moved: launch 32, up and gate (640 rows of 2,560 weights per expert) fused with SwiGLU for 4 tokens
+× 10 experts; launch 118, the same kernel with the shared expert in its extra block row; launch 34, the down rows
+(2,560 of 640 weights, each token-expert entry with its own activations). The test fills 64 experts with random Q2_0
+blocks and the activations with random Q8_1 blocks, and picks the expert ids so that the kernel's groups (the
+entries that share an expert) come in sizes 1, 2, 3 and 4, with one slot skipped (id -1, whose rows must be exactly
+0). Every output agrees with the CPU's double-precision sum (within 1e-5 of the sum of its terms' magnitudes, carried
+through the SwiGLU), in both of two runs each; each negative control (the CPU taking the neighbouring expert)
+refused. 25 of the pass's 87 kernel instances replayed, 1,788 of its 2,690 launches (232 of card 0's 342).

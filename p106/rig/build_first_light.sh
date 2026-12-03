@@ -220,6 +220,11 @@ replay abs 57 llama-server.51 $t/gp10x_replay_silu_test.asm "the absolute value"
 replay sgn 56 llama-server.51 $t/gp10x_replay_silu_test.asm "the sign" "replay ok" -DOP_SGN
 replay step 2603 llama-server.51 $t/gp10x_replay_silu_test.asm "the step (card 8)" "replay ok" -DOP_STEP
 replay sqrt 59 llama-server.51 $t/gp10x_replay_silu_test.asm "the square root" "replay ok" -DOP_SQRT
+replay mtok_gu 32 llama-server.132 $t/gp10x_replay_mtok_test.asm \
+    "the experts' up and gate with SwiGLU (Q2_0, 4 tokens x 10 experts)" "replay ok"
+replay mtok_sh 118 llama-server.132 $t/gp10x_replay_mtok_test.asm \
+    "the experts' up and gate with the shared expert in the same launch" "replay ok"
+replay mtok_down 34 llama-server.132 $t/gp10x_replay_mtok_test.asm "the experts' down rows (Q2_0)" "replay ok"
 cp p106/rig/replays.sh "$kit/replays/"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
