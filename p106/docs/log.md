@@ -555,3 +555,13 @@ server joins the template's parts and tokenizes the whole prompt with special pa
 **What:** `rig/check_first_light.sh` scans every program in the kit, as linked, with `check_isa.py --profile kbl`
 (10 programs, from 423 to 3,357 instructions each: none outside the Kaby Lake Celeron's). The README's overview names
 tonight's host parity work, the timing programs and benches, and the prompt oracle. **PASS.**
+
+## 2026-12-03 05:05–05:09: the reference parser for Miner Llama's replies (LA42)
+
+**What:** `render_prompt --parse`: a generated reply split as the server splits it (reasoning, content, tool calls),
+with the request's own parser from the fork's chat layer. Details: [prompt_oracle.md](prompt_oracle.md).
+
+**Tests:** smoke test: 334 recorded replies, rebuilt as raw text in the Qwen3-Coder layout, parse back to their
+recorded fields; the prompts of the 334 requests are unchanged by the rebuild. **PASS.** **What did not work at
+first:** the recorder keeps the reply message itself (not the API's `choices`) and tool calls flat (`name`,
+`arguments`); my first smoke script expected the API's shape and found nothing.

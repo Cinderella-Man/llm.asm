@@ -8,8 +8,11 @@ v5 preset (`--jinja --reasoning-format deepseek`) transcribed from `oaicompat_ch
 for byte, once it exists.
 
 Build (`p106/tools/chat_oracle/build.sh`, in the build image, no cmake): `LLAMA_TREE=<the fork's sources> build.sh
-<out>`. Use: `render_prompt <template file> <request.json>...` writes each prompt as a 4-byte length and its bytes.
-No model is loaded and nothing is tokenized; the template comes from a file.
+<out>`. Use: `render_prompt <template file> <request.json>...` writes each prompt as a 4-byte length and its bytes;
+`render_prompt --parse <template file> <request.json> <reply.txt>` splits a generated reply as the server does, with
+that request's parser (the format and PEG parser the template gives), and prints the OpenAI message (`content`,
+`reasoning_content`, `tool_calls`) as JSON. No model is loaded and nothing is tokenized; the template comes from a
+file.
 
 **Which template:** Flash-Next's template is its GGUF's `tokenizer.chat_template`, not llama.cpp's stock Qwen3.5 one:
 the rig's server logs show a system prompt that begins with a reasoning-effort line and past replies with an empty
@@ -20,6 +23,12 @@ requests of two recorded agent-check sessions render; in 277 of 333 consecutive 
 earlier one up to its generation prompt (the others start a new session, or the template drops older turns' reasoning,
 which the preset's text-reuse switch exists for).
 
+**The reply side, smoke test (2026-12-03):** for each of the 334 recorded replies (the server's split: reasoning,
+content, tool calls with their arguments), the raw text rebuilt in the Qwen3-Coder layout (`reasoning</think>`,
+content, `<tool_call><function=…><parameter=…>…</parameter></function></tool_call>`) parses back, with the stock
+template's parser, to the recorded content, reasoning and tool calls in all 334 (whitespace at the ends aside). That
+pins the reply format the port's parser must read; the rebuilt raw text is mine, so the exact whitespace the model
+emits is for the rig's raw outputs to confirm.
+
 **What it does not cover yet:** the server's handling of a request's `reasoning_effort`, media content and response
-formats (none in the agent check), and the reply side (the reasoning split and tool-call parsing), which the same
-chat layer provides (`common_chat_parse`) for a later check.
+formats (none in the agent check), and streaming (partial parses while the reply grows).
