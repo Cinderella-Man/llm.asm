@@ -5,7 +5,8 @@
 #   BIN=<engine tree with bin/llama-server> MODEL=<first shard> DRAFT=<MTP draft gguf> SETTINGS=<settings.env>
 #   LOGLIB=<liblaunchlog.so> OUT=<folder> [PORT=8099] [TOKENS=24] [LAUNCH_PARAMS=1: every parameter block]
 #   [ALLOCS=1: every allocation, in $OUT/allocs.tsv] [SNAP_DIR=... SNAP_FIRST=... SNAP_LEN=... SNAP_PEEK=...: one
-#   card's buffers before and after a window of its launches, as launch_log.c says] run_census.sh
+#   card's buffers before and after a window of its launches, as launch_log.c says] [SEED=<n>: the request's sampling
+#   seed, so two runs draw the same tokens] run_census.sh
 set -u
 : "${BIN:?}" "${MODEL:?}" "${DRAFT:?}" "${SETTINGS:?}" "${LOGLIB:?}" "${OUT:?}"
 PORT=${PORT:-8099}
@@ -26,7 +27,7 @@ for _ in $(seq 1 600); do                        # the load: up to 10 minutes
     sleep 1
 done
 date +%s.%N > "$OUT/ready"
-body='{"messages":[{"role":"user","content":"Write a short Python function that adds two numbers."}],"max_tokens":'$TOKENS',"stream":false}'
+body='{"messages":[{"role":"user","content":"Write a short Python function that adds two numbers."}],"max_tokens":'$TOKENS',"stream":false'${SEED:+,\"seed\":$SEED}'}'
 curl -s -m 600 "http://127.0.0.1:$PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" > "$OUT/reply.json"
 date +%s.%N > "$OUT/done"
 kill $pid
