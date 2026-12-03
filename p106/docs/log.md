@@ -531,3 +531,8 @@ llama.cpp's `token_to_piece`. Details: [pretokenizer.md](pretokenizer.md), "Toke
 (LA42): upstream gives the text of the 14 control tokens and the 290 unused entries, llama.cpp nothing (unless special
 text is asked for). **What did not work at first:** my transcription first counted unused entries as normal tokens;
 llama.cpp's byte-level case takes no branch for them.
+
+## 2026-12-03 04:56–04:58: the first-light doc follows the kit
+
+**What:** `p106/docs/first_light.md` lists the kit's nine steps as built tonight (the 14-instruction latencies, the
+variable-latency and throughput programs, the model load and the table bench) and how to run the host-cost bench.

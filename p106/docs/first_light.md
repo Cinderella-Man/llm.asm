@@ -1,10 +1,11 @@
 # First light on a P106 rig: the kit and how to read it
 
 **What it is (2026-12-03):** everything the port can do without a card, packed for the first session on a rig
-(QUEUES row LA13): four test programs for nine cards, two module tests with Miner Llama's compiled kernels, a runner
-that runs them under a time limit and says in plain terms what failed, and NVIDIA's status names. On the fake driver
-the whole kit passes (with the model step on a 149-tensor, three-shard model), a refused class is reported as the step
-and status it is, and a card that never runs its channel is reported as a hang at the semaphore wait it is
+(QUEUES row LA13): four test programs for nine cards, one of Miner Llama's compiled kernels run with real data, three
+timing programs (LA23), the model load and the n-gram table bench for the model step, the host-cost bench (LA14), a
+runner that runs them under a time limit and says in plain terms what failed, and NVIDIA's status names. On the fake
+driver the whole kit passes (with the model step on a 149-tensor, three-shard model), a refused class is reported as
+the step and status it is, and a card that never runs its channel is reported as a hang at the semaphore wait it is
 (`p106/rig/check_first_light.sh`).
 
 ## Build, copy, run
@@ -25,11 +26,15 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 | 2 | `gp10x_multi_test` | nine cards in one process: one client, one UVM address space, a context per card; a round trip and a launch on each; 64 KiB through all nine with the CPU between |
 | 3 | `gp10x_hop_test` | the CPU-free hop: a host buffer of card *i* shared with card *i*+1 (system-memory duplicate), each card waiting on the one before's semaphore |
 | 4 | `gp10x_fill_test` | one of Miner Llama's compiled kernels run with real data: `fill_kernel<float>` (cubin 124) found by its name in the module image, launched over 65,536 floats of VRAM, and every value read back (on the fake driver the kernel does not run, so the dry run expects "not written") |
-| 5 | `sm61_timing` | the latency of IADD, FFMA and XMAD on the card, by correctness (QUEUES LA23, [instruction_timing.md](instruction_timing.md)) |
-| 6 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
+| 5 | `sm61_timing` | the latencies of 14 fixed-latency instructions on the card, by correctness (QUEUES LA23, [instruction_timing.md](instruction_timing.md)) |
+| 6 | `sm61_vtiming` | the time a dependent step of MUFU, conversions, POPC, FLO, SHFL, BAR and the loads takes (shared memory; VRAM and host memory through L2 and L1), by the clock; the load chains read words holding their own address, so none can fault |
+| 7 | `sm61_throughput` | how many instructions per clock each pipe sustains with 1,024 threads per SM (FFMA, FADD, IADD, XMAD, IDP.4A, LOP3, SHL, MUFU, LDS, SHFL) |
+| 8 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
+| 9 (with `MODEL`) | `table_reads` | what one token's 16 n-gram table rows cost from the SSD: the row numbers alone, cold page faults, asking ahead with `madvise` as Miner Llama does, warm ([table_reads.md](table_reads.md)); no card involved |
 
-Step 4 reads back what a compiled kernel computed. `run_host_costs.sh` (LA14) is in the kit too, run on its own as
-root ([host_costs.md](host_costs.md)). The module tests of the fake-driver suite (every kernel of two
+Step 4 reads back what a compiled kernel computed. Steps 5–7 print numbers to copy into the timing notes (they pass
+when they print them); step 9 prints per-token percentiles. `run_host_costs.sh` (LA14) is in the kit too, run on its
+own as root ([host_costs.md](host_costs.md)): `./first_light/run_host_costs.sh ./first_light/host_costs`. The module tests of the fake-driver suite (every kernel of two
 cubins launched once) stay out of the kit: they pass zero parameters, which on a card would make kernels read address
 0 and kill the channel.
 
