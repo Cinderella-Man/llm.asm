@@ -84,5 +84,25 @@ address it was given; none can fault, and the load chains run last in the kit in
 | the program on the fake driver | 34 launches, none run, "nothing written" (exit 3) |
 | host ISA | 186 instructions, none outside the Kaby Lake Celeron's |
 
-Left for LA23: SHF (no identity form in what the encoder learned), dual issue and register-bank conflicts, and the
-issue rate (throughput) of each class with many warps.
+## Throughput with many warps
+
+Latency says how long one dependent step takes; scheduling also needs how many independent instructions each pipe
+takes per clock. `gen_timing.py --throughput` writes one kernel per instruction (FFMA, FADD.FTZ, IADD, XMAD, IDP.4A,
+LOP3, SHL; MUFU.RCP, LDS, SHFL.IDX), run by `sm61_throughput.asm` as one block of 1,024 threads per SM (5 blocks).
+Each thread computes its output slot from its thread and block ids, then runs independent chains of 32 steps: 8 chains
+for the fixed-latency instructions, issued a cycle apart (so each chain's next step comes 8 cycles later, past every
+learned latency), or 6 chains on their own scoreboards for the variable-latency ones; it stores its two clock readings.
+Per block the program takes the first start and the last end over its threads, and from the median block prints
+`<op> <x.y> per clock per SM (thread-instructions; block cycles: …)`. On Pascal one would expect 128 FFMA a clock per
+SM (four 32-wide schedulers), fewer for XMAD and IDP.4A, 16 or 32 for MUFU; the rig says.
+
+| Check (`check_timing.sh`, `check_ttiming.py`) | Result |
+|---|---|
+| the 10 kernels read back by `nvdisasm` | every chain step between the clock reads (8 × 32 or 6 × 32), the variable-latency ones each setting and waiting on its own scoreboard, the output slot from S2R first |
+| the hazard checker and the dual-issue checker | 0 findings |
+| control: the fixed-latency kernels as one dependent chain at stall 1 | refused: 1,785 findings (reads before the fixed latency) |
+| the program on the fake driver | 10 launches, none run, "nothing written" (exit 3) |
+| host ISA | 206 instructions, none outside the Kaby Lake Celeron's |
+
+Left for LA23: SHF (no identity form in what the encoder learned) and register-bank conflicts (they cost time, not
+correctness; LA51's profiles will show where they matter).

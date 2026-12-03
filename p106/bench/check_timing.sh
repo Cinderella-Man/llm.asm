@@ -101,4 +101,35 @@ want=$(python3 -I -c "import sys; sys.path.insert(0, 'p106/tools/sm61'); import 
 [ "$rc" = 3 ] && [ "$n" = "$want" ] && grep -q "nothing written" "$tmp/v.txt" \
     && echo "variable timing: PASS ($n kernels launched on the fake driver, none run, as expected)" \
     || { echo "variable timing: FAIL (exit $rc, $n launches)"; exit 1; }
+# the throughput kernels: many warps, independent chains (sm61_throughput.asm)
+python3 -I p106/tools/sm61/gen_timing.py --throughput "$tmp/ttiming.asm"
+nasm -f bin $inc -o "$tmp/ttiming.bin" "$tmp/ttiming.asm"
+python3 -I p106/bench/check_ttiming.py "$tmp/ttiming.bin" "$tmp"
+# control: the fixed-latency chains issued back to back (one chain instead of eight) must be refused by the checker
+python3 -I - "$tmp" <<'PY'
+import sys
+sys.path.insert(0, "p106/tools/sm61")
+import gen_timing
+gen_timing.TOPS = [(n, s, st.replace("{r}, {r}", "10, 10").replace("{r}", "10"), v) for n, s, st, v in gen_timing.TOPS if not v]
+sys.argv = ["x", "--throughput", sys.argv[1] + "/tone.asm"]
+gen_timing.main()
+PY
+nasm -f bin $inc -o "$tmp/tone.bin" "$tmp/tone.asm"
+if python3 -I p106/bench/check_ttiming.py "$tmp/tone.bin" "$tmp" > "$tmp/tn.txt" 2>&1; then
+    echo "throughput: the one-chain control was accepted"; exit 1
+fi
+echo "control (one dependent chain at stall 1): refused; $(grep 'checkers on them' "$tmp/tn.txt")"
+nasm -f elf64 -Werror $inc -o "$tmp/ttiming.o" "$tmp/ttiming.asm"
+nasm -f elf64 -Werror $inc -o "$tmp/thost2.o" p106/bench/sm61_throughput.asm
+ld -static -nostdlib -o "$tmp/sm61_throughput" "$tmp/thost2.o" "$tmp/ttiming.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+python3 -I scripts/check_isa.py --profile kbl "$tmp/thost2.o" | head -n 1
+set +e
+"$tmp/fakerm" "$tmp/tt.jsonl" "$tmp/sm61_throughput" > "$tmp/tt.txt"; rc=$?
+set -e
+cat "$tmp/tt.txt"
+n=$(grep -c '"ev":"launch"' "$tmp/tt.jsonl")
+want=$(python3 -I -c "import sys; sys.path.insert(0, 'p106/tools/sm61'); import gen_timing; print(len(gen_timing.TOPS))")
+[ "$rc" = 3 ] && [ "$n" = "$want" ] && grep -q "nothing written" "$tmp/tt.txt" \
+    && echo "throughput: PASS ($n kernels launched on the fake driver, none run, as expected)" \
+    || { echo "throughput: FAIL (exit $rc, $n launches)"; exit 1; }
 rm -rf "$tmp"

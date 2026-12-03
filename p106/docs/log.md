@@ -497,3 +497,15 @@ the test vocabulary now follows it (the old typing stays as a record line). (2) 
 fed invalid UTF-8 (7,064 differed); prompts are JSON, so the generator now cuts whole characters. Found on the way:
 upstream's chat path encodes message text without cutting special tokens, unlike Miner Llama's server; the port must
 tokenize the whole rendered prompt (noted for LA42).
+
+## 2026-12-03 04:43–04:48: each pipe's throughput with many warps (LA23)
+
+**What:** `gen_timing.py --throughput` (10 kernels: FFMA, FADD.FTZ, IADD, XMAD, IDP.4A, LOP3, SHL, MUFU.RCP, LDS,
+SHFL.IDX; every thread runs 8 independent chains, or 6 on their own scoreboards, and stores its clocks) and
+`bench/sm61_throughput.asm` (one block of 1,024 threads per SM; per block the first start and last end; the median
+block's thread-instructions per clock per SM); in the first-light kit. Details:
+[instruction_timing.md](instruction_timing.md), "Throughput with many warps".
+
+**Tests:** `bench/check_timing.sh` with `check_ttiming.py`: every chain read back as intended; the hazard and
+dual-issue checkers find nothing; the fixed-latency kernels made one dependent chain draw 1,785 findings (the
+control); 10 launches on the fake driver. **PASS.**
