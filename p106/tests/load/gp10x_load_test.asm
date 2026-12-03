@@ -17,7 +17,7 @@ default rel
 
 extern gpu_init, gpu_select, gpu_alloc, gpu_dma_copy, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
-extern gguf_open, gguf_find_kv, g_gguf, g_gguf_tensors, gp10x_load_model
+extern gguf_open, gguf_find_kv, g_gguf, g_gguf_tensors, gp10x_load_model, gguf_willneed
 
 %define GM_NTENSORS 4
 %define GM_BASE     16
@@ -142,7 +142,7 @@ _start:
     cmp     qword [rcx + r14 * 8], 0
     jne     .have_rb
     mov     edi, RB_BYTES
-    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED   ; the CPU compares it
     call    gpu_alloc
     lea     rcx, [rb]
     mov     [rcx + r14 * 8], rax
@@ -171,6 +171,9 @@ _start:
     mov     rdi, [rcx + r14 * 8]
     mov     rsi, [rsp + 8]
     call    gpu_dma_copy                    ; VRAM -> read-back buffer
+    mov     rdi, rbx                        ; this part of the file and the next asked for ahead
+    mov     esi, 2 * RB_BYTES
+    call    gguf_willneed
     lea     rcx, [rb]
     mov     rsi, [rcx + r14 * 8]
     mov     rdi, rbx

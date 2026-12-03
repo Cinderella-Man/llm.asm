@@ -11,8 +11,9 @@ right result only when s is at least the instruction's latency, and the smallest
 on the card itself. Per instruction and per stall 1..15, one kernel: one thread loads its operands, reads the clock,
 runs a chain, reads the clock again and stores R0 and both clock values at its output (constant bank 0's first
 parameter). Counting instructions (IADD, FFMA, XMAD, IDP.4A, ISCADD, FADD) run 48 dependent steps that each add 1 when
-they read the new R0; the others (MOV, PRMT, SEL, IMNMX, LOP, LOP3, BFE, SHL) run 24 identity steps, each followed
-15 cycles later by IADD R0 += 1, which counts only when the identity step's stall covered its latency. The image: the
+they read the new R0; the others (MOV, PRMT, SEL, IMNMX, LOP.OR, BFE, SHL) run 24 value-carrying steps, each followed
+by IADD R0 = R2 + 1, the step having written R2 from R0: the count is right only when the step's stall covered its
+latency. The image: the
 kernels at 256-byte steps, the instruction names, then a table of (offset, instruction, stall, expected R0).
 
 Variable-latency instructions (MUFU, conversions, POPC, FLO, SHFL, loads, the barrier) have no fixed latency to find:
@@ -36,22 +37,25 @@ CHAINS = [
     ("ISCADD", (0, 1, 0), "ISCADD__RRRI 7, 0, 0, 0, 1, 0", CHAIN),              # R0 = (R0 << 0) + R1
     ("FADD.FTZ", (0x3F800000, 0x3F800000, 0), "FADD_FTZ__RRR 7, 0, 0, 0, 1", F49),   # plain FADD was learned only predicated
 ]
-# identity steps paired with IADD R0 += 1 (issued 15 cycles after, safe): the count is right (24) only when the IADD
-# reads the identity step's new R0, i.e. when its stall s covers the identity instruction's latency. The operands stay
-# inside what the learned encoder saw in Miner Llama's code (its guards refuse the rest): SHF.R.W was seen only
-# shifting by 16 under a real predicate, so it waits for a form of its own
+# value-carrying steps paired with IADD: each step writes R2 from R0 (MOV, PRMT, SEL, IMNMX, LOP.OR, LOP3, BFE, SHL, all
+# giving R0's value), and the IADD after it, issued s cycles later, computes R0 = R2 + 1. When s covers the step's
+# latency the IADD reads the new R2 and the count reaches 24; when it does not, it reads the R2 of the iteration before
+# and the count stalls. (The first design had each step rewrite R0 itself: an identity leaves R0 unchanged, so a stale
+# read could not be told from a fresh one, and every pair said 1 cycle on a P106, 2026-12-03.) The operands stay inside
+# what the learned encoder saw in Miner Llama's code (its guards refuse the rest): SHF.R.W was seen only shifting by 16
+# under a real predicate, so it waits for a form of its own; LOP3 too: the only form it accepts here reads the
+# destination register (b = c = R2), which would change the value
 PAIRS = [
-    ("MOV", "MOV__RR 7, 0, 0, 0"),
-    ("PRMT", "PRMT__RRIR 7, 0, 0, 0, 0x3210, 1"),                               # bytes 3,2,1,0 of R0
-    ("SEL", "SEL__RRRP 7, 0, 0, 0, 1, 7"),                                      # PT: the first operand
-    ("IMNMX", "IMNMX__RRRP 7, 0, 0, 0, 0, 7"),                                  # min(R0, R0)
-    ("LOP.OR", "LOP_OR__RRR 7, 0, 0, 0, 255"),                                  # R0 | RZ
-    ("LOP3", "LOP3_LUT__RRRRI 7, 0, 0, 0, 2, 2, 0x5e"),                         # LUT 0x5E with b = c = 0: the first input
-    ("BFE", "BFE__RRI 7, 0, 0, 0, 0x1f00"),                                     # 31 bits from bit 0 (R0 stays small)
-    ("SHL", "SHL__RRI 7, 0, 0, 0, 0"),
+    ("MOV", "MOV__RR 7, 0, 2, 0"),
+    ("PRMT", "PRMT__RRIR 7, 0, 2, 0, 0x3210, 1"),                               # bytes 3,2,1,0 of R0
+    ("SEL", "SEL__RRRP 7, 0, 2, 0, 1, 7"),                                      # PT: the first operand
+    ("IMNMX", "IMNMX__RRRP 7, 0, 2, 0, 0, 7"),                                  # min(R0, R0)
+    ("LOP.OR", "LOP_OR__RRR 7, 0, 2, 0, 255"),                                  # R0 | RZ
+    ("BFE", "BFE__RRI 7, 0, 2, 0, 0x1f00"),                                     # 31 bits from bit 0 (R0 stays small)
+    ("SHL", "SHL__RRI 7, 0, 2, 0, 0"),
 ]
 OPS = [(n, i, setup, step, want, None) for i, (n, setup, step, want) in enumerate(CHAINS)] + \
-      [(n, len(CHAINS) + i, (0, 1, 0), ident, CHAIN // 2, "IADD__RRR 7, 0, 0, 0, 1") for i, (n, ident) in enumerate(PAIRS)]
+      [(n, len(CHAINS) + i, (0, 1, 0), ident, CHAIN // 2, "IADD__RRR 7, 0, 0, 2, 1") for i, (n, ident) in enumerate(PAIRS)]
 
 
 def ctrl(*fields):

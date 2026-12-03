@@ -53,7 +53,7 @@ default rel
 %define GK_VALUE        16      ; u64: pointer to the value in the mapping
 %define GK_SIZE         24
 
-global gguf_open, gguf_find_tensor, gguf_find_kv, g_gguf, g_gguf_tensors, g_gguf_kvs
+global gguf_open, gguf_find_tensor, gguf_find_kv, g_gguf, g_gguf_tensors, g_gguf_kvs, gguf_willneed
 
 section .rodata
 %include "ggml_types.inc"
@@ -167,6 +167,20 @@ str_eq:
     ret
 .ne:
     or      eax, 1                      ; clears ZF
+    ret
+
+; gguf_willneed(rdi = an address in a mapped shard, rsi = bytes): asks the kernel to read them ahead into the page
+; cache (madvise MADV_WILLNEED, from the page the address is in). A memory-mapped file read by touching it otherwise
+; fills each 4 KiB page fault with a read of its own: 14 MB/s from a rig's USB stick that reads 420 MB/s in large
+; reads (rig 2, 2026-12-03). Uses rax, rcx, rdx, rdi, rsi, r11; the result is not checked (it is only a hint).
+gguf_willneed:
+    mov     rax, rdi
+    and     rdi, -4096
+    sub     rax, rdi
+    add     rsi, rax
+    mov     edx, 3                      ; MADV_WILLNEED
+    mov     eax, 28                     ; SYS_madvise
+    syscall
     ret
 
 ; map_shard(edi = shard index; g_path holds its name) -> rax = 0 or <0; fills GM_BASE/GM_SIZE_

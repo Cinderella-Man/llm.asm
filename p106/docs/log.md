@@ -846,3 +846,16 @@ the value unchanged): a design flaw, to be redone.
 
 **Tests:** `check_launch.sh` (the descriptor test's reference now sets the same bits), `check_kernel_tests.sh`,
 `check_first_light.sh`: **PASS**; the kit rebuilt and every step rerun on rig 2: **PASS**, no new kernel-log errors.
+
+## 2026-12-03 09:37–09:50: the kernel census (LA03) on rig 1; the loader's staging buffers cached; the timing pairs redone
+
+**What:** a preloaded launch logger in Miner Llama's server with the release preset ([census.md](census.md)); the
+loader's 14 MB/s traced to uncached staging buffers; the fixed-latency pairs redesigned.
+
+**Found:** a Flash-Next verify pass is about 2,690 kernel launches over nine cards, a draft pass 391 on card 8, the
+prompt pass 3,005; all 180 distinct kernels launched are in the port's cubin tables with their parameter layouts. All
+13 measured ALU instructions take 6 cycles on a P106. The loader was CPU-bound copying into uncached host memory, not
+disk-bound.
+
+**Tests:** the census run itself (the server's reply correct with the logger in place); `check_timing.sh` (195 kernels)
+and `check_load.sh` **PASS** on the build machine; the new timing pairs and the cached loader on rig 2.

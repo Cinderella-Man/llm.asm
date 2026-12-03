@@ -75,7 +75,7 @@ Every program of the kit run by hand, one at a time, the kernel log checked afte
 | 4b `gp10x_unary_test` | relu² on 65,536 values, each equal to the CPU's bit for bit |
 | 4c `gp10x_scale_test` | scale_f32 with a 4-D index, 65,280 values where the CPU puts them, padding untouched |
 | 4d `gp10x_quant_test` | quantize_q8_1, all 69,120 bytes right; the 744 planted exact ties all rounded as an exact division would, so `MUFU.RCP` of 4 is exact |
-| 5 `sm61_timing` | **IADD, FFMA, XMAD, IDP.4A, ISCADD, FADD.FTZ: 6 cycles** (the smallest stall that gives the right count). The eight "identity + IADD" pairs say 1 cycle, which only shows the design cannot measure them: an identity step leaves R0 unchanged, so a stale read looks like a fresh one (to be redone with steps that change the value) |
+| 5 `sm61_timing` | **IADD, FFMA, XMAD, IDP.4A, ISCADD, FADD.FTZ: 6 cycles** (the smallest stall that gives the right count). The eight "identity + IADD" pairs say 1 cycle, which only shows the design cannot measure them: an identity step leaves R0 unchanged, so a stale read looks like a fresh one (redone the same morning, 09:44: each step writes R2 from R0 and the IADD computes R0 = R2 + 1; MOV, PRMT, SEL, IMNMX, LOP.OR, BFE and SHL: **6 cycles** each; LOP3 left out, the encoder accepting no form of it that does not read the destination) |
 | 6 `sm61_vtiming` | a dependent step: MUFU RCP/RSQ/SQRT/SIN 13.0 cycles, EX2 14.6, LG2 13.7, COS 12.0; POPC 14.6; FLO 13.0; I2F then F2I 26.0; SHFL.IDX 24.0; BAR.SYNC 10.7; LDS 24.0; LDG.E from VRAM 73.2 and from host memory 57.6 (through L2), LDG.E.CI 82.4 and 82.1 |
 | 7 `sm61_throughput` | per SM per clock with 1,024 threads: FFMA 98.4 and 98.2 (two runs), FADD 98.3 and 98.5, IADD 98.2 and 98.8, XMAD 97.2 and 98.3, IDP.4A 97.5 and 97.8, LOP3 98.4 and 99.1, SHL 62.5 and 63.0, MUFU.RCP 31.6 and 31.7, LDS 31.3 and 31.4, SHFL.IDX 31.0 and 31.0 |
 | 7b `launch_cost` | from one push buffer: the first launch 15 µs, each more **5.5 µs** back to back and 6.6 µs with a wait for idle after each (the same with and without the cache bits below) |
@@ -88,3 +88,11 @@ Every program of the kit run by hand, one at a time, the kernel log checked afte
   address launch after launch, and the CPU rewrites them in place; the SMs kept the old constants, so every timing
   kernel wrote its result over the first one's. Fix: every launch sets the QMD's invalidate bits for the constant,
   shader-data and texture-data caches (as Mesa's Kepler launch does). Single-launch tests could not show it.
+
+**The model step (LA31r), 2026-12-03:** the first load of the release file (Swift Qwen3.8-Flash-Next Pascal Q2 GGUF, two
+weight shards on rig 2's USB sticks, which read 420 and 208 MB/s in large reads) read only 14 MB/s and was stopped. Not
+the disk: the loader ran one CPU core flat, copying each chunk into its staging buffer, which was allocated uncached for
+the CPU. With the staging buffers (and the test's read-back buffers) allocated cached (`GPU_ALLOC_CACHED`, as upstream's
+engine does for its host buffers; the copy engine's reads snoop the caches) the load reads ~140–184 MB/s, the copy
+engine's rate to one card, since the loader fills the cards one at a time in file order. The loader also asks the
+kernel to read the mapped file ahead (`gguf_willneed`), which alone did not help.

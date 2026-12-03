@@ -21,7 +21,7 @@ default rel
 %include "nvrm_gp10x.inc"
 
 extern g_gguf, g_gguf_tensors, gpu_select, gpu_alloc, gpu_submit_copy, gpu_wait_u64, g_gpu_cur
-extern gp10x_layer_split, gp10x_push_copy, gp10x_push_sem_release
+extern gp10x_layer_split, gp10x_push_copy, gp10x_push_sem_release, gguf_willneed
 
 global gp10x_load_model
 
@@ -49,6 +49,8 @@ global gp10x_load_model
 
 section .bss
 alignb 16
+ld_adv_lo:      resq 1                      ; the file window last asked for (gguf_willneed)
+ld_adv_hi:      resq 1
 ld_layer:       resd MAX_LAYERS + 1         ; card of each layer, then of the output layer
 ld_base:        resq 16                     ; each card's VRAM allocation
 ld_stage:       resq 16                     ; each card's staging buffer (CPU VA == GPU VA)
@@ -182,7 +184,9 @@ gp10x_load_model:
     mov     edi, [r12 + LD_STAGING]
     shl     rdi, 1
     add     rdi, 0x1000                     ; two push buffers and the semaphore after the halves
-    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
+    ; cached for the CPU (the copy engine's reads snoop the caches): uncached, the CPU's copy into a half ran at
+    ; 14 MB/s and bound the whole load (rig 2, 2026-12-03)
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
     call    gpu_alloc
     test    rax, rax
     jz      .stage_fail
@@ -268,6 +272,21 @@ gp10x_load_model:
     lea     rdi, [rdi + rax * 2 + 0x800]    ; the semaphore
     call    gpu_wait_u64
 .free:
+    ; the file's next bytes asked for ahead (8 MiB from the chunk) whenever the chunk leaves the window asked for, or
+    ; comes within 4 MiB of its end: without it every page fault on the mapping is a 4 KiB read of its own
+    mov     rdi, [rsp]
+    cmp     rdi, [rel ld_adv_lo]
+    jb      .advise
+    lea     rax, [rdi + r15 + (4 << 20)]
+    cmp     rax, [rel ld_adv_hi]
+    jbe     .advised
+.advise:
+    mov     [rel ld_adv_lo], rdi
+    lea     rax, [rdi + (8 << 20)]
+    mov     [rel ld_adv_hi], rax
+    mov     esi, 8 << 20
+    call    gguf_willneed
+.advised:
     ; CPU: the chunk into the half
     lea     rcx, [rel ld_stage]
     mov     rdi, [rcx + r14 * 8]
