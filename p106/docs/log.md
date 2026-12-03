@@ -536,3 +536,16 @@ llama.cpp's byte-level case takes no branch for them.
 
 **What:** `p106/docs/first_light.md` lists the kit's nine steps as built tonight (the 14-instruction latencies, the
 variable-latency and throughput programs, the model load and the table bench) and how to run the host-cost bench.
+
+## 2026-12-03 04:58–05:03: the reference renderer for Miner Llama's prompts (LA42)
+
+**What:** `p106/tools/chat_oracle/render_prompt.cpp` and `build.sh`: the fork's chat layer compiled as it is, with
+the server's inputs for the v5 preset transcribed, renders a chat-completions request into Miner Llama's prompt.
+Details: [prompt_oracle.md](prompt_oracle.md).
+
+**Tests:** smoke test only (no port renderer exists yet to compare): all 334 requests of two recorded agent-check
+sessions render with the stock Qwen3.5 template standing in for Flash-Next's own, and 277 of 333 consecutive prompts
+extend the one before. **What did not work at first:** the chat layer takes the fork's own JSON type (`common_json`),
+not nlohmann's; `common.cpp` needs `src/*.h`. On the way it was checked again where special tokens are parsed: the
+server joins the template's parts and tokenizes the whole prompt with special parsing on
+([pretokenizer.md](pretokenizer.md)).
