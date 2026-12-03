@@ -11,8 +11,9 @@ Build (`p106/tools/chat_oracle/build.sh`, in the build image, no cmake): `LLAMA_
 <out>`. Use: `render_prompt <template file> <request.json>...` writes each prompt as a 4-byte length and its bytes;
 `render_prompt --parse <template file> <request.json> <reply.txt>` splits a generated reply as the server does, with
 that request's parser (the format and PEG parser the template gives), and prints the OpenAI message (`content`,
-`reasoning_content`, `tool_calls`) as JSON. No model is loaded and nothing is tokenized; the template comes from a
-file.
+`reasoning_content`, `tool_calls`) as JSON. `render_prompt --grammar [--specials <tsv>] <template file>
+<request.json>...` prints what the chat layer hands the sampler (the tool-call grammar, laziness, triggers, preserved
+tokens): [grammar.md](grammar.md). No model is loaded and nothing is tokenized; the template comes from a file.
 
 **Which template:** Flash-Next's template is its GGUF's `tokenizer.chat_template`, not llama.cpp's stock Qwen3.5 one:
 the rig's server logs show a system prompt that begins with a reasoning-effort line and past replies with an empty

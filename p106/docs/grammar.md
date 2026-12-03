@@ -1,0 +1,71 @@
+# The tool-call grammar: what Miner Llama v5 builds and how it applies it (LA27's reference)
+
+**What (2026-12-03):** for a request with tools, Miner Llama's server (fork `2d839da1d`, the v5 build) gets a GBNF
+grammar from its chat layer and hands it to the sampler, which checks every generated token against it. The port has
+to do the same to give the same replies. This note pins down what the grammar is for the agent check's requests, how
+the v5 sampler applies it, how often it bites, and what the port needs. The reference is the fork's own chat layer:
+`p106/tools/chat_oracle/render_prompt --grammar` ([prompt_oracle.md](prompt_oracle.md)) prints, per request, what
+the chat layer hands the sampler.
+
+## The grammar for the agent check's tools
+
+All 334 requests of two recorded agent-check sessions give one and the same grammar: 3,949 bytes, 55 rules
+([flash_next_agent_tools.gbnf](../tests/grammar/flash_next_agent_tools.gbnf)). It is the grammar the v5 server
+itself logged on a rig, byte for byte (registry row C1080 of the public `llms-on-crypto-mining-rigs` repo,
+`docs/data/2026-11-26_c1080_grammar_start/grammar_land3.gbnf`).
+
+- **It is not lazy and has no triggers**, and the server feeds it the generation prompt's tokens first
+  (`<|im_start|>assistant\n<think>\n`: a tool-call grammar is "prefilled", `common_grammar_needs_prefill`). Its
+  laziness is inside it: `root ::= trigger`, `trigger ::= | <[248058]> tool-calls-rest | !<[248058]> trigger`: any
+  token but `<tool_call>` (id 248058) keeps scanning, `<tool_call>` starts a call, and the grammar may end anywhere
+  in between.
+- **It is token-aware:** `<[248058]>` is a token, `!<[248058]>` any token but it, `<[248058-248059]>` a range of
+  tokens. The chat layer writes these when the vocabulary has `<tool_call>` and `</tool_call>` as single special
+  tokens (it reads the vocabulary's control and user-defined tokens, `common_peg_tokens`); without them it spells
+  the tags as text (65 rules of character automata). So the oracle takes the special tokens: `--specials
+  p106/tools/chat_oracle/qwen35_specials.tsv` (Qwen3's 26 added tokens from id 248044; the two tool-call ids are
+  confirmed by the server's grammar, the rest wait for the first Swift shard, LA44).
+- **A call:** `<tool_call>`, a newline, one of `<function=read>`, `bash`, `edit`, `write` with their
+  `<parameter=…>` blocks (required ones first, in the schema's order; numbers as JSON numbers; `edit`'s `edits` as
+  a JSON array of `{"oldText": …, "newText": …}`; strings up to `\n</parameter>`, the `until-32` automaton, which also
+  lets the two tool-call tokens through), `</function>`, `</tool_call>`; more calls may follow.
+- **It depends only on the tools' names and parameter schemas:** a request with the same schemas, other descriptions
+  and a one-line conversation gives the same grammar ([agent_tools_request.json](../tests/grammar/agent_tools_request.json),
+  public).
+
+## How the v5 sampler applies it (`common/sampling.cpp` at `2d839da1d`)
+
+- No reasoning-budget sampler is made (the budget is unlimited, the grammar is not lazy, no reasoning control), so
+  the grammar applies to every generated token, the reasoning included.
+- The card's sampler draws the token; the host checks that one token against the grammar
+  (`common_sampler_grammar_accepts`: the grammar's apply on a one-entry candidate list). If the grammar refuses it,
+  the host masks the full row by the grammar and samples again, after taking the random draw the refused token used
+  (`common_sampler_commit_draw`), so the resample gets a draw of its own. An accepted token advances the grammar's
+  stacks (`llama_sampler_accept`). Drafted tokens go through the same check in the verify pass
+  (`common_sampler_sample_and_accept_n`).
+
+## How often it bites
+
+- **Before the first `<tool_call>` it holds back no text** (C1080 in `llms-on-crypto-mining-rigs`): at every step it leaves out the same 407
+  of the vocabulary's 248,320 tokens (163 bytes that cannot start a UTF-8 character, NUL, 243 ids with no text), and
+  right after the first bytes of a split character only the bytes that finish it. Greedy replies with and without it
+  are the same.
+- **In the agent check:** Flash-Next's run of 2026-11-30 (`docs/data/2026-11-30_r247_flash_ratio045_agent` in `llms-on-crypto-mining-rigs`, rig 1; counted from its server's per-reply timings) checked 146,305 tokens and refused 3
+  (three replies, one each); the 2026-11-30 run on the b12723 candidate (`docs/data/2026-11-30_c1118_flash_agent_b12723`) checked 25,674 and refused none. So the full-row resample is about one token
+  in 50,000; the one-token check runs on every token.
+
+## What the port needs
+
+1. **The grammar text from the request** (the port's request layer, LA42): exactly what the chat layer builds; the
+   oracle is the reference, `tests/grammar/check_grammar_oracle.sh` holds it to the server's.
+2. **A GBNF engine with llama.cpp's semantics:** the parser (rules, alternatives, literals, character classes and
+   ranges, `{m,n}` repetition, token references `<[id]>`, `!<[id]>`, ranges and lists) into llama-grammar's element
+   arrays (`LLAMA_GRETYPE_*`, 12 kinds), and the matcher: the stacks, advance by code point with partial UTF-8 across
+   tokens, token elements matched by id, end-of-generation tokens allowed only when a stack is empty.
+3. **The sampler's use of it:** the prefill, the one-token check after the card's draw, the full-row mask and host
+   resample on a refusal (every token's text, 248,320 of them), the draw taken for the refused token.
+
+**Test:** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
+oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens
+`<tool_call>` `</tool_call>` `<think>` `</think>`; controls: without the special tokens, and with `<tool_call>` one id
+off, it differs. **PASS** (2026-12-03 06:11).

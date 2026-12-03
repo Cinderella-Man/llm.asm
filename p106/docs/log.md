@@ -698,3 +698,21 @@ and says so; the dry run launches once with no violation; the kit check passes (
 work at first:** the first reference divided (`divss`), which the card does not; `andps` with a memory operand faulted
 (it needs 16-byte alignment); `near` is a NASM keyword; random inputs put no value near a boundary (0 of 61,440), so
 the either-neighbour path went untested until the planted ties.
+
+## 2026-12-03 06:00–06:15: LA27's reference: the tool-call grammar Miner Llama v5 builds, byte for byte
+
+**What:** `render_prompt --grammar` (the prompt oracle, [prompt_oracle.md](prompt_oracle.md)) prints what the fork's
+chat layer hands the sampler for a request; with `--specials` it takes the vocabulary's control and user-defined
+tokens, from which the chat layer builds token-aware grammars. Write-up: [grammar.md](grammar.md).
+
+**Found:** all 334 recorded agent-check requests give one grammar (3,949 bytes): not lazy, no triggers, prefilled
+with the generation prompt, scanning token by token for `<tool_call>` and then holding the call to the four tools'
+schemas. The v5 sampler checks the card's token against it on every step and resamples on the host only on a refusal:
+3 refusals in 146,305 tokens in the 2026-11-30 agent check (`docs/data/2026-11-30_r247_flash_ratio045_agent` in `llms-on-crypto-mining-rigs`). The grammar depends only on the tools'
+names and schemas.
+
+**Tests:** `tests/grammar/check_grammar_oracle.sh` (in the suite): for a public request with the agent check's tool
+schemas the oracle's grammar equals the one the v5 server logged on a rig (C1080 in `llms-on-crypto-mining-rigs`) byte for byte; without the
+special tokens, and with `<tool_call>` one id off, it differs. **PASS.** **What did not work at first:** without a
+vocabulary the chat layer spells `<tool_call>` as text (a 65-rule character automaton), which is not what the server
+builds; the fix was the chat layer's own hook for special tokens (`common_chat_templates_set_specials`).

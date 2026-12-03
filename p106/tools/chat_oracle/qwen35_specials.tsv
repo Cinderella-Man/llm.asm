@@ -1,0 +1,29 @@
+# Flash-Next's control (3) and user-defined (4) tokens as the chat layer reads them: Qwen3's 26 added tokens in
+# their order from id 248044. <tool_call> 248058 and </tool_call> 248059 are confirmed by the grammar Miner Llama v5's
+# server logged (C1080 in `llms-on-crypto-mining-rigs`); the other ids are inferred from that order until the first shard is read (LA44).
+248044	3	<|endoftext|>
+248045	3	<|im_start|>
+248046	3	<|im_end|>
+248047	3	<|object_ref_start|>
+248048	3	<|object_ref_end|>
+248049	3	<|box_start|>
+248050	3	<|box_end|>
+248051	3	<|quad_start|>
+248052	3	<|quad_end|>
+248053	3	<|vision_start|>
+248054	3	<|vision_end|>
+248055	3	<|vision_pad|>
+248056	3	<|image_pad|>
+248057	3	<|video_pad|>
+248058	4	<tool_call>
+248059	4	</tool_call>
+248060	4	<|fim_prefix|>
+248061	4	<|fim_middle|>
+248062	4	<|fim_suffix|>
+248063	4	<|fim_pad|>
+248064	4	<|repo_name|>
+248065	4	<|file_sep|>
+248066	4	<tool_response>
+248067	4	</tool_response>
+248068	4	<think>
+248069	4	</think>

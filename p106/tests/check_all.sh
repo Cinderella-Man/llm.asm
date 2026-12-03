@@ -3,6 +3,7 @@
 #   OGKM=<open-gpu-kernel-modules 580.178.04 checkout> GGUFPY=<Miner Llama's gguf-py> CUBINS=<carved sm_61 cubins> \
 #       [LISTINGS=<nvdisasm listings, for the hazard checks>] [LLAMA_SRC=<the fork's unicode sources and test vocabularies>] \
 #       [LLAMA_TREE=<the fork's sources: common, include, ggml (parameter names, the prompt oracle)>] \
+#       [CHAT_TEMPLATE=<a Qwen3.5 chat template, e.g. the fork's models/templates/Qwen3.5-4B.jinja (the grammar oracle)>] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
@@ -55,6 +56,7 @@ check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-se
                                              p106/tests/fakerm/check_fakerm.sh
 check loader           "OGKM GGUFPY"         p106/tests/load/check_load.sh
 check kernel_tests     "OGKM CUBINS"         p106/tests/fakerm/check_kernel_tests.sh
+check grammar_oracle   "LLAMA_TREE CHAT_TEMPLATE" p106/tests/grammar/check_grammar_oracle.sh
 check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
 check hazards          "LISTINGS"            hazards
 check dual             "LISTINGS"            p106/tests/check_dual.sh

@@ -1,0 +1,136 @@
+{
+ "model": "flash-next",
+ "stream": true,
+ "max_tokens": 32768,
+ "temperature": 1,
+ "top_p": 0.95,
+ "top_k": 20,
+ "min_p": 0,
+ "messages": [
+  {
+   "role": "system",
+   "content": "You are a coding agent."
+  },
+  {
+   "role": "user",
+   "content": "List the files here."
+  }
+ ],
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "read",
+    "description": "Read a file.",
+    "parameters": {
+     "type": "object",
+     "required": [
+      "path"
+     ],
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "the file"
+      },
+      "offset": {
+       "type": "number",
+       "description": "first line"
+      },
+      "limit": {
+       "type": "number",
+       "description": "how many lines"
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "bash",
+    "description": "Run a shell command.",
+    "parameters": {
+     "type": "object",
+     "required": [
+      "command"
+     ],
+     "properties": {
+      "command": {
+       "type": "string",
+       "description": "the command"
+      },
+      "timeout": {
+       "type": "number",
+       "description": "seconds"
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "edit",
+    "description": "Replace exact text in a file.",
+    "parameters": {
+     "type": "object",
+     "required": [
+      "path",
+      "edits"
+     ],
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "the file"
+      },
+      "edits": {
+       "type": "array",
+       "description": "the replacements",
+       "items": {
+        "type": "object",
+        "required": [
+         "oldText",
+         "newText"
+        ],
+        "properties": {
+         "oldText": {
+          "type": "string",
+          "description": "text to find"
+         },
+         "newText": {
+          "type": "string",
+          "description": "its replacement"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "write",
+    "description": "Write a file.",
+    "parameters": {
+     "type": "object",
+     "required": [
+      "path",
+      "content"
+     ],
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "the file"
+      },
+      "content": {
+       "type": "string",
+       "description": "its text"
+      }
+     }
+    }
+   }
+  }
+ ]
+}
