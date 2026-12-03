@@ -7,7 +7,9 @@
 ; Prints "hop ok through N cards", then times the chain (QUEUES LA33r): 20 runs at Flash-Next's decode hop size
 ; (10,880 bytes: the Q8_0 residual of 4 x 2,560 values) and 20 at 64 KiB, each run checked; per size the mean and least
 ; time a run (N-1 hops, every card copying in and out, the host's submission of N push buffers included) and the mean
-; a hop. Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS, or on a rig.
+; a hop; then the decode size again in 2, 4 and 8 chunks a hop (each chunk released and acquired on its own, so card i+1
+; copies a chunk while card i copies the next). Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS,
+; or on a rig.
 ; ============================================================================
 bits 64
 default rel
@@ -37,6 +39,8 @@ s_bad:      db "hop mismatch", 10, 0
 s_ok:       db "hop ok through ", 0
 s_cards:    db " cards", 10, 0
 s_tim:      db "hop timing, ", 0
+s_in:       db " bytes in ", 0
+s_chunks:   db " chunks through ", 0
 s_tim2:     db " bytes through ", 0
 s_tim3:     db " cards: mean ", 0
 s_tim4:     db " us a run, least ", 0
@@ -57,6 +61,10 @@ t_sum:      resq 1
 t_min:      resq 1
 t_ts:       resq 2
 t_val:      resq 1
+hop_k:      resd 1                      ; chunks a hop (1: the whole hop at once)
+hop_cs:     resd 1                      ; bytes a chunk
+hop_len:    resd 1                      ; this chunk's bytes
+hop_keff:   resd 1                      ; the chunks the last run used
 
 section .text
 global _start
@@ -149,7 +157,8 @@ _start:
     lea     rcx, [p_pb]
     mov     rax, [rcx + (N_CARDS - 1) * 8]
     mov     qword [rax + 0xf00], 0              ; the final semaphore
-    mov     r14d, 1                             ; this run's semaphore value
+    mov     dword [hop_k], 1
+    mov     r14d, 1                             ; this run (semaphore values run * 16 + chunk + 1)
     mov     r15d, NBYTES                        ; the bytes handed on
     call    hop_run
     mov     rsi, [p_src]
@@ -172,6 +181,17 @@ _start:
     call    hop_timing
     test    eax, eax
     jnz     .tbad
+    mov     dword [hop_k], 2                    ; the decode hop in chunks: card i+1 starts on a chunk while card i
+.chunked:                                       ; copies the next
+    mov     edi, 10880
+    call    hop_timing
+    test    eax, eax
+    jnz     .tbad
+    mov     eax, [hop_k]
+    shl     eax, 1
+    mov     [hop_k], eax
+    cmp     eax, 8
+    jbe     .chunked
     xor     edi, edi
     jmp     .exit
 .tbad:
@@ -217,42 +237,73 @@ _start:
     mov     eax, 60
     syscall
 
-hop_run:
+hop_run:                                        ; r14d = the run, r15d = bytes, [hop_k] = chunks a hop
     push    rbx
+    push    rbp
     push    r12
     push    r13
+    mov     eax, r15d                           ; chunk bytes: ceil(bytes / chunks), a multiple of 16
+    mov     ecx, [hop_k]
+    add     eax, ecx
+    dec     eax
+    xor     edx, edx
+    div     ecx
+    add     eax, 15
+    and     eax, -16
+    mov     [hop_cs], eax
     xor     r12d, r12d
 .cmds:
     lea     rcx, [p_pb]
     mov     r13, [rcx + r12 * 8]                ; push buffer; its last 0x100 bytes hold the final semaphore
     mov     rdi, r13
+    xor     ebx, ebx                            ; chunk
+.chunk:
+    mov     eax, ebx
+    imul    eax, [hop_cs]
+    cmp     eax, r15d
+    jae     .chunks_done
+    mov     ebp, eax                            ; this chunk's offset
+    mov     ecx, r15d
+    sub     ecx, ebp
+    cmp     ecx, [hop_cs]
+    jbe     .len
+    mov     ecx, [hop_cs]
+.len:
+    mov     [hop_len], ecx
     test    r12d, r12d
     jnz     .from_prev
     mov     rdx, [p_src]                        ; card 0: its own source
+    add     rdx, rbp
     jmp     .in
 .from_prev:
     lea     rcx, [p_h]
     mov     rsi, [rcx + r12 * 8 - 8]
     add     rsi, H_SEM
     mov     edx, r14d
-    call    gp10x_push_sem_acquire_geq          ; wait for card i-1's release, in this channel
+    shl     edx, 4
+    lea     edx, [rdx + rbx + 1]
+    call    gp10x_push_sem_acquire_geq          ; wait for card i-1's release of this chunk, in this channel
     mov     rdi, rax
     lea     rcx, [p_h]
     mov     rdx, [rcx + r12 * 8 - 8]            ; card i-1's hop buffer, seen at the same address
+    add     rdx, rbp
 .in:
     lea     rcx, [p_vram]
     mov     rsi, [rcx + r12 * 8]
-    mov     ecx, r15d
+    add     rsi, rbp
+    mov     ecx, [hop_len]
     call    gp10x_push_copy                     ; into this card's VRAM
     mov     rdi, rax
     lea     rcx, [p_vram]
     mov     rdx, [rcx + r12 * 8]
+    add     rdx, rbp
     lea     eax, [r12 + 1]
     cmp     eax, N_CARDS
     je      .to_out
     lea     rcx, [p_h]
     mov     rsi, [rcx + r12 * 8]
-    mov     ecx, r15d
+    add     rsi, rbp
+    mov     ecx, [hop_len]
     call    gp10x_push_copy                     ; out to this card's hop buffer
     mov     rdi, rax
     lea     rcx, [p_h]
@@ -261,13 +312,22 @@ hop_run:
     jmp     .release
 .to_out:
     mov     rsi, [p_out]
-    mov     ecx, r15d
+    add     rsi, rbp
+    mov     ecx, [hop_len]
     call    gp10x_push_copy                     ; the last card: to its output
     mov     rdi, rax
     lea     rsi, [r13 + 0xf00]                  ; the final semaphore
 .release:
     mov     edx, r14d
+    shl     edx, 4
+    lea     edx, [rdx + rbx + 1]
     call    gp10x_push_sem_release
+    mov     rdi, rax
+    inc     ebx
+    jmp     .chunk
+.chunks_done:
+    mov     [hop_keff], ebx                     ; the chunks this run used
+    mov     rax, rdi
     sub     rax, r13
     shr     rax, 2
     lea     rcx, [p_pbn]
@@ -293,9 +353,12 @@ hop_run:
     mov     rdi, [rcx + (N_CARDS - 1) * 8]
     add     rdi, 0xf00
     mov     esi, r14d
+    shl     esi, 4
+    add     esi, [hop_keff]
     call    gpu_wait_u64
     pop     r13
     pop     r12
+    pop     rbp
     pop     rbx
     ret
 
@@ -356,8 +419,19 @@ hop_timing:
     call    sys_write_str
     mov     edi, ebp
     call    sys_print_u64
+    cmp     dword [hop_k], 1
+    jbe     .nochunks
+    lea     rdi, [s_in]
+    call    sys_write_str
+    mov     edi, [hop_k]
+    call    sys_print_u64
+    lea     rdi, [s_chunks]
+    call    sys_write_str
+    jmp     .named
+.nochunks:
     lea     rdi, [s_tim2]
     call    sys_write_str
+.named:
     mov     edi, N_CARDS
     call    sys_print_u64
     lea     rdi, [s_tim3]

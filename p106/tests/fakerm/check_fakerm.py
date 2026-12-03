@@ -194,11 +194,12 @@ def main_hop(log, out, tree, n):
     check(meth and all(e["m"] in defined.get(e["cls"], {}) for e in meth), f"all {len(meth)} methods defined")
     cps = [e for e in ev if e["ev"] == "copy"]
     per = {k: [c for c in cps if c["card"] == k] for k in range(n)}
-    runs = 1 + 2 * 20                   # the checked run, then 20 timed runs at each of two sizes
-    chain = all(len(per[k]) == 2 * runs for k in range(n)) and all(
-        per[k][2 * r]["src"] == per[k - 1][2 * r + 1]["dst"] for k in range(1, n) for r in range(runs))
-    check(chain, f"two copies on each card in each of {runs} runs; each card reads the very buffer the card before wrote (its hop buffer, at "
-                 "the same GPU address on both)")
+    runs = 1 + 2 * 20                   # the checked run, then 20 timed runs at each of two sizes, whole hops
+    chunked = 20 * 2 * (2 + 4 + 8)      # then 20 runs at the decode size in 2, 4 and 8 chunks: two copies a chunk
+    chain = all(len(per[k]) == 2 * runs + chunked for k in range(n)) and all(
+        per[k][2 * r]["src"] == per[k - 1][2 * r + 1]["dst"] for k in range(1, n) for r in range(runs + chunked // 2))
+    check(chain, f"two copies on each card for each of {runs} whole hops and {chunked // 2} chunks; each card reads the very "
+                 "buffer the card before wrote (its hop buffer, at the same GPU address on both)")
     waits = [e for e in ev if e["ev"] == "acquire_wait"]
     check(len({w["card"] for w in waits}) >= 1, f"cards held by their semaphore until the card before released it: "
           f"{len({w['card'] for w in waits})} of {n - 1} waited (all work was submitted, the last card first)")

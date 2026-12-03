@@ -76,3 +76,10 @@ reading the buffer the card before wrote). On the rig this is the first number f
 - The payload Flash-Next moves: 4 streams × 2,560 values, cast to Q8_0 at each boundary as Miner Llama's
   `LLAMA_HOP_CAST=q8_0` does (a kernel on card *i*), and the hop's time on PCIe 1.0 x1 links against the v5 mailbox.
 - Whether card *i*+1's compute channel should read the hop buffer directly instead of copying it to VRAM first.
+
+## On a rig (2026-12-03, rig 2)
+
+The CPU-free hop works on real cards: whole hops at the decode size take 138 µs a hop through nine cards (1,106–1,108 µs
+a run), against 126.7 µs for one hop of Miner Llama v5's staged ring measured alone; in 2, 4 and 8 chunks the chain's
+mean falls to 94, 79 and 76 µs a hop (details in [first_light.md](first_light.md)). A single isolated hop is the next
+number to take.

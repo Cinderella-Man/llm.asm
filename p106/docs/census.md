@@ -43,6 +43,14 @@ generated, all reasoning, correct). With the logger in place the server loaded, 
   `rms_norm_f32` 148, ...), [a draft pass](tables/census_draft_pass.tsv) (391, 36 functions) and
   [the prompt pass](tables/census_prompt_pass.tsv) (3,005, 37 functions: `mul_mat_q` and its quantizer 445 each, ...).
 
-Left for LA03: each launch's parameter values (the logger records shapes, not the parameter blocks), the time each
-takes (with `GGML_CUDA_PROFILE` or events), the per-layer outputs for a fixed greedy prompt, and the agent check's
-numbers on the rig for the bar.
+**Parameter blocks (09:52–09:57, rig 1, the same run with `LAUNCH_PARAMS=1`):** every launch's parameter block
+recorded (each parameter's bytes at its offset, from the driver's `cuFuncGetParamInfo`), 30,236 launches, the reply
+again correct. `census_params.py` reads them field by field from the cubin tables: in a verify pass on card 0,
+`rms_norm_f32` gets `ncols=2560, nchannels=4, stride_row=2560, eps=1e-06`, the activation quantizer `quantize_q8_1`
+gets `ne00=2560, ne1=4` (the four tokens of a verify pass at Flash-Next's row length: the shape the kit's step 4d
+checks on the card), the bf16 products their row counts (320, 10,240, 48) and strides, the hyper-connection and Gated
+DeltaNet kernels theirs. That is what the port's launches must be filled with (LA32). The raw log (device addresses
+of that run) stays with the run's records.
+
+Left for LA03: the time each launch takes (with `GGML_CUDA_PROFILE` or events), the per-layer outputs for a fixed
+greedy prompt, and the agent check's numbers on the rig for the bar.

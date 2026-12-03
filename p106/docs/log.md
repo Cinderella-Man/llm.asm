@@ -859,3 +859,15 @@ disk-bound.
 
 **Tests:** the census run itself (the server's reply correct with the logger in place); `check_timing.sh` (195 kernels)
 and `check_load.sh` **PASS** on the build machine; the new timing pairs and the cached loader on rig 2.
+
+## 2026-12-03 09:49–10:00: the model on nine real cards; the hop in chunks; the census's parameter blocks
+
+**What:** the model step with the cached loader; the hop test cutting a hop into 2, 4 and 8 chunks; the census logger
+recording every launch's parameter block.
+
+**Found:** Flash-Next's release file loads onto the nine cards exactly as Miner Llama places it, every tensor read back
+equal (1,224 tensors, 37.47 GB, 8:03 with the full check). Chunked hops cut the nine-card chain from 138 to 79 µs a
+hop (4 chunks) and 76 (8). Every launch's parameters are now on record and readable field by field.
+
+**Tests:** `check_fakerm.sh` (the chunked hop: 41 whole hops and 280 chunks, each card reading what the card before
+wrote) **PASS** on the build machine; the hop and the load on rig 2 **PASS**.

@@ -3,7 +3,7 @@
 # the release does), the launch logger preloaded (liblaunchlog.so) and CUDA graphs off so every launch goes through
 # the logged calls; one chat request with a short prompt, then the server stopped. Everything else is the preset.
 #   BIN=<engine tree with bin/llama-server> MODEL=<first shard> DRAFT=<MTP draft gguf> SETTINGS=<settings.env>
-#   LOGLIB=<liblaunchlog.so> OUT=<folder> [PORT=8099] [TOKENS=24] run_census.sh
+#   LOGLIB=<liblaunchlog.so> OUT=<folder> [PORT=8099] [TOKENS=24] [LAUNCH_PARAMS=1: every parameter block] run_census.sh
 set -u
 : "${BIN:?}" "${MODEL:?}" "${DRAFT:?}" "${SETTINGS:?}" "${LOGLIB:?}" "${OUT:?}"
 PORT=${PORT:-8099}
@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 . "$SETTINGS"
 env_args=$(printf '%s\n' $PRESET_ENV | grep -v '^GGML_CUDA_GRAPHS_FORCE=' | tr '\n' ' ')
 date +%s.%N > "$OUT/start"
-env $env_args GGML_CUDA_DISABLE_GRAPHS=1 LD_PRELOAD="$LOGLIB" LAUNCH_LOG="$OUT/launches.tsv" \
+env $env_args GGML_CUDA_DISABLE_GRAPHS=1 LD_PRELOAD="$LOGLIB" LAUNCH_LOG="$OUT/launches.tsv" LAUNCH_PARAMS="${LAUNCH_PARAMS:-0}" \
     "$BIN/bin/llama-server" -m "$MODEL" -md "$DRAFT" $PRESET_ARGS --host 127.0.0.1 --port "$PORT" --log-timestamps \
     > "$OUT/server.log" 2>&1 &
 pid=$!

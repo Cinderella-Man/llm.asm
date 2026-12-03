@@ -96,3 +96,15 @@ the CPU. With the staging buffers (and the test's read-back buffers) allocated c
 engine does for its host buffers; the copy engine's reads snoop the caches) the load reads ~140–184 MB/s, the copy
 engine's rate to one card, since the loader fills the cards one at a time in file order. The loader also asks the
 kernel to read the mapped file ahead (`gguf_willneed`), which alone did not help.
+
+**The model step passed (09:49–09:57, rig 2, the cached loader):** all 1,224 tensors of the release file, 37,470,389,760
+bytes, placed on the nine cards as Miner Llama places them and every one read back from VRAM equal to the file, in 8:03
+(483 s) for the upload and the full read-back together; 411 s of user time (the CPU spins while it waits for the copy
+engine); peak resident memory 3.0 GiB, nearly all of it pages of the memory-mapped shards (reclaimable, but worth
+dropping behind the cursor on a 4 GB host). No kernel-log error.
+
+**The hop in chunks (10:00, rig 2):** the decode size (10,880 bytes) through nine cards with each hop cut into chunks,
+every chunk released and acquired on its own semaphore value: whole hops 1,108 µs a run (138 µs a hop), 2 chunks 759
+µs (94), 4 chunks 638 µs (79), 8 chunks 612 µs (76), 20 runs each, every run's bytes checked. In this chain every card
+copies in and out, so chunks also pipeline across cards, which a decode (a card's compute between two hops) cannot;
+the fair comparison with Miner Llama's 126.7 µs for one hop alone is a single hop, timed next (LA33r).
