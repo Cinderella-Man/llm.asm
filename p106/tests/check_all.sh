@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Every check of the P106 port that needs no card, in the build image (p106/docker), from the repository root:
+#   OGKM=<open-gpu-kernel-modules 580.178.04 checkout> GGUFPY=<Miner Llama's gguf-py> CUBINS=<carved sm_61 cubins> \
+#       [LISTINGS=<nvdisasm listings, for the hazard check>] p106/tests/check_all.sh
+# Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
+set -u
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+tmp=$(mktemp -d)
+pass=0; failed=""; skipped=""
+check() {   # check <name> <needs (space-separated variable names)> <command...>
+    local name=$1 needs=$2 v t0
+    shift 2
+    for v in $needs; do
+        if [ -z "${!v:-}" ]; then skipped="$skipped $name"; echo "skip  $name (no $v)"; return; fi
+    done
+    t0=$(date +%s)
+    if "$@" > "$tmp/$name.log" 2>&1; then
+        pass=$((pass + 1)); echo "ok    $name ($(( $(date +%s) - t0 )) s)"
+    else
+        failed="$failed $name"; echo "FAIL  $name: $(tail -n 3 "$tmp/$name.log" | tr '\n' ' ' | cut -c1-200)"
+    fi
+}
+hazards() { # the committed rules on Miner Llama's own code: no more false alarms than recorded (910, sm61_hazards.md)
+    local line n
+    line=$(python3 -I p106/tools/sm61/sched.py check p106/tools/sm61/model/sched_rules.json.gz "$LISTINGS" | head -n 1)
+    echo "$line"
+    n=$(echo "$line" | sed -n 's/.*: \([0-9]*\) findings.*/\1/p')
+    [ -n "$n" ] && [ "$n" -le 910 ]
+}
+check isa_probe        ""                    p106/tests/isa_probe.sh
+check host_kbl         ""                    p106/tests/check_host_kbl.sh
+check import_example   ""                    p106/tests/check_import_example.sh
+check launch           ""                    p106/tests/check_launch.sh
+check split            ""                    p106/tests/split/check_split.sh
+check ple              ""                    p106/tests/ple/check_ple.sh
+check gguf             "GGUFPY"              p106/tests/gguf/check_gguf.sh
+check kernel_meta      "CUBINS"              p106/tests/check_kernel_meta.sh
+check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-server.102.sm_61.cubin $CUBINS/llama-server.135.sm_61.cubin" \
+                                             p106/tests/fakerm/check_fakerm.sh
+check loader           "OGKM GGUFPY"         p106/tests/load/check_load.sh
+check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
+check hazards          "LISTINGS"            hazards
+echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
+[ -z "$failed" ]

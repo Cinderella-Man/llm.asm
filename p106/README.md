@@ -46,6 +46,19 @@ reports what fails in plain terms.
 4. **Nine cards by layer split**, the hidden state handed between cards through host memory with GPU semaphores, no
    CPU step.
 
+## Checking the port without a card
+
+```sh
+# in the build image; OGKM: open-gpu-kernel-modules 580.178.04, GGUFPY: Miner Llama's gguf-py, CUBINS: the carved
+# sm_61 cubins (docs/sm61_import.md), LISTINGS: their nvdisasm listings
+OGKM=... GGUFPY=... CUBINS=... LISTINGS=... p106/tests/check_all.sh
+```
+
+Twelve checks, about four minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
+the importer, the launch layer, the layer split, the n-gram rows, the GGUF reader, every kernel's launch needs, the
+fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the
+first-light kit, and the hazard checker's baseline.
+
 ## Build image
 
 ```sh
