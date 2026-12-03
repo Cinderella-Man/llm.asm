@@ -78,7 +78,10 @@ inputs they do not reach (long words, rare scripts, emoji sequences, code).
 Miner Llama's server renders the chat template into one string and tokenizes it with special tokens parsed: llama.cpp
 first cuts out every control, user-defined and unknown token's text wherever it occurs (longest texts first;
 `tokenizer_st_partition`; Qwen's tokens carry no strip attributes), then splits and merges what is left. So a literal
-`<|im_end|>` inside a message also becomes the control token. Upstream has two paths: `encode_raw` cuts out any
+`<|im_end|>` inside a message also becomes the control token. (The fork's template engine does track which parts of
+the rendered prompt came from user input, `common_chat_prompt_part::is_input`, but at `2d839da1d` the chat-completion
+path joins them, `out_session.prompt().str()` in `tools/server/server-common.cpp`, and tokenizes the string with
+`parse_special` on, `tokenize_input_prompts(..., true, true)`.) Upstream has two paths: `encode_raw` cuts out any
 `<…>` span (up to 256 bytes) that is a control or user-defined token (and `<think>`/`</think>` always), then encodes the
 rest; its chat path encodes message text without that step. **The port must tokenize the whole rendered prompt with
 `encode_raw`**, as Miner Llama does, not message by message (a note for the server, row LA42).
