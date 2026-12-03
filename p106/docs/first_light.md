@@ -97,11 +97,18 @@ engine does for its host buffers; the copy engine's reads snoop the caches) the 
 engine's rate to one card, since the loader fills the cards one at a time in file order. The loader also asks the
 kernel to read the mapped file ahead (`gguf_willneed`), which alone did not help.
 
-**The model step passed (09:49–09:57, rig 2, the cached loader):** all 1,224 tensors of the release file, 37,470,389,760
-bytes, placed on the nine cards as Miner Llama places them and every one read back from VRAM equal to the file, in 8:03
-(483 s) for the upload and the full read-back together; 411 s of user time (the CPU spins while it waits for the copy
-engine); peak resident memory 3.0 GiB, nearly all of it pages of the memory-mapped shards (reclaimable, but worth
-dropping behind the cursor on a 4 GB host). No kernel-log error.
+**The model step passed (09:49–09:57, rig 2, the cached loader):** all 1,224 tensors of Swift Qwen3.8-Flash-Next
+Pascal Q2 GGUF (pmix-q2-fast), 37,470,389,760 bytes, placed on the nine cards as Miner Llama places them and every one
+read back from VRAM equal to the file, in 8:03 (483 s) for the upload and the full read-back together; 411 s of user
+time (the CPU spins while it waits for the copy engine); peak resident memory 3.0 GiB, nearly all of it pages of the
+memory-mapped shards (reclaimable, but worth dropping behind the cursor on a 4 GB host). No kernel-log error. That was
+my own Pascal file, not the one v5's preset runs (a slip in choosing the folder: both sit in the rig's Flash-Next
+folder); the preset's file followed:
+
+**The preset's file (10:12–10:20, rig 2, kit `bb5337da`'s loader):** the maker's Swift GSQ-RCO Q2_0 that Miner Llama
+v5's preset loads (`PRESET_MODEL`): all 1,224 tensors, 37,465,638,400 bytes on the cards, every one read back equal,
+in 7:38 (459 s), 408.86 s of user time, peak resident memory 3,122,016 kB (3.0 GiB). No kernel-log error, the cards
+back to 0 MiB after.
 
 **The hop in chunks (10:00, rig 2):** the decode size (10,880 bytes) through nine cards with each hop cut into chunks,
 every chunk released and acquired on its own semaphore value: whole hops 1,108 µs a run (138 µs a hop), 2 chunks 759

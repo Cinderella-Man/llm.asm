@@ -865,8 +865,10 @@ and `check_load.sh` **PASS** on the build machine; the new timing pairs and the 
 **What:** the model step with the cached loader; the hop test cutting a hop into 2, 4 and 8 chunks; the census logger
 recording every launch's parameter block.
 
-**Found:** Flash-Next's release file loads onto the nine cards exactly as Miner Llama places it, every tensor read back
-equal (1,224 tensors, 37.47 GB, 8:03 with the full check). Chunked hops cut the nine-card chain from 138 to 79 µs a
+**Found:** Flash-Next loads onto the nine cards on the cards Miner Llama places it on, every tensor read back equal
+(1,224 tensors, 37.47 GB, 8:03 with the full check). (Correction, 10:20: that run read my own Pascal Q2 file
+(pmix-q2-fast), not the maker's Swift GSQ-RCO Q2_0 that v5's preset runs; the preset's file loaded at 10:12, 1,224
+tensors, 37,465,638,400 bytes, 7:38, all equal: see first_light.md.) Chunked hops cut the nine-card chain from 138 to 79 µs a
 hop (4 chunks) and 76 (8). Every launch's parameters are now on record and readable field by field.
 
 **Tests:** `check_fakerm.sh` (the chunked hop: 41 whole hops and 280 chunks, each card reading what the card before
@@ -914,3 +916,17 @@ Miner Llama's parameter blocks with its own base per region, once its loader use
 
 **Tests:** the tool exits 1 when any pointer into a weight buffer misses a tensor's start, and 2 for a census without
 parameter blocks (the first census, `r1`); on the parameter census it exits 0.
+
+## 2026-12-03 10:25–10:32: what changes between passes; a pass as a replay table
+
+**What:** the parameter blocks of passes of the same shape compared; `census_replay.py` turns one pass into a table of
+launches with every pointer resolved to a region and offset (struct words included); the MTP draft file's layout
+(`census_tensors.draft_layout`).
+
+**Found:** between two verify passes 2,626 of 2,690 blocks are byte-identical; the rest are the router's struct padding
+and the hop mailbox's sequence numbers, so a pass can be built once and resubmitted. A verify pass resolves fully (1,245
+pointers into the weights, 6,855 into the other regions, none outside), and a draft pass too (113 into the draft's own
+weights, laid out like the target's: its head, block 48, its nextn tensors).
+
+**Tests:** the replay tool exits 1 if any pointer parameter falls outside every region (0 on both passes); the draft
+layout puts all 17 of its pointers at a tensor's first byte.

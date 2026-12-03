@@ -80,7 +80,10 @@ def layout(tensors, split):
             names[card] += order(il)
             il, k = il + 1, k - 1
     last = len(split) - 1
-    names[last] = [n for n in OUTPUT if n in tensors] + names[last]
+    # the output layer's other tensors (a name the model code's list lacks) after its four, in file order, as the
+    # port's loader does
+    other = [n for n in tensors if n.startswith("output") and n not in OUTPUT]
+    names[last] = [n for n in OUTPUT if n in tensors] + other + names[last]
     placed = {n for c in names for n in names[c]}
     left = [n for n in tensors if n not in placed and n not in HOST]
     if left:
@@ -98,6 +101,43 @@ def layout(tensors, split):
             rows.append((off, size, n))
             off += size
         out[card] = rows
+    return out
+
+
+NEXTN = ["eh_proj", "enorm", "hnorm", "hc_head_norm", "hc_head_down", "hc_head_up"]
+
+
+def draft_layout(tensors):
+    """-> [(offset, alloc, name)]: the MTP draft file's buffer on its card (found exact in the census: its output head
+    first, then each block in load_block's order, then the block's nextn tensors; the embeddings on the host)."""
+    blk = blocks()
+    order = [n for n in OUTPUT if n in tensors]
+    for il in sorted({int(m.group(1)) for n in tensors for m in [re.match(r"blk\.(\d+)\.", n)] if m}):
+        names = [f"blk.{il}.{o.partition('@')[0]}" for o in ORDER]
+        order += [n for i, n in enumerate(names) if n in tensors and n not in names[:i]]
+        order += [f"blk.{il}.nextn.{x}.weight" for x in NEXTN if f"blk.{il}.nextn.{x}.weight" in tensors]
+    left = [n for n in tensors if n not in order and n not in HOST]
+    if left:
+        raise SystemExit(f"draft tensors with no place in the layout: {left[:8]}")
+    rows, off = [], 0
+    for n in order:
+        t = tensors[n]
+        size = t["bytes"]
+        if t["type"] in QUANT and t["dims"][0] % ROW_PAD:
+            b, bs = blk[t["type"]]
+            size += (ROW_PAD - t["dims"][0] % ROW_PAD) // b * bs
+        size = (size + ALIGN - 1) // ALIGN * ALIGN
+        rows.append((off, size, n))
+        off += size
+    return rows
+
+
+def read_tensors(path):
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        f = line.rstrip("\n").split("\t")
+        if f[0] != "shard":
+            out[f[2]] = {"type": f[4], "dims": [int(x) for x in f[5].split(",")], "bytes": int(f[7])}
     return out
 
 

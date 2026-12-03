@@ -87,6 +87,33 @@ the weight buffers (the compute buffer, the caches and recurrent states, the hos
 | two buffers | 1 + 1, 38 | `rope_multi` (`dst`) and `k_set_rows` into them, flash attention's `K_ptr`, `V_ptr` | the attention layer's K and V cache |
 | 51.8 MiB | 11, 242 | `gdn_conv_f32` (`cache`, `tails`), `gated_delta_net_cuda` (`state`), `fill_kernel` | the five Gated DeltaNet layers' convolution and recurrent states |
 
+**What changes from pass to pass (10:30):** the census's later passes repeat in two shapes, a verify pass of 2,690
+launches over the nine cards and a draft pass of 391 on card 8, the same kernels with the same grids. Between two
+verify passes (the census's passes 215 and 217) 2,626 of the 2,690 parameter blocks are byte for byte the same; of the
+other 64, 48 are the MoE router's `topk_moe_cuda`, whose blocks differ only in three padding bytes of its
+`topk_moe_config` (after the `tail` flag: stack bytes, not a value), and 16 are the hop mailbox's `k_hop_mb_send` and
+`k_hop_mb_recv`, whose argument block's last word is the mailbox's sequence number (25, 41, 49 in passes 212, 215,
+217). Between draft passes 388 of 391 are the same, the other 3 the router's padding. So the positions, the token
+count and the caches' fill are not in the parameters (Miner Llama uploads them as tensors before each pass): a pass's
+launches can be built once, as the port's push buffers, and submitted again each pass with only the hops' sequence
+numbers and the input uploads new. That is what v5's forced CUDA graphs do; here it falls out of the data.
+
+**A verify pass as a replay table (10:30, `census_replay.py`):** every launch of one verify pass (the census's
+pass 217) with its kernel, grid, block, shared memory and parameter block, and every pointer in the block resolved to
+a region and an offset: the weights by tensor (from the layout above), the other buffers as clusters of the
+pointer-typed parameters' addresses over the whole census, and inside struct parameters (the hop mailbox's argument
+block, the bf16 products' and others' argument structs) each 8-byte-aligned word that falls in one of those regions.
+2,690 launches on the nine cards; 1,245 pointers into the weights, 6,855 into the other regions (1,256 of them words
+inside structs); no pointer parameter outside every region. The table keeps each block with its relocated words
+zeroed, which is what stays the same whatever addresses the port's buffers get:
+[tables/replay_verify_pass.tsv.gz](tables/replay_verify_pass.tsv.gz) (the regions' sizes at its end). The MTP draft
+file's weights sit in a buffer of their own on card 8, laid out the same way (its output head first, then block 48 in
+`load_block`'s order, then the block's six `nextn` tensors; `census_tensors.draft_layout`): all 17 of its pointers at a
+tensor's first byte and all 33 tensors read. A draft pass (pass 216, 391 launches on card 8) then resolves fully: 113
+pointers into the draft's weights, 984 into the other regions, none outside:
+[tables/replay_draft_pass.tsv.gz](tables/replay_draft_pass.tsv.gz). The draft file's tensor table is
+[tables/flash_next_v5_draft_tensors.tsv](tables/flash_next_v5_draft_tensors.tsv).
+
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
 second pool reservation for the draft's context. For the replay each region gets the port's own base, the same
 offsets; the values that change from pass to pass (positions, token counts, the cache's fill) come from comparing the

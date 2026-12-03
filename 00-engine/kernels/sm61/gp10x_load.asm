@@ -9,7 +9,11 @@
 ; Placement (llama.cpp's classes, src/llama-arch.cpp LLM_TENSOR_INFOS): "blk.<n>." tensors belong to layer n;
 ; names starting "output" (output, output_norm, output_hc_*, output_screen) to the output layer, number n_layer;
 ; everything else (token_embd, per_layer_token_embd: the n-gram table) to the input layer, which llama.cpp keeps on the
-; host. Each card gets one VRAM allocation holding its tensors at 256-byte steps, in file order.
+; host. Each card gets one VRAM allocation laid out as Miner Llama's (found exact in its launch census, LA50): the
+; tensors in the order the model code creates them (src/models/qwen4exp.cpp, load_arch_tensors: the output layer's
+; tensors first, then per layer the order of ld_suffixes; a name the table lacks goes after the known ones of its layer,
+; in file order), each at a 128-byte step, a quantized tensor whose rows are not a multiple of 512 values followed by
+; ggml-cuda's padding (512 - ne0 % 512 values of one row), which is zeroed as ggml-cuda's init_tensor does.
 ; Upload: chunks of up to LD_STAGING bytes alternate between two halves of a staging buffer; a half is refilled only
 ; after the copy that read it has released its semaphore, so the CPU copies one chunk while the card copies the other.
 ; The model must be open (gguf_open) and the cards initialised (gpu_init). Callee-saved registers are preserved.
@@ -23,12 +27,14 @@ default rel
 extern g_gguf, g_gguf_tensors, gpu_select, gpu_alloc, gpu_submit_copy, gpu_wait_u64, g_gpu_cur
 extern gp10x_layer_split, gp10x_push_copy, gp10x_push_sem_release, gguf_willneed
 
-global gp10x_load_model
+global gp10x_load_model, g_ld_base
 
 ; ---- the model record (gguf_p106.asm)
 %define GM_NTENSORS     4
 %define GM_BASE         16
 %define GT_NAME         0
+%define GT_TYPE         12
+%define GT_NE           16
 %define GT_SHARD        48
 %define GT_OFFSET       56
 %define GT_BYTES        64
@@ -46,13 +52,91 @@ global gp10x_load_model
 %define LD_SIZE         168
 
 %define MAX_LAYERS      512
+%define MAX_TENSORS     8192                ; gguf_p106.asm's limit
+%define ALIGN           128                 ; ggml-cuda's buffer alignment
+%define ROW_PAD         512                 ; ggml-cuda's MATRIX_ROW_PADDING
+; the staging area after its two halves: the halves' push buffers (+0, +0x400), the semaphore (+0x800), the padding
+; copies' push buffer (+0xc00) and 4 KiB of zeros to copy from (+0x1000)
+%define ST_SEM          0x800
+%define ST_PADPB        0xc00
+%define ST_ZERO         0x1000
+%define ST_EXTRA        0x2000
+
+%macro SFX 1
+    %strlen %%n %1
+    db %%n, %1
+%endmacro
+
+section .rodata
+%include "ggml_types.inc"
+; load_arch_tensors' order inside a layer: the two hyper-connection mixers, the token mixer (full attention with its
+; indexer, or Gated DeltaNet), the per-layer embedding block, the MoE. (A full-attention layer with one fused
+; attn_qkv would take it before attn_output; Flash-Next's full layers have attn_q, attn_k and attn_v.)
+ld_suffixes:
+    SFX "hc_attn_norm.weight"
+    SFX "hc_attn_up.weight"
+    SFX "hc_attn_down_inject.weight"
+    SFX "hc_attn_down.weight"
+    SFX "hc_attn_inject.weight"
+    SFX "hc_ffn_norm.weight"
+    SFX "hc_ffn_up.weight"
+    SFX "hc_ffn_down_inject.weight"
+    SFX "hc_ffn_down.weight"
+    SFX "hc_ffn_inject.weight"
+    SFX "attn_q.weight"
+    SFX "attn_k.weight"
+    SFX "attn_v.weight"
+    SFX "attn_output.weight"
+    SFX "attn_q_norm.weight"
+    SFX "attn_k_norm.weight"
+    SFX "indexer.q_proj.weight"
+    SFX "indexer.k_proj.weight"
+    SFX "indexer.q_norm.weight"
+    SFX "indexer.k_norm.weight"
+    SFX "attn_qkv_gate.weight"
+    SFX "attn_qkv.weight"
+    SFX "attn_gate.weight"
+    SFX "ssm_conv1d.weight"
+    SFX "ssm_dt.bias"
+    SFX "ssm_a"
+    SFX "ssm_beta_alpha.weight"
+    SFX "ssm_beta.weight"
+    SFX "ssm_alpha.weight"
+    SFX "ssm_norm.weight"
+    SFX "ssm_out.weight"
+    SFX "ple_key.weight"
+    SFX "ple_value.weight"
+    SFX "ple_norm_key.weight"
+    SFX "ple_norm_query.weight"
+    SFX "ple_norm_conv.weight"
+    SFX "ple_conv1d.weight"
+    SFX "ffn_gate_inp.weight"
+    SFX "ffn_down_exps.weight"
+    SFX "ffn_gate_up_exps.weight"
+    SFX "ffn_gate_exps.weight"
+    SFX "ffn_up_exps.weight"
+    SFX "ffn_gate_inp_shexp.weight"
+    SFX "ffn_gate_shexp.weight"
+    SFX "ffn_up_shexp.weight"
+    SFX "ffn_down_shexp.weight"
+    db 0
+; the output layer's tensors, created before the layers (hc_head_norm, hc_head_down, hc_head_up, then output)
+ld_outputs:
+    SFX "output_hc_norm.weight"
+    SFX "output_hc_down.weight"
+    SFX "output_hc_up.weight"
+    SFX "output.weight"
+    db 0
 
 section .bss
 alignb 16
 ld_adv_lo:      resq 1                      ; the file window last asked for (gguf_willneed)
 ld_adv_hi:      resq 1
 ld_layer:       resd MAX_LAYERS + 1         ; card of each layer, then of the output layer
-ld_base:        resq 16                     ; each card's VRAM allocation
+g_ld_base:      resq 16                     ; each card's VRAM allocation
+ld_pad_seq:     resq 16                     ; each card's last padding copy's semaphore value
+ld_key:         resd MAX_TENSORS            ; each tensor's place in its card's order
+ld_order:       resd MAX_TENSORS            ; the tensors sorted by it
 ld_stage:       resq 16                     ; each card's staging buffer (CPU VA == GPU VA)
 ld_seq:         resq 16                     ; each card's last semaphore value
 ld_half_seq:    resq 32                     ; per card, per half: the value its last copy releases
@@ -104,6 +188,103 @@ card_of:
     mov     eax, -1
     ret
 
+; lookup(rdx = name bytes, rcx = length, rsi = table) -> eax = its index in the table, -1 if absent
+lookup:
+    xor     eax, eax
+.entry:
+    movzx   r8d, byte [rsi]
+    test    r8d, r8d
+    jz      .absent
+    cmp     r8, rcx
+    jne     .next
+    xor     r9d, r9d
+.cmp:
+    cmp     r9, rcx
+    jae     .found
+    mov     r10b, [rdx + r9]
+    cmp     r10b, [rsi + 1 + r9]
+    jne     .next
+    inc     r9
+    jmp     .cmp
+.next:
+    lea     rsi, [rsi + r8 + 1]
+    inc     eax
+    jmp     .entry
+.absent:
+    mov     eax, -1
+.found:
+    ret
+
+; order_key(rdi = GGUF name string) -> eax = its place in its card's buffer: the output layer's four tensors 0 to 3,
+; its other tensors 4, layer n's tensors 8 + 64 n + their index in ld_suffixes (63 if absent); the host's 0
+order_key:
+    mov     rcx, [rdi]
+    lea     rdx, [rdi + 8]
+    cmp     rcx, 5
+    jb      .other
+    cmp     dword [rdx], 'blk.'
+    jne     .other
+    xor     r11d, r11d                      ; layer
+    mov     r8d, 4
+.digits:
+    cmp     r8, rcx
+    jae     .zero
+    movzx   r9d, byte [rdx + r8]
+    cmp     r9b, '.'
+    je      .layer
+    sub     r9d, '0'
+    cmp     r9d, 9
+    ja      .zero
+    imul    r11d, r11d, 10
+    add     r11d, r9d
+    inc     r8d
+    jmp     .digits
+.layer:
+    lea     rdx, [rdx + r8 + 1]             ; the suffix
+    sub     rcx, r8
+    dec     rcx
+    lea     rsi, [rel ld_suffixes]
+    call    lookup
+    test    eax, eax
+    jns     .rank
+    mov     eax, 63
+.rank:
+    shl     r11d, 6
+    lea     eax, [r11d + eax + 8]
+    ret
+.other:
+    lea     rsi, [rel ld_outputs]
+    call    lookup
+    test    eax, eax
+    jns     .ret
+    mov     eax, 4                          ; another output-layer tensor (or the host's, whose key is not used)
+.ret:
+    ret
+.zero:
+    xor     eax, eax
+    ret
+
+; pad_bytes(r13 = tensor record) -> rax = ggml-cuda's padding after it: a quantized type (more than one value a block)
+; whose rows are not a multiple of 512 values gets (512 - ne0 % 512) values of one row; else 0
+pad_bytes:
+    mov     eax, [r13 + GT_TYPE]
+    lea     rcx, [rel ggml_type_traits]
+    movzx   r8d, word [rcx + rax * 4]       ; values a block
+    movzx   r9d, word [rcx + rax * 4 + 2]   ; bytes a block
+    xor     eax, eax
+    cmp     r8d, 1
+    jbe     .done
+    mov     rax, [r13 + GT_NE]
+    and     eax, ROW_PAD - 1
+    jz      .done
+    neg     eax
+    add     eax, ROW_PAD
+    xor     edx, edx
+    div     r8d
+    imul    eax, r9d
+.done:
+    ret
+
 gp10x_load_model:
     push    rbx
     push    rbp
@@ -111,7 +292,7 @@ gp10x_load_model:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 40
+    sub     rsp, 56
     mov     r12, rdi                        ; load record
     mov     eax, [r12 + LD_NLAYER]
     cmp     eax, MAX_LAYERS
@@ -130,7 +311,7 @@ gp10x_load_model:
     call    gp10x_layer_split
     test    rax, rax
     jnz     .split_fail
-    ; ---- each tensor's card and its offset in that card's allocation (file order, 256-byte steps)
+    ; ---- each tensor's card and its place in that card's order
     xor     eax, eax
     mov     ecx, 16
     lea     rdi, [r12 + LD_CARD_BYTES]
@@ -139,7 +320,7 @@ gp10x_load_model:
 .place:
     lea     rax, [rel g_gguf]
     cmp     ebx, [rax + GM_NTENSORS]
-    jae     .placed
+    jae     .sort
     imul    r13, rbx, GT_SIZE
     lea     rax, [rel g_gguf_tensors]
     add     r13, rax
@@ -150,24 +331,73 @@ gp10x_load_model:
     mov     [rcx + rbx * 4], eax
     mov     rcx, [r12 + LD_VA]
     mov     qword [rcx + rbx * 8], 0
-    test    eax, eax
-    js      .place_next
-    mov     rdx, [r12 + LD_CARD_BYTES + rax * 8]
-    mov     [rcx + rbx * 8], rdx            ; the offset for now; the address once the card's VRAM is allocated
-    add     rdx, [r13 + GT_BYTES]
-    add     rdx, 255
-    and     rdx, -256
-    mov     [r12 + LD_CARD_BYTES + rax * 8], rdx
-.place_next:
+    mov     rdi, [r13 + GT_NAME]
+    call    order_key
+    lea     rcx, [rel ld_key]
+    mov     [rcx + rbx * 4], eax
+    lea     rcx, [rel ld_order]
+    mov     [rcx + rbx * 4], ebx
     inc     ebx
     jmp     .place
+.sort:
+    ; ---- the tensors sorted by their key, file order among equal keys (an insertion sort: about 1,200 tensors)
+    mov     r8d, 1
+    lea     rsi, [rel ld_order]
+    lea     rdi, [rel ld_key]
+.ins:
+    cmp     r8d, ebx
+    jae     .offsets
+    mov     r9d, [rsi + r8 * 4]             ; the tensor being placed
+    mov     r10d, [rdi + r9 * 4]            ; its key
+    mov     r11d, r8d
+.ins_back:
+    test    r11d, r11d
+    jz      .ins_put
+    mov     eax, [rsi + r11 * 4 - 4]
+    cmp     [rdi + rax * 4], r10d
+    jbe     .ins_put                        ; a key not above it stays before it
+    mov     [rsi + r11 * 4], eax
+    dec     r11d
+    jmp     .ins_back
+.ins_put:
+    mov     [rsi + r11 * 4], r9d
+    inc     r8d
+    jmp     .ins
+.offsets:
+    ; ---- each card's tensors at 128-byte steps in that order, each with its padding
+    xor     r15d, r15d
+.off:
+    cmp     r15d, ebx
+    jae     .placed
+    lea     rax, [rel ld_order]
+    mov     r14d, [rax + r15 * 4]           ; tensor index
+    mov     rcx, [r12 + LD_PLACE]
+    movsxd  rax, dword [rcx + r14 * 4]      ; its card
+    test    rax, rax
+    js      .off_next
+    imul    r13, r14, GT_SIZE
+    lea     rcx, [rel g_gguf_tensors]
+    add     r13, rcx
+    mov     rbp, rax
+    call    pad_bytes
+    mov     rdx, [r12 + LD_CARD_BYTES + rbp * 8]
+    mov     rcx, [r12 + LD_VA]
+    mov     [rcx + r14 * 8], rdx            ; the offset for now; the address once the card's VRAM is allocated
+    add     rdx, rax
+    add     rdx, [r13 + GT_BYTES]
+    add     rdx, ALIGN - 1
+    and     rdx, -ALIGN
+    mov     [r12 + LD_CARD_BYTES + rbp * 8], rdx
+.off_next:
+    inc     r15d
+    jmp     .off
 .placed:
     ; ---- per card: its VRAM, its staging buffer (two halves, then two push buffers and the semaphore)
     xor     r14d, r14d                      ; card
 .cards:
     cmp     r14d, [r12 + LD_NCARDS]
     jae     .alloced
-    lea     rax, [rel ld_base]
+    lea     rax, [rel g_ld_base]
     mov     qword [rax + r14 * 8], 0
     mov     rdi, [r12 + LD_CARD_BYTES + r14 * 8]
     test    rdi, rdi
@@ -179,11 +409,11 @@ gp10x_load_model:
     call    gpu_alloc
     test    rax, rax
     jz      .vram_fail
-    lea     rcx, [rel ld_base]
+    lea     rcx, [rel g_ld_base]
     mov     [rcx + r14 * 8], rax
     mov     edi, [r12 + LD_STAGING]
     shl     rdi, 1
-    add     rdi, 0x1000                     ; two push buffers and the semaphore after the halves
+    add     rdi, ST_EXTRA                   ; push buffers, the semaphore and the zeros after the halves
     ; cached for the CPU (the copy engine's reads snoop the caches): uncached, the CPU's copy into a half ran at
     ; 14 MB/s and bound the whole load (rig 2, 2026-12-03)
     mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
@@ -194,8 +424,14 @@ gp10x_load_model:
     mov     [rcx + r14 * 8], rax
     mov     edx, [r12 + LD_STAGING]
     shl     rdx, 1
-    mov     qword [rax + rdx + 0x800], 0    ; the semaphore
+    mov     qword [rax + rdx + ST_SEM], 0   ; the semaphore
+    lea     rdi, [rax + rdx + ST_ZERO]      ; the zeros the padding is copied from
+    xor     eax, eax
+    mov     ecx, (ST_EXTRA - ST_ZERO) / 8
+    rep     stosq
     lea     rcx, [rel ld_seq]
+    mov     qword [rcx + r14 * 8], 0
+    lea     rcx, [rel ld_pad_seq]
     mov     qword [rcx + r14 * 8], 0
     lea     rcx, [rel ld_half_seq]
     mov     rdx, r14
@@ -216,7 +452,7 @@ gp10x_load_model:
     movsxd  rax, dword [rcx + rbx * 4]
     test    rax, rax
     js      .addr_next
-    lea     rdx, [rel ld_base]
+    lea     rdx, [rel g_ld_base]
     mov     rdx, [rdx + rax * 8]
     mov     rcx, [r12 + LD_VA]
     add     [rcx + rbx * 8], rdx
@@ -253,7 +489,7 @@ gp10x_load_model:
 .chunk:
     mov     r15, [rsp + 16]
     test    r15, r15
-    jz      .tensor_next
+    jz      .pad
     mov     eax, [r12 + LD_STAGING]
     cmp     r15, rax
     cmovae  r15, rax                        ; this chunk's bytes
@@ -269,7 +505,7 @@ gp10x_load_model:
     lea     rcx, [rel ld_stage]
     mov     rdi, [rcx + r14 * 8]
     mov     eax, [r12 + LD_STAGING]
-    lea     rdi, [rdi + rax * 2 + 0x800]    ; the semaphore
+    lea     rdi, [rdi + rax * 2 + ST_SEM]   ; the semaphore
     call    gpu_wait_u64
 .free:
     ; the file's next bytes asked for ahead (8 MiB from the chunk) whenever the chunk leaves the window asked for, or
@@ -322,7 +558,7 @@ gp10x_load_model:
     lea     rcx, [rel ld_stage]
     mov     rsi, [rcx + r14 * 8]
     mov     eax, [r12 + LD_STAGING]
-    lea     rsi, [rsi + rax * 2 + 0x800]    ; the semaphore
+    lea     rsi, [rsi + rax * 2 + ST_SEM]   ; the semaphore
     lea     rcx, [rel ld_seq]
     mov     edx, [rcx + r14 * 8]
     call    gp10x_push_sem_release
@@ -335,6 +571,52 @@ gp10x_load_model:
     add     [rsp + 8], r15                  ; next destination
     sub     [rsp + 16], r15
     jmp     .chunk
+.pad:
+    ; the padding after a quantized tensor zeroed, by the card from the staging area's zeros (the cursor at its end)
+    call    pad_bytes
+    test    rax, rax
+    jz      .tensor_next
+    cmp     rax, ST_EXTRA - ST_ZERO
+    ja      .bad
+    mov     [rsp + 40], rax
+    lea     rcx, [rel ld_pad_seq]
+    mov     rsi, [rcx + r14 * 8]            ; the last padding copy's value frees its push buffer
+    test    rsi, rsi
+    jz      .pad_free
+    lea     rcx, [rel ld_stage]
+    mov     rdi, [rcx + r14 * 8]
+    mov     eax, [r12 + LD_STAGING]
+    lea     rdi, [rdi + rax * 2 + ST_SEM]
+    call    gpu_wait_u64
+.pad_free:
+    lea     rcx, [rel ld_seq]
+    inc     qword [rcx + r14 * 8]
+    mov     rax, [rcx + r14 * 8]
+    lea     rcx, [rel ld_pad_seq]
+    mov     [rcx + r14 * 8], rax
+    mov     [rsp + 48], rax
+    lea     rcx, [rel ld_stage]
+    mov     rax, [rcx + r14 * 8]
+    mov     ecx, [r12 + LD_STAGING]
+    lea     rax, [rax + rcx * 2]
+    lea     rdi, [rax + ST_PADPB]
+    mov     [rsp + 32], rdi                 ; push buffer start
+    mov     rsi, [rsp + 8]                  ; the tensor's end
+    lea     rdx, [rax + ST_ZERO]
+    mov     ecx, [rsp + 40]
+    call    gp10x_push_copy
+    mov     rdi, rax
+    lea     rcx, [rel ld_stage]
+    mov     rsi, [rcx + r14 * 8]
+    mov     eax, [r12 + LD_STAGING]
+    lea     rsi, [rsi + rax * 2 + ST_SEM]
+    mov     edx, [rsp + 48]
+    call    gp10x_push_sem_release
+    mov     rdi, [rsp + 32]
+    sub     rax, rdi
+    shr     rax, 2
+    mov     rsi, rax
+    call    gpu_submit_copy
 .tensor_next:
     inc     ebx
     jmp     .tensor
@@ -351,7 +633,7 @@ gp10x_load_model:
     lea     rcx, [rel ld_stage]
     mov     rdi, [rcx + r14 * 8]
     mov     eax, [r12 + LD_STAGING]
-    lea     rdi, [rdi + rax * 2 + 0x800]
+    lea     rdi, [rdi + rax * 2 + ST_SEM]
     call    gpu_wait_u64
 .dr_next:
     inc     r14d
@@ -371,7 +653,7 @@ gp10x_load_model:
 .split_fail:
     mov     rax, -4
 .ret:
-    add     rsp, 40
+    add     rsp, 56
     pop     r15
     pop     r14
     pop     r13

@@ -2,7 +2,9 @@
 ; preset's split (-ts 6,6,6,6,5,6,5,6,3, -ngl 99) through gguf_p106.asm and gp10x_load.asm, then read every placed
 ; tensor back from VRAM with the copy engine and compare it with the file. Prints one line a tensor
 ; ("T <name> <card> ok|BAD", card -1 = left on the host) and "loaded <n> tensors (<bytes> bytes) on <N> cards, all
-; verified" when every byte matches. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS, or on a rig.
+; verified" when every byte matches. Also prints the upload's time ("upload <ms> ms": the model on the cards, before the
+; read-back). Options after the shard: -v (gpu_init's steps on stderr), -n (no read-back: the upload alone).
+; Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS, or on a rig.
 bits 64
 default rel
 
@@ -17,7 +19,7 @@ default rel
 
 extern gpu_init, gpu_select, gpu_alloc, gpu_dma_copy, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
-extern gguf_open, gguf_find_kv, g_gguf, g_gguf_tensors, gp10x_load_model, gguf_willneed
+extern gguf_open, gguf_find_kv, g_gguf, g_gguf_tensors, gp10x_load_model, gguf_willneed, g_ld_base
 
 %define GM_NTENSORS 4
 %define GM_BASE     16
@@ -44,13 +46,19 @@ s_bytes:    db " bytes) on ", 0
 s_cards:    db " cards, all verified", 10, 0
 s_mismatch: db "some tensors differ", 10, 0
 s_nl:       db 10, 0
-s_minus1:   db "-1", 0
+s_minus1:   db "-1 -", 0
+s_up:       db "upload ", 0
+s_ms:       db " ms (the model on the cards, before the read-back)", 10, 0
+s_norb:     db " tensors placed, not read back (-n)", 10, 0
 
 section .bss
 alignb 16
 ld:         resb 168
 place:      resd 8192
 vaddr:      resq 8192
+no_rb:      resd 1
+t_up:       resq 1
+t_ts:       resq 2
 rb:         resq N_CARDS                ; read-back buffers
 argv1:      resq 1
 
@@ -60,12 +68,21 @@ _start:
     mov     rax, [rsp]
     mov     rcx, [rsp + 16]
     mov     [argv1], rcx
-    cmp     rax, 3
-    jb      .quiet
-    mov     rcx, [rsp + 24]
+    mov     edx, 2                          ; the options after the shard
+.opt:
+    cmp     rdx, rax
+    jae     .quiet
+    mov     rcx, [rsp + 8 + rdx * 8]
     cmp     word [rcx], '-v'
-    jne     .quiet
+    jne     .opt_n
     mov     dword [g_gpu_verbose], 1
+.opt_n:
+    cmp     word [rcx], '-n'
+    jne     .opt_next
+    mov     dword [no_rb], 1
+.opt_next:
+    inc     edx
+    jmp     .opt
 .quiet:
     and     rsp, -16
     sub     rsp, 64                         ; [rsp + 8 .. 32]: the read-back loop's cursors
@@ -98,10 +115,23 @@ _start:
     mov     [rbx + 24], rax
     lea     rax, [vaddr]
     mov     [rbx + 32], rax
+    call    now_ms
+    mov     [t_up], rax
     mov     rdi, rbx
     call    gp10x_load_model
     test    rax, rax
     jnz     .load_fail
+    call    now_ms
+    sub     rax, [t_up]
+    mov     [t_up], rax
+    lea     rdi, [s_up]
+    call    sys_write_str
+    mov     rdi, [t_up]
+    call    sys_print_u64
+    lea     rdi, [s_ms]
+    call    sys_write_str
+    cmp     dword [no_rb], 0
+    jne     .no_rb
 
     ; ---- read every placed tensor back and compare
     xor     r12d, r12d                      ; tensor
@@ -135,6 +165,13 @@ _start:
     jmp     .t_next
 .on_card:
     mov     rdi, r14
+    call    sys_print_u64
+    lea     rdi, [s_sp]
+    call    sys_write_str
+    lea     rcx, [vaddr]                    ; its offset in the card's buffer
+    mov     rdi, [rcx + r12 * 8]
+    lea     rcx, [g_ld_base]
+    sub     rdi, [rcx + r14 * 8]
     call    sys_print_u64
     mov     edi, r14d
     call    gpu_select
@@ -220,6 +257,16 @@ _start:
     call    sys_write_str
     xor     edi, edi
     jmp     .exit
+.no_rb:
+    lea     rdi, [s_loaded]
+    call    sys_write_str
+    lea     rax, [g_gguf]
+    mov     edi, [rax + GM_NTENSORS]
+    call    sys_print_u64
+    lea     rdi, [s_norb]
+    call    sys_write_str
+    xor     edi, edi
+    jmp     .exit
 .mismatch:
     lea     rdi, [s_mismatch]
     jmp     .fail
@@ -251,3 +298,18 @@ _start:
 .exit:
     mov     eax, 60
     syscall
+
+now_ms:                                     ; -> rax = CLOCK_MONOTONIC in milliseconds
+    mov     eax, 228
+    mov     edi, 1
+    lea     rsi, [t_ts]
+    syscall
+    mov     rax, [t_ts]
+    imul    rax, rax, 1000
+    mov     rcx, rax
+    mov     rax, [t_ts + 8]
+    xor     edx, edx
+    mov     r8d, 1000000
+    div     r8
+    add     rax, rcx
+    ret

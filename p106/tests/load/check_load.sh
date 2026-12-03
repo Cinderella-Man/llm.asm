@@ -30,8 +30,12 @@ neg() {     # neg <name> <perl substitution on gp10x_load.asm>
     if python3 -I p106/tests/load/load_test.py "$GGUFPY" "$tmp/fakerm" "$tmp/neg" "$tmp/model" > "$tmp/neg.txt"; then
         echo "negative control $1: ACCEPTED - the test cannot tell"; exit 1
     fi
-    echo "negative control $1: refused: $(grep "tensors on another card" "$tmp/neg.txt" | cut -c1-120)"
+    echo "negative control $1: refused: $(grep -E "differing: [1-9]|padding.s size: " "$tmp/neg.txt" | cut -c1-110 | tr '\n' ' ')"
 }
-neg "(a staging half refilled before its copy is done)" 's/(    lea     rdi, \[rdi \+ rax \* 2 \+ 0x800\]    ; the semaphore\n)    call    gpu_wait_u64\n(\.free:)/$1$2/'
+neg "(a staging half refilled before its copy is done)" 's/(    lea     rdi, \[rdi \+ rax \* 2 \+ ST_SEM\]   ; the semaphore\n)    call    gpu_wait_u64\n(\.free:)/$1$2/'
+neg "(file order: the tensors not sorted)" 's/    jbe     \.ins_put                        ; a key not above it/    jmp     .ins_put                        ; a key not above it/'
+neg "(no padding after quantized rows)" 's/    add     rdx, rax\n    add     rdx, \[r13 \+ GT_BYTES\]/    add     rdx, [r13 + GT_BYTES]/'
+neg "(the padding left as it was)" 's/(\.pad:\n.*\n)    call    pad_bytes\n/$1    jmp     .tensor_next\n/'
+neg "(256-byte steps)" 's/%define ALIGN           128/%define ALIGN           256/'
 neg "(output tensors on card 0)" 's/    mov     eax, \[rcx \+ rsi \* 4\]            ; the output layer.s card/    mov     eax, [rcx]/'
 rm -rf "$tmp"

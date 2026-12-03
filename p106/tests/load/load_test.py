@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""gp10x_load_model on nine fake cards against llama.cpp's placement, with every byte read back.
+"""gp10x_load_model on nine fake cards against llama.cpp's placement and Miner Llama's buffer layout, with every byte
+read back.
 
   load_test.py <gguf-py folder> <fakerm> <gp10x_load_test> <work folder>
 
 The model, written by Miner Llama's gguf-py in three shards: 48 layers of Flash-Next-named tensors in several types
 (some larger than the 256 KiB staging half, so they go in chunks), token_embd and per_layer_token_embd (input layer:
 left on the host), output, output_hc_norm and output_screen (output layer). Expected cards: llama.cpp's rule for
--ts 6,6,6,6,5,6,5,6,3 and 48 layers (the output layer on card 8). Exit 1 on any difference.
+-ts 6,6,6,6,5,6,5,6,3 and 48 layers (the output layer on card 8). Expected offsets: Miner Llama's layout, from the
+census's reference (p106/tools/launch_census/census_tensors.py: the model code's creation order, 128-byte steps,
+quantized rows padded to 512 values), which matched every pointer of a real launch census. The file writes each
+layer's tensors in another order than the model code creates them, and some are padded (Q2_0 with 640-value rows).
+Every padding must be zeroed by a copy of its own. Exit 1 on any difference.
 """
 import os
 import random
@@ -20,6 +25,12 @@ sys.modules.setdefault("yaml", types.ModuleType("yaml"))
 import numpy as np  # noqa: E402
 import gguf  # noqa: E402
 from gguf import GGMLQuantizationType as Q  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "../../tools/launch_census"))
+sys.path.insert(0, os.path.join(HERE, "../../tools"))
+import census_tensors  # noqa: E402
+import gguf_tensors  # noqa: E402
 
 TS = [6, 6, 6, 6, 5, 6, 5, 6, 3]
 
@@ -46,10 +57,11 @@ def build(path, rng):
                     gguf.GGUFValueType.ARRAY, sub_type=gguf.GGUFValueType.UINT64)
     add(w, rng, "token_embd.weight", Q.Q3_K, [2560, 32])
     add(w, rng, "per_layer_token_embd.weight", Q.IQ4_NL, [160, 64])
-    for il in range(48):
-        add(w, rng, f"blk.{il}.attn_norm.weight", Q.F32, [2560])
+    for il in range(48):        # in another order than the model code creates them (hc_attn_up, ssm_norm, down, gate_up)
+        add(w, rng, f"blk.{il}.ssm_norm.weight", Q.F32, [128])
         add(w, rng, f"blk.{il}.ffn_gate_up_exps.weight", Q.Q2_0, [2560, 1280, 1 + il % 3])   # 0.7-2.2 MB: chunks
         add(w, rng, f"blk.{il}.hc_attn_up.weight", Q.BF16, [320, 64 + il])
+        add(w, rng, f"blk.{il}.ffn_down_exps.weight", Q.Q2_0, [640, 128, 1 + il % 2])       # padded: 640-value rows
     add(w, rng, "output_hc_norm.weight", Q.F32, [10240])
     add(w, rng, "output_screen.weight", Q.F16, [2560, 4])
     add(w, rng, "output.weight", Q.Q6_K, [2560, 96])
@@ -89,17 +101,45 @@ def main():
                        capture_output=True, text=True, env=env)
     lines = p.stdout.splitlines()
     rows = [l.split() for l in lines if l.startswith("T ")]
-    bad = [r for r in rows if r[3] != "ok" or int(r[2]) != expected_card(r[1])]
+    bad = [r for r in rows if len(r) != 5 or r[4] != "ok" or int(r[2]) != expected_card(r[1])]
+    tens = {}
+    for path in [os.path.join(work, f) for f in shards]:
+        for _, name, _, tname, dims, _, nb in gguf_tensors.tensors(path, gguf_tensors.types(
+                os.path.join(HERE, "../../../00-engine/kernels/sm61/ggml_types.inc")))[0]:
+            tens[name] = {"type": tname, "dims": dims, "bytes": nb}
+    want = {n: (c, off, size) for c, r in census_tensors.layout(tens, TS).items() for off, size, n in r}
+    moved = [r for r in rows if r[2] != "-1" and (r[1] not in want or int(r[3]) != want[r[1]][1])]
+    bad += moved
+    # each padded tensor: one copy of exactly its padding to the byte after its end, on its card
+    pads = {}
+    for n, (c, off, size) in want.items():
+        t = tens[n]
+        blk = gguf.GGML_QUANT_SIZES[Q[t["type"]]]
+        if blk[0] > 1 and t["dims"][0] % 512:
+            pads[n] = (c, off + t["bytes"], (512 - t["dims"][0] % 512) // blk[0] * blk[1])
+    copies = {}
+    for l in open(os.path.join(work, "log.jsonl")):
+        if '"ev":"copy"' in l:
+            e = __import__("json").loads(l)
+            copies.setdefault(e["card"], []).append((e["dst"], e["bytes"]))
+    # each card's base: the address that puts the most copies' destinations on its tensors' starts
+    base = {}
+    for c in copies:
+        starts = {off for n, (cc, off, size) in want.items() if cc == c}
+        if starts:
+            cand = {d - o for d, _ in copies[c][:64] for o in starts}
+            base[c] = max(cand, key=lambda b: sum(1 for d, _ in copies[c] if d - b in starts))
+    padded = sum(1 for n, (c, end, nb) in pads.items() if c in base and (base[c] + end, nb) in set(copies[c]))
     per = {}
     for r in rows:
         per[int(r[2])] = per.get(int(r[2]), 0) + 1
     summary = [l for l in lines if l.startswith("loaded ")]
     viol = sum(1 for l in open(os.path.join(work, "log.jsonl")) if '"violation"' in l)
-    ok = p.returncode == 0 and len(rows) == 149 and not bad and summary and viol == 0
+    ok = p.returncode == 0 and len(rows) == len(tens) and not bad and summary and viol == 0 and padded == len(pads) > 0
     print(f"{len(shards)} shards; {len(rows)} tensors; per card (-1 = host): {dict(sorted(per.items()))}")
     print(summary[0] if summary else "no summary: " + p.stdout[-300:] + p.stderr[-300:])
-    print(f"fake driver violations: {viol}; tensors on another card than llama.cpp's rule or differing: {len(bad)} "
-          f"{bad[:3]}")
+    print(f"fake driver violations: {viol}; tensors on another card or offset, or differing: {len(bad)} {bad[:3]}")
+    print(f"padded tensors (Miner Llama's layout): {len(pads)}; each with a copy of its padding's size: {padded}")
     print("load_test: " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 
