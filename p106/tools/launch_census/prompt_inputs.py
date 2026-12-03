@@ -69,10 +69,11 @@ def main():
     for ln in open(os.path.join(run, "uploads", "index.tsv")):
         f = ln.rstrip("\n").split("\t")
         ups.setdefault(int(f[2]), []).append((int(f[1]), int(f[3], 16), int(f[4]), f[5]))
-    times = {}
+    times, line_t = {}, [0]
     for ln in open(os.path.join(run, "launches.tsv"), encoding="utf-8", errors="replace"):
         f = ln.split("\t", 2)
         times.setdefault(int(f[1]), []).append(int(f[0]))
+        line_t.append(int(f[0]))                          # the time of each launch log line (from 1)
     for k in times:
         times[k].sort()
 
@@ -80,10 +81,12 @@ def main():
         return open(os.path.join(run, "uploads", u[3]), "rb").read()
 
     # the snapshot's buffers per card (window 1, as layer_list.py orders them) and window 2's after dumps
-    regs, other = {}, {}
+    regs, other, wline = {}, {}, {}
     for ln in open(os.path.join(snap, "index.tsv")):
         f = ln.rstrip("\n").split("\t")
         what, addr, n, dev = f[0], int(f[2], 16), int(f[3]), int(f[6])
+        if what in ("before", "before2", "before3"):
+            wline.setdefault((dev, "123".index(what[-1]) if what != "before" else 0), int(f[1]))
         if what == "before":
             regs.setdefault(dev, []).append((addr, n))
         elif what in ("before2", "before3"):
@@ -157,6 +160,13 @@ def main():
                         pg[pp[0] // 4] = grp
         if sorted(pg) != list(range(n_pass)):
             raise SystemExit(f"card {k}: upload groups for passes {sorted(pg)}, not 0 to {n_pass - 1}")
+        # each window inside its own pass: after that pass's uploads on the card, before the next pass's
+        for w, p_w in enumerate((0, 1, n_pass - 1)):
+            t = line_t[wline[(k, w)]]
+            t_lo = max(u[0] for u in pg[p_w])
+            t_hi = min(u[0] for u in pg[p_w + 1]) if p_w + 1 < n_pass else float("inf")
+            if not t_lo < t < t_hi:
+                raise SystemExit(f"card {k}: window {w + 1} starts at launch log line {wline[(k, w)]}, not in pass {p_w}")
         for w, px in enumerate(("c", "m", "l")):
             p_w = (0, 1, n_pass - 1)[w]
             uses = [0] if w == 0 else (list(range(1, n_pass - 1)) if w == 1 else [n_pass - 1])
