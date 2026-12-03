@@ -30,6 +30,7 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 | 5 | `sm61_timing` | the latencies of 14 fixed-latency instructions on the card, by correctness (QUEUES LA23, [instruction_timing.md](instruction_timing.md)) |
 | 6 | `sm61_vtiming` | the time a dependent step of MUFU, conversions, POPC, FLO, SHFL, BAR and the loads takes (shared memory; VRAM and host memory through L2 and L1), by the clock; the load chains read words holding their own address, so none can fault |
 | 7 | `sm61_throughput` | how many instructions per clock each pipe sustains with 1,024 threads per SM (FFMA, FADD, IADD, XMAD, IDP.4A, LOP3, SHL, MUFU, LDS, SHFL) |
+| 7b | `launch_cost` | what one launch costs when a push buffer replays a list of them, back to back and with waits ([launch_graph.md](launch_graph.md)) |
 | 8 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
 | 9 (with `MODEL`) | `table_reads` | what one token's 16 n-gram table rows cost from the SSD: the row numbers alone, cold page faults, asking ahead with `madvise` as Miner Llama does, warm ([table_reads.md](table_reads.md)); no card involved |
 

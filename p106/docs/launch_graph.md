@@ -35,3 +35,14 @@ save time is for the rig (phase 5).
 | negative control: no wait between launches | refused |
 | negative control: the patches not applied | refused |
 | host ISA | 182 instructions, none outside the Kaby Lake Celeron's |
+
+## What a launch costs (2026-12-03, ready for the rig)
+
+`p106/bench/launch_cost.asm` (in the first-light kit) launches a kernel that only exits, one block of 32 threads, N
+times from one push buffer (N = 1, 16, 256, 1,024), back to back and with WAIT_FOR_IDLE after each as the graph
+orders a stream, then releases one semaphore; it times submission to semaphore, the least of 5 tries, and prints per N
+the time and the time a launch, and the slope from 16 to 1,024: what one more launch costs without the submission and
+the wait. Miner Llama's decode is about 2,500 launch groups a token, so this number, against what CUDA graphs cost the
+fork, says how much a push buffer can save before any kernel changes. Checked on the fake driver
+(`bench/check_launch_cost.sh`: 12,970 launches, no violation; its times there are the tracer's).
+

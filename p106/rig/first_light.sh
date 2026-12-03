@@ -126,11 +126,14 @@ if [ -n "${FAKERM:-}" ]; then
     OK_RC=3 run "instruction latencies (dry run: launched, not run)" "nothing written" ./sm61_timing
     OK_RC=3 run "variable-latency instructions (dry run: launched, not run)" "nothing written" ./sm61_vtiming
     OK_RC=3 run "throughput with many warps (dry run: launched, not run)" "nothing written" ./sm61_throughput
+    run "what one launch costs from a push buffer (dry run: the fake driver's times)" "one more launch" ./launch_cost
 else
     run "instruction latencies by correctness: 14 fixed-latency instructions (QUEUES LA23)" "latency" ./sm61_timing
     run "variable-latency instructions by the clock: MUFU, conversions, SHFL, BAR, shared and global loads (LA23)" \
         "cycles a step" ./sm61_vtiming
     run "throughput with many warps: instructions per clock per SM (LA23)" "per clock per SM" ./sm61_throughput
+    run "what one launch costs from a push buffer (1 to 1,024 launches, back to back and with waits)" \
+        "one more launch" ./launch_cost
 fi
 if [ -n "${MODEL:-}" ]; then
     LIMIT=${LOAD_LIMIT:-3600} run "the model on $CARDS cards, every tensor read back: $(basename "$MODEL")" "all verified" \

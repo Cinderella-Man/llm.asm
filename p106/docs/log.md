@@ -576,3 +576,13 @@ step 3. Details: [hops.md](hops.md), "The hop's time".
 **Tests:** the fake-driver suite (9 and 3 cards): every run's bytes arrive, two copies a card in each of the 41 runs,
 each card reading the buffer the card before wrote; the hop's four controls still refused. **PASS.** **What did not
 work at first:** the suite expected exactly two copies a card; with the timed runs there are 82.
+
+## 2026-12-03 05:12–05:15: what one launch costs from a push buffer, ready for the rig
+
+**What:** `p106/bench/launch_cost.asm`: an exit-only kernel launched 1 to 1,024 times from one push buffer, back to
+back and with WAIT_FOR_IDLE after each, timed to the final semaphore (least of 5), with the cost of one more launch;
+in the first-light kit (step 7b) and `check_all.sh`. Details: [launch_graph.md](launch_graph.md), "What a launch
+costs".
+
+**Tests:** `bench/check_launch_cost.sh` on the fake driver: 12,970 launches, 0 violations, both kinds' lines printed.
+**PASS.**

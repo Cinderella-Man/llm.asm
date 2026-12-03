@@ -62,6 +62,9 @@ python3 -I p106/tools/sm61/gen_timing.py --throughput "$tmp/ttiming.asm" > /dev/
 nasm -f elf64 -Werror $inc -o "$tmp/ttiming.o" "$tmp/ttiming.asm"
 nasm -f elf64 -Werror $inc -o "$tmp/tphost.o" p106/bench/sm61_throughput.asm
 ld -static -nostdlib -o "$kit/sm61_throughput" "$tmp/tphost.o" "$tmp/ttiming.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# and what one launch costs when a push buffer replays a list of them (the port's way to run a pass)
+nasm -f elf64 -Werror $inc -o "$tmp/lc.o" p106/bench/launch_cost.asm
+ld -static -nostdlib -o "$kit/launch_cost" "$tmp/lc.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 # LA31r/LA32r ride along: what reading the n-gram table's rows from the SSD costs (with MODEL, after the load)
 nasm -f elf64 -Werror $inc -o "$tmp/gp10x_ple.o" 00-engine/kernels/sm61/gp10x_ple.asm
 nasm -f elf64 -Werror -o "$tmp/table_reads.o" p106/bench/table_reads.asm
