@@ -11,7 +11,7 @@ default rel
 %include "gp10x_launch.inc"
 
 extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu, g_gpu_verbose
-extern sys_write_str, sys_print_hex64
+extern sys_write_str, sys_print_hex64, sys_print_u64
 extern gp10x_fill_qmd, gp10x_fill_cbuf0, gp10x_push_launch, gp10x_push_sem_release
 extern k_smoke_sm61, k_smoke_sm61_end
 
@@ -34,6 +34,9 @@ s_copy:     db "copy mismatch", 10, 0
 s_copy_ok:  db "copy ok", 10, 0
 s_rel:      db "release0 not written", 10, 0
 s_ok:       db "launch ok", 10, 0
+s_sm_ok:    db "smoke output: ok (out[tid] = tid * 3 + 7 for tid 0-63)", 10, 0
+s_sm_none:  db "smoke output: not written (no card ran the kernel)", 10, 0
+s_sm_bad:   db "smoke output: wrong at tid ", 0
 s_nl:       db 10, 0
 
 section .bss
@@ -169,7 +172,45 @@ _start:
     jne     .rel_fail
     lea     rdi, [s_ok]
     call    sys_write_str
+    ; what the smoke kernel wrote: out[tid] = tid * 3 + base (base 7, tid = threadIdx.x: 0-63 in both blocks)
+    xor     ecx, ecx
+    xor     edx, edx                            ; elements still zero
+.sm:
+    imul    eax, ecx, 3
+    add     eax, 7
+    cmp     [r12 + W_OUT + rcx * 4], eax
+    je      .sm_next
+    cmp     dword [r12 + W_OUT + rcx * 4], 0
+    jne     .sm_bad
+    inc     edx
+.sm_next:
+    inc     ecx
+    cmp     ecx, 64
+    jb      .sm
+    cmp     edx, 64
+    je      .sm_none
+    test    edx, edx
+    jnz     .sm_bad_zero
+    lea     rdi, [s_sm_ok]
+    call    sys_write_str
     xor     edi, edi
+    jmp     .exit
+.sm_none:
+    lea     rdi, [s_sm_none]
+    call    sys_write_str
+    xor     edi, edi
+    jmp     .exit
+.sm_bad_zero:
+    xor     ecx, ecx
+.sm_bad:
+    mov     ebx, ecx
+    lea     rdi, [s_sm_bad]
+    call    sys_write_str
+    mov     edi, ebx
+    call    sys_print_u64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    mov     edi, 1
     jmp     .exit
 
 .init_fail:

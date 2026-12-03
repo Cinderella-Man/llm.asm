@@ -354,3 +354,10 @@ The fake driver now exits with the program's own status when it saw nothing wron
 **Tests:** `check_fakerm.sh` (`FILL_CUBIN`): the kernel found by name and launched with the parameters it was given,
 reported as not written because the fake GPU runs no kernels; `check_first_light.sh`: the dry run passes with it;
 `check_all.sh`: all fourteen checks pass, the hazard baseline included. **PASS.**
+
+## 2026-12-03 02:51–02:55: the smoke kernel's output, checked on a card
+
+**What:** `gp10x_driver_test` now also checks what the smoke kernel wrote (`out[tid] = tid * 3 + 7` for tid 0–63):
+on a card that proves the hand-assembled machine code, the parameters in constant bank 0 and the stack pointer; the
+kit's step 1 asks for it on a rig ("smoke output: ok"), the dry run only for the launch. **Tests:** `check_fakerm.sh`
+(the fake GPU leaves the output untouched: "not written", exit 0) and `check_first_light.sh` pass. **PASS.**

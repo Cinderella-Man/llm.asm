@@ -21,7 +21,7 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 
 | Step | Program | What passing shows |
 |---|---|---|
-| 1 | `gp10x_driver_test` | the 580 driver takes the Pascal call sequence (objects, USERD map, channels); `GPPut` kicks a channel; the copy engine moves 64 KiB through VRAM and back; a QMD 2.1 launch of the smoke kernel completes (its release semaphore arrives) |
+| 1 | `gp10x_driver_test` | the 580 driver takes the Pascal call sequence (objects, USERD map, channels); `GPPut` kicks a channel; the copy engine moves 64 KiB through VRAM and back; a QMD 2.1 launch of the smoke kernel completes (its release semaphore arrives) and its output is right (`out[tid] = tid * 3 + 7`: the hand-assembled machine code, the constant bank's parameters and the stack pointer all work) |
 | 2 | `gp10x_multi_test` | nine cards in one process: one client, one UVM address space, a context per card; a round trip and a launch on each; 64 KiB through all nine with the CPU between |
 | 3 | `gp10x_hop_test` | the CPU-free hop: a host buffer of card *i* shared with card *i*+1 (system-memory duplicate), each card waiting on the one before's semaphore |
 | 4 | `gp10x_fill_test` | one of Miner Llama's compiled kernels run with real data: `fill_kernel<float>` (cubin 124) found by its name in the module image, launched over 65,536 floats of VRAM, and every value read back (on the fake driver the kernel does not run, so the dry run expects "not written") |
@@ -29,7 +29,7 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 
 Step 4 reads back what a compiled kernel computed. The module tests of the fake-driver suite (every kernel of two
 cubins launched once) stay out of the kit: they pass zero parameters, which on a card would make kernels read address
-0 and kill the channel. The smoke kernel's own output (`out[tid] = tid * 3 + base`) is the next readback to add.
+0 and kill the channel.
 
 ## Reading a failure
 

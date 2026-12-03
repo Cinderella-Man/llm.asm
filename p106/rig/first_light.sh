@@ -107,7 +107,11 @@ run() {         # run <title> <expected text> <program> [args]; OK_RC: the exit 
         echo "dry run on the fake driver ($CARDS cards)"
     fi
 } | tee "$log"
-run "one card: init, a VRAM round trip, the smoke kernel" "launch ok" ./gp10x_driver_test
+if [ -n "${FAKERM:-}" ]; then
+    run "one card: init, a VRAM round trip, the smoke kernel (dry run: output not checked)" "launch ok" ./gp10x_driver_test
+else
+    run "one card: init, a VRAM round trip, the smoke kernel and its output" "smoke output: ok" ./gp10x_driver_test
+fi
 run "$CARDS cards in one process: init each, a round trip and a launch on each, a chain through all" "chain ok" ./gp10x_multi_test
 run "the CPU-free hop through $CARDS cards" "hop ok" ./gp10x_hop_test
 # a compiled kernel of Miner Llama's with real data; on the fake driver kernels do not run, so there "not written" passes
