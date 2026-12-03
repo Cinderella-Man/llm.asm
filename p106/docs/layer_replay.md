@@ -153,6 +153,29 @@ on their own:
   sampler's random numbers;
 - empty caches and the prompt fed in.
 
+## The same pass with no byte from cuBLAS (15:03–15:11, rig 1)
+
+With `layer_list.py --tensors --own-router`, each of the pass's 48 router products is Miner Llama's own
+`mul_mat_vec_f` with the layer's `ffn_gate_inp` (512 rows), launched by the port into the buffer the top-k reads; no
+peek, so no byte of the replay comes from cuBLAS.
+
+**Drift, as expected:** the buffers differ from Miner Llama's from the first router on, and the differences grow from
+card to card. Of each hop's 43,520 bytes, 5,150 differ into card 1 and 36,115 into card 8.
+
+**Card 8's results:**
+
+| | The port, own router | Miner Llama |
+|---|---|---|
+| Token drawn | 760, "The" | 760, "The" |
+| Top two logits | 26.438, 25.687 | 26.587, 25.777 |
+| Probabilities after top-p | 0.6794, 0.3206 | 0.6921, 0.3079 |
+
+- The top 10 of the 20 candidates are the same, in the same order.
+- Lower down, near-tied ones swap places, and the 20th differs.
+
+The port can run a pass without cuBLAS and draw the same token. The router's last bits, carried through 48 layers,
+move the final logits by about 0.15.
+
 ## What it shows, and what is next
 
 - Every kernel of the layer is deterministic and runs on the port exactly as under CUDA: 42 kernel instances. 16 of

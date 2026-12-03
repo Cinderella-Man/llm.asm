@@ -1183,3 +1183,15 @@ before and comparing them with Miner Llama's hop. `gguf_vocab.py` spells token i
 
 **Tests:** on rig 1 the pass replay ran through: 2,605 launches, 87 other operations, 489.4 s with a 268.4 s model
 load; no kernel-log error.
+
+## 2026-12-03 15:01–15:12: the pass with the port's own router, no cuBLAS, the same token
+
+**What:** `layer_list.py --own-router` puts the router itself in the list (Miner Llama's `mul_mat_vec_f` with 512 rows,
+into the top-k's input) in place of the snapshot's cuBLAS logits; the nine-card pass replayed with it.
+
+**Found:**
+- The buffers drift from the first router on (the hops differ in 5,150 to 36,115 of 43,520 bytes, card by card).
+- Card 8 still draws 760, "The", with the same top 10 candidates in the same order.
+- The top logits are 26.438 and 25.687, against Miner Llama's 26.587 and 25.777.
+
+**Tests:** on rig 1 the pass ran through (488.4 s); no kernel-log error.
