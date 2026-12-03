@@ -788,3 +788,11 @@ itself have to account for these operations.
 tokens that end inside a character. **Tests:** `check_gbnf.sh --partial`: 265,672 class starts of 613 grammars against
 20 split states, every answer the same as the fork's function; eleven planted mistakes in all caught. **PASS.**
 **What did not work at first:** the harness's new loop reused the register holding the argument count.
+
+## 2026-12-03 07:33–07:45: a larger run of the grammar engine
+
+**What:** every mode of `gbnf_test.py` with a fresh seed (101) and 12,000 random and edited grammars. **Found:** all
+agree; one grammar (`item{2000}` taken as tokens) fills the port's fixed stack pool, because a new stack copies its
+whole parent (stacks thousands deep grow memory quadratically), where the fork's growable memory finishes: the driver
+now counts such tests apart, and the engine needs shared stacks (QUEUES LA36). **What did not work at first:** the
+token generator tripped over edited ranges such as `<[1-2-3]>`.

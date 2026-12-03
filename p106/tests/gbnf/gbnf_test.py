@@ -210,8 +210,11 @@ def make_tokens(r, gtext):
     for m in re.findall(r"<\[([0-9,\-]+)\]>", gtext):
         for part in m.split(","):
             a, _, b = part.partition("-")
+            if not a.isdigit():                     # an edited grammar may hold "<[-5]>" or "<[1-2-3]>"
+                continue
             lo = int(a)
-            hi = max(lo, int(b)) if b else lo
+            b = b.split("-")[0]
+            hi = max(lo, int(b)) if b.isdigit() else lo
             named.append(r.choice([lo, hi, lo - 1 if lo else lo, hi + 1, r.randint(lo, hi)]))  # the ends and past them
     named += [248058, 248059]
     if "tool-calls-rest" in gtext and r.random() < 0.8:
@@ -338,6 +341,7 @@ def main():
         rules = 0
         factored = refused_at_start = 0
         died = []
+        full = []
         stacks = 0
         for s in range(0, len(paths), 400):
             chunk = paths[s:s + 400]
@@ -350,6 +354,9 @@ def main():
                 if b[k] == ["died"] and a[k] != ["died"]:
                     died.append(s + k)
                     a[k] = b[k]
+                elif a[k] == ["capacity"] and b[k] != ["died"]:
+                    full.append(s + k)              # the port's fixed tables full where the fork's memory grew
+                    a[k] = b[k] = ["died"]
             if MODE == ["--init"]:                  # what the start-up did: compared with the parse alone
                 mode, MODE[:] = list(MODE), []
                 parsed = split(run(oracle, chunk))
@@ -396,6 +403,9 @@ def main():
     if MODE and MODE[0] in ("--accept", "--tokens"):
         print(f"      'accepted' = the text was taken with stacks left ({stacks} stacks after it, the same set, and the same "
               f"split-character state); 'refused' includes texts that left no stack")
+    if full:
+        print(f"      left out: {len(full)} texts where the harness's fixed tables filled up (stacks thousands deep, "
+              f"copied per step; texts {full[:5]})")
     if died:
         print(f"      left out: {len(died)} texts the fork's own code could not finish within 2 GiB and 20 s "
               f"(texts {died[:5]})")

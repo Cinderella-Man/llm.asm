@@ -163,6 +163,13 @@ start never matches; the code points it could become, low to high, against each 
 overlong, the starts and middles of real 2-, 3- and 4-byte characters), each answer the same as the fork's own static
 function; a planted mistake (the overlong start let through) caught, eleven in all. **PASS** (07:31).
 
+**A larger run (07:45), seed 101, 12,000 random and edited grammars per mode:** parsing, start-up, first stacks,
+taking text, taking tokens and split characters all agree (up to 14,010 tests a mode; 1,004,289 class starts in the
+last). Left out and counted: up to 4 tests a mode that the fork's own code does not finish within 2 GiB and 20 s, and
+1 (`item{2000}` taken as tokens) where the port's fixed stack pool fills: a new stack copies its whole parent, so
+stacks thousands deep cost memory quadratically. The fork's vectors do the same within its memory; the port's engine
+needs shared stacks (each stack a link to its parent) before long repetitions are safe (QUEUES LA36).
+
 Not yet ported: the end-of-generation check (`llama_grammar_accept_impl`: allowed only when a stack is empty), the
 one-token check and the full-row mask (`llama_grammar_apply_impl` / `llama_grammar_reject_candidates`, a level per code
 point over the candidates), and the sampler's use (prefill, resample with its own draw); next, against the fork's code
