@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Every check of the P106 port that needs no card, in the build image (p106/docker), from the repository root:
 #   OGKM=<open-gpu-kernel-modules 580.178.04 checkout> GGUFPY=<Miner Llama's gguf-py> CUBINS=<carved sm_61 cubins> \
-#       [LISTINGS=<nvdisasm listings, for the hazard check>] p106/tests/check_all.sh
+#       [LISTINGS=<nvdisasm listings, for the hazard checks>] [LLAMA_SRC=<the fork's sources, for the text split>] \
+#       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -37,6 +38,7 @@ check ple              ""                    p106/tests/ple/check_ple.sh
 check rng              ""                    p106/tests/rng/check_rng.sh
 check expf             ""                    p106/tests/expf/check_expf.sh
 check spec             ""                    p106/tests/spec/check_spec.sh
+check pretok           "LLAMA_SRC"           p106/tests/pretok/check_pretok.sh
 check taper            ""                    p106/tests/taper/check_taper.sh
 check host_costs       ""                    p106/bench/check_host_costs.sh
 check timing           "OGKM"                p106/bench/check_timing.sh

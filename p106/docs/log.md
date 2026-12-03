@@ -447,3 +447,16 @@ one issue, a pair ptxas never formed, a second that reads the first's result). D
 3,000 each; the committed rules pass all 9,939,852 instructions. **PASS.** **What did not work at first:** requiring the
 exact (first, second) pairs seen gave 6,197 held-out false alarms; any learned first beside any learned second gives
 46 and still catches every control. The check script first misread a two-word control name.
+
+## 2026-12-03 04:12–04:20: the tokenizer's text split, as Miner Llama splits it
+
+**What:** a comparison of upstream's Qwen3.5 pre-split (`host_tokenizer.asm`'s `encode_text`, included unchanged)
+with the fork's `unicode_regex_split` for Flash-Next's `qwen35` pre-tokenizer; and, from what it found,
+`00-engine/kernels/sm61/qwen35_unicode/unicode.inc`, the character classes generated from the fork's own Unicode
+tables (`p106/tools/gen_unicode_classes.py`). Details: [pretokenizer.md](pretokenizer.md).
+
+**Tests:** `tests/pretok/check_pretok.sh`: every code point in five contexts, 50,000 generated texts and 8,758
+agent-check texts split the same; a control with Qwen2's expression differs on 15,042 of 20,000. **PASS.** **What did
+not work at first:** with upstream's own table (Unicode 16.0.0), 4,433 code points split differently: characters newer
+than the fork's tables (U+0897, U+1C89 …) are letters to upstream and unassigned to llama.cpp. Random texts never hit
+them; only the every-code-point probe did.
