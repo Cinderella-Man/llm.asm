@@ -675,3 +675,26 @@ first dimensions were powers of two, whose fast-division multipliers are trivial
 the constants; the tensor is 64 × 6 × 5 × 34 now.
 The relu_sqr test got the same self-test build (05:48): its emulation and check agree on all 65,536 values, and one
 corrupted value is reported.
+
+## 2026-12-03 05:48–06:00: the activation quantizer on Flash-Next's row length, in the kit; the fork builds with fast math
+
+**What:** `tests/fakerm/gp10x_quant_test.asm`: Miner Llama's `quantize_q8_1` (cubin 30), the kernel that turns
+activations into the 8-bit blocks every quantized matrix product reads, over rows of 2,560 (2,500 values, so each row
+has a partial block and an all-zero block), 4 × 3 × 2 rows through its strides and a fast-division constant; 69,120
+output bytes. Kit step 4d ([first_light.md](first_light.md)), self-tested in `check_kernel_tests.sh`.
+
+**Found:** the fork compiles its CUDA code with `-use_fast_math` (`ggml-cuda/CMakeLists.txt`), and the cubin shows
+what that does to this kernel: d = amax / 127 is `FMUL32I` by 0.0078740157 (1/127 rounded to a float), and x / d is
+x × `MUFU.RCP`(d), an approximate reciprocal (within 1 ulp, by an algorithm the CPU cannot reproduce bit for bit);
+roundf is trunc(t + copysign(0.5, t)) added toward zero, which is exact. So a CPU reference cannot match every byte
+by dividing. The check takes what can be exact (d's half, d·sum's half from the card's own q's) bit for bit, every q
+exactly roundf(x / d) except within 4 ulp of a rounding boundary, where either neighbour passes. Every kernel I port
+that divides has the same property, and the bit-exact rule for the port's own kernels has to say which reciprocal it
+means.
+
+**Tests:** the self-test build (the kernel's arithmetic with a correctly rounded reciprocal) passes all 69,120 bytes,
+744 planted ties counted; one corrupted q is refused (byte 261); a build that rounds the 744 ties the other way passes
+and says so; the dry run launches once with no violation; the kit check passes (19 files). **PASS.** **What did not
+work at first:** the first reference divided (`divss`), which the card does not; `andps` with a memory operand faulted
+(it needs 16-byte alignment); `near` is a NASM keyword; random inputs put no value near a boundary (0 of 61,440), so
+the either-neighbour path went untested until the planted ties.
