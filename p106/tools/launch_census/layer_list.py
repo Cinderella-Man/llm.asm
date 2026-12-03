@@ -103,14 +103,25 @@ def main():
         f = ln.rstrip("\n").split("\t")
         if len(f) >= 4:
             kern.setdefault(norm(f[1]), fields(f[3]))
-    # the window's launches on the card (line numbers from 1)
+    # the window's launches on the card (line numbers from 1); the hop's receive just before it and its send just after
+    # it on the card (k_hop_mb_recv / _send: their buffer on the card, for a chained replay of the cards)
     ops, bad, skipped = [], [], []
+    hops = {}
     t_first = t_last = None
+    prev = None
     for i, ln in enumerate(open(log, encoding="utf-8", errors="replace"), 1):
         if i < first:
+            f = ln.rstrip("\n").split("\t")
+            if len(f) >= 9 and int(f[1]) == card:
+                prev = f
             continue
         if i > last:
-            break
+            f = ln.rstrip("\n").split("\t")
+            if len(f) >= 9 and int(f[1]) == card and "keepalive" not in f[3]:
+                if "k_hop_mb_send" in f[3]:
+                    hops["out"] = f
+                break
+            continue
         f = ln.rstrip("\n").split("\t")
         if len(f) < 9 or int(f[1]) != card:
             continue
@@ -188,6 +199,17 @@ def main():
             continue
         ops.append((t, "copy", (d[0], d[1], s[0], s[1], n)))
     ops.sort(key=lambda o: o[0])
+    if prev is not None and "k_hop_mb_recv" in prev[3]:
+        hops["in"] = prev
+    for side, f in hops.items():                    # the hop's buffer word on the card (8-byte words of its block)
+        raw = bytes.fromhex(f[8])
+        for w in range(0, len(raw) - 7, 8):
+            hit = where(struct.unpack("<Q", raw[w:w + 8])[0])
+            if hit is not None and hit[0] >= 0:
+                hops[side] = (w, hit[0], hit[1])
+                break
+        else:
+            hops[side] = None
     # the router checks: before each peek, the next mul_mat_vec_f launch with the router's weights
     if lay_names:
         extra = []
@@ -246,6 +268,11 @@ def main():
          f"; snapshot {os.path.basename(os.path.normpath(snap))}, card {card}, launch log lines {first} to {last}",
          f"%define LL_NREG {len(regs)}", f"%define LL_NMOD {len(mods)}", f"%define LL_NKERN {len(kerns)}",
          f"%define LL_NOPS {len(ops)}", f"%define LL_WBYTES {wsize}", f"%define LL_CARD {card}"]
+    for side in ("in", "out"):
+        h = hops.get(side)
+        if h:
+            L.append(f"%define LL_HOP{side.upper()}_REG {h[1]}    ; the hop's {side} buffer: word {h[0]} of its block")
+            L.append(f"%define LL_HOP{side.upper()}_DELTA {h[2]}")
     L += [f"extern llmod_{m}" for m in range(len(mods))]
     L += ["section .rodata", "align 8", "ll_mods:"] + [f"    dq llmod_{m}   ; {c}" for m, c in enumerate(mods)]
     L.append("ll_kern:                                ; module, name")
@@ -315,6 +342,9 @@ def main():
     L.append(f"%define LL_NROUTER {counts['router']}")
     with open(os.path.join(out, "layer_list.inc"), "w", encoding="utf-8") as fo:
         fo.write("\n".join(L) + "\n")
+    for side in ("in", "out"):
+        h = hops.get(side)
+        print(f"hop {side}: " + (f"buffer {h[1]} + {h[2]} (word {h[0]} of the hop's block)" if h else "none"))
     print(f"window: launch log lines {first} to {last} on card {card}: {counts['launch']} launches, {counts['copy']} "
           f"copies, {counts['copy2d']} 2-D copies, {counts['fill']} fills, {counts['peek']} peeks, "
           f"{counts['router']} router checks; {nrel} pointers relocated; {len(regs)} buffers "
