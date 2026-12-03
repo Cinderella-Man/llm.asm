@@ -126,6 +126,8 @@ if [ -n "${FAKERM:-}" ]; then
         "was not written" ./gp10x_scale_test
     OK_RC=3 run "the activation quantizer: quantize_q8_1 (dry run: launched, output not checked)" \
         "was not written" ./gp10x_quant_test
+    OK_RC=3 run "a launch replayed from the census: rms_norm_f32 (dry run: launched, output not checked)" \
+        "was not written" ./gp10x_replay_test
 else
     run "a compiled kernel with real data: fill_kernel<float>, 65,536 values read back" "output ok" ./gp10x_fill_test
     run "a compiled arithmetic kernel on real inputs: relu_sqr, 65,536 values against the CPU" "output ok" ./gp10x_unary_test
@@ -133,6 +135,8 @@ else
         ./gp10x_scale_test
     run "the activation quantizer quantize_q8_1 on Flash-Next's row length, every byte against the CPU" "output ok" \
         ./gp10x_quant_test
+    run "a launch replayed from the census: rms_norm_f32 with Miner Llama's own parameter block, against the CPU" \
+        "replay ok" ./gp10x_replay_test
 fi
 # LA23: fixed latencies by correctness, then variable-latency instructions by the clock (one thread each). The load
 # chains run last: each load reads a word holding its own address, so none can fault, but if one did it ends the run

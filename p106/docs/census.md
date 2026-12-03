@@ -69,12 +69,12 @@ reads only the start of each shard), finds each card's buffer base in the parame
 | not read in this census | `blk.1.ple_conv1d.weight` (open: the per-layer embedding's convolution reads it some other way) |
 
 So a launch's parameter block from the census can be replayed by the port with its own base per card in place of
-Miner Llama's, now that the port's loader lays the tensors out the same way (LA50: on rig 2 at 10:32 every one of the
+Miner Llama's, now that the port's loader lays the tensors out the same way (LA53: on rig 2 at 10:32 every one of the
 1,222 tensors landed at the census layout's card and offset, [loader.md](loader.md)). The layout is in
 [tables/flash_next_v5_layout.tsv](tables/flash_next_v5_layout.tsv) (card, offset, bytes allocated, tensor, type) and
 the file's tensor table in [tables/flash_next_v5_tensors.tsv](tables/flash_next_v5_tensors.tsv). The pointers outside
 the weight buffers (the compute buffer, the caches and recurrent states, the host's hop and input buffers) are next
-(LA51).
+(LA54).
 
 **The other pointers, a first map (card 0, by the kernels and parameters that use them):**
 
@@ -98,26 +98,57 @@ count and the caches' fill are not in the parameters (Miner Llama uploads them a
 launches can be built once, as the port's push buffers, and submitted again each pass with only the hops' sequence
 numbers and the input uploads new. That is what v5's forced CUDA graphs do; here it falls out of the data.
 
+**Every allocation, and each card's memory (10:34–10:50, rig 1, the census again with `ALLOC_LOG`):** the logger
+also recorded every allocation (336: 105 `cudaMalloc` and their frees, 53 `cudaMallocHost`, 25 `cudaHostAlloc`, 10
+reservations of ggml-cuda's virtual-memory pool and 19 mappings into them), 32,994 launches, the reply again correct.
+Each card's weight buffer is one `cudaMalloc` of exactly the rebuilt layout's size (4,431.2 MiB on card 0 …), and the
+MTP draft's is one of 2,562.0 MiB on card 8 that starts with the draft's own token embeddings (675,430,400 bytes), then
+its head, block 48 and its `nextn` tensors. With the allocations live during a pass as the regions, every pointer of a
+verify pass and of a draft pass falls in one, and each region gets its true size. The device memory a verify pass
+uses, MiB (the K/V cache sized for Flash-Next's 131,072-token context; the pool reserves 32 GiB of addresses a card
+and maps 4 MiB of it):
+
+| card | weights | MTP draft | compute | K/V cache | indexer caches | recurrent states | other | pool | all, of 6,144 |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 4,431.2 | | 207.4 | 257.0 | 65.6 | 63.8 | | 4.0 | 5,029.0 |
+| 1 | 4,384.9 | | 175.9 | 513.0 | 129.6 | 49.9 | | 4.0 | 5,257.3 |
+| 2 | 4,399.6 | | 175.5 | 257.0 | 65.6 | 62.3 | | 4.0 | 4,964.1 |
+| 3 | 4,401.3 | | 175.9 | 513.0 | 129.6 | 49.9 | | 4.0 | 5,273.6 |
+| 4 | 3,677.9 | | 175.5 | 257.0 | 65.6 | 49.9 | | 4.0 | 4,229.9 |
+| 5 | 4,415.9 | | 175.5 | 257.0 | 65.6 | 62.3 | | 4.0 | 4,980.4 |
+| 6 | 3,683.8 | | 175.9 | 513.0 | 129.6 | 37.4 | | 4.0 | 4,543.7 |
+| 7 | 4,427.4 | | 175.5 | 257.0 | 65.6 | 62.3 | | 4.0 | 4,991.8 |
+| 8 | 1,907.9 | 2,562.0 | 570.7 | 514.0 | 292.2 | 12.5 | 5.0 | 6.0 | 5,870.3 |
+
+(Cards 1, 3 and 6 hold two attention layers, so twice the K/V and indexer caches; card 8 holds the draft's own
+contexts too. Buffers no pointer of the pass touches, such as the context checkpoints' stores, are not counted.)
+The replay tables below are from this run (passes 220 and 219); the first run's clustered regions gave the same
+counts.
+
 **A verify pass as a replay table (10:30, `census_replay.py`):** every launch of one verify pass (the census's
 pass 217) with its kernel, grid, block, shared memory and parameter block, and every pointer in the block resolved to
 a region and an offset: the weights by tensor (from the layout above), the other buffers as clusters of the
 pointer-typed parameters' addresses over the whole census, and inside struct parameters (the hop mailbox's argument
 block, the bf16 products' and others' argument structs) each 8-byte-aligned word that falls in one of those regions.
 2,690 launches on the nine cards; 1,245 pointers into the weights, 6,855 into the other regions (1,256 of them words
-inside structs); no pointer parameter outside every region. The table keeps each block with its relocated words
+inside structs); no pointer parameter outside every region (with the allocation log's regions, pass 220 of the second
+run: the same 1,245 and 6,855, of them 1,256 struct words, none outside; a pool reservation counts only as far as it
+is mapped, and a struct word must be 4-byte aligned, or packed constants such as a `uint3`'s two words read as an
+address inside the 32 GiB reservation). The table keeps each block with its relocated words
 zeroed, which is what stays the same whatever addresses the port's buffers get:
 [tables/replay_verify_pass.tsv.gz](tables/replay_verify_pass.tsv.gz) (the regions' sizes at its end). The MTP draft
 file's weights sit in a buffer of their own on card 8, laid out the same way (its output head first, then block 48 in
 `load_block`'s order, then the block's six `nextn` tensors; `census_tensors.draft_layout`): all 17 of its pointers at a
 tensor's first byte and all 33 tensors read. A draft pass (pass 216, 391 launches on card 8) then resolves fully: 113
-pointers into the draft's weights, 984 into the other regions, none outside:
+pointers into the draft's weights, 984 into the other regions, none outside (the second run's pass 219 with the draft's
+embeddings in its layout: 117 and 977):
 [tables/replay_draft_pass.tsv.gz](tables/replay_draft_pass.tsv.gz). The draft file's tensor table is
 [tables/flash_next_v5_draft_tensors.tsv](tables/flash_next_v5_draft_tensors.tsv).
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
 second pool reservation for the draft's context. For the replay each region gets the port's own base, the same
 offsets; the values that change from pass to pass (positions, token counts, the cache's fill) come from comparing the
-passes' blocks (LA51).
+passes' blocks (LA54).
 
 Left for LA03: the time each launch takes (with `GGML_CUDA_PROFILE` or events), the per-layer outputs for a fixed
 greedy prompt, and the agent check's numbers on the rig for the bar.

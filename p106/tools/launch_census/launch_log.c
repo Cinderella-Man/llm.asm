@@ -7,7 +7,7 @@
 // calls). With ALLOC_LOG=<file.tsv> it also records every allocation the runtime and ggml-cuda make (cudaMalloc,
 // cudaMallocManaged, cudaMallocHost, cudaHostAlloc, cudaHostRegister, cudaFree, the driver's cuMemAlloc,
 // cuMemAddressReserve, cuMemCreate and cuMemMap of ggml-cuda's virtual-memory pool): nanoseconds, the card, the
-// call, the address, the bytes, the result, so each region of the census's pointers gets its true base and size (LA51).
+// call, the address, the bytes, the result, so each region of the census's pointers gets its true base and size (LA54).
 //   LD_PRELOAD=liblaunchlog.so LAUNCH_LOG=<file.tsv> [ALLOC_LOG=<allocs.tsv>] llama-server ...
 #define _GNU_SOURCE
 #include <cuda.h>
@@ -85,7 +85,9 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
         if (out) {
             setvbuf(out, NULL, _IOFBF, 1 << 20);
         }
-        t0 = now();
+        if (!t0) {
+            t0 = now();     // one clock for launches and allocations (the first record of either kind starts it)
+        }
     }
     if (out) {
         fprintf(out, "%llu\t%d\t%s\t%s\t%u,%u,%u\t%u,%u,%u\t%zu\t%p\t%s\n", (unsigned long long) (now() - t0), dev,

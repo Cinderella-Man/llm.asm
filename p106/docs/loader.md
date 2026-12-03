@@ -18,7 +18,7 @@ From llama.cpp's tensor classes (`src/llama-arch.cpp`, `LLM_TENSOR_INFOS`), chec
 | `output*` (`output`, `output_hc_norm`, `output_hc_up`, `output_hc_down`, `output_screen`) | output layer | the output layer's card (card 8) |
 | `token_embd`, `per_layer_token_embd` (the n-gram table) | input layer | the host, read from the mapped file (llama.cpp keeps the input layer there) |
 
-Each card gets one VRAM allocation laid out as Miner Llama's (LA50, since 2026-12-03 10:20; before, file order at
+Each card gets one VRAM allocation laid out as Miner Llama's (LA53, since 2026-12-03 10:20; before, file order at
 256-byte steps): the tensors in the order the model code creates them (`load_arch_tensors` in
 `src/models/qwen4exp.cpp`: the output layer's four tensors first on its card, then per layer the hyper-connection
 mixers, the token mixer, the per-layer embedding block, the router, the experts and the shared expert), each at a
@@ -38,7 +38,7 @@ host memory holds two halves per card, whatever the model's size, which is what 
 
 ## Tests (`p106/tests/load/check_load.sh`, in the build image)
 
-**Since LA50 (2026-12-03 10:23):** the test model writes each layer's tensors in another order than the model code
+**Since LA53 (2026-12-03 10:23):** the test model writes each layer's tensors in another order than the model code
 creates them and includes 48 padded tensors (Q2_0 with 640-value rows); `load_test.py` takes every tensor's expected
 offset from the census tool's reference (`census_tensors.layout`, the one that matched the real census) and checks
 each padding was written by a copy of exactly its size to the byte after its tensor. 197 tensors, every offset equal,

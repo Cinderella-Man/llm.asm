@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One pass of a census as a replay table (LA51): every launch with its kernel, grid, block, shared memory and
+"""One pass of a census as a replay table (LA54): every launch with its kernel, grid, block, shared memory and
 parameter block, and every pointer in the block resolved to a region and an offset in it, so the port can rebuild the
 pass with its own buffers. Regions per card: the weights (each pointer named by tensor, from census_tensors.py's
 layout), and the other buffers found as clusters of the addresses in pointer-typed parameters over the whole census
@@ -11,6 +11,11 @@ parameter that falls in no region is reported, and the tool exits 1.
                    [--draft draft_tensors.tsv] [--draft-card 8] [--split 6,6,6,6,5,6,5,6,3] [--gap 3000]
 
 --draft names the MTP draft file's weights too (its own buffer on --draft-card, census_tensors.draft_layout).
+--allocs takes the regions from the census's allocation log (launch_log.c with ALLOC_LOG) instead of clusters: each
+allocation live during the pass (cudaMalloc, the host allocations, each virtual-memory reservation of ggml-cuda's
+pool; made before the pass ends, not freed before it starts) that a pointer falls in is a region with its true base
+and size. (Logs from before the logger kept one clock restart it at the first launch: records before that point
+count as made before every pass.)
 
 Output columns: index, card, kernel, grid, block, shared memory, parameter bytes, relocations
 ("offset:region+delta" separated by spaces; a weight region's delta is "tensor+bytes"), and the block with every
@@ -50,7 +55,7 @@ def main():
         f = line.rstrip("\n").split("\t")
         if len(f) >= 4:
             kern.setdefault(norm(f[1]), fields(f[3]))
-    rows, allwords = [], collections.defaultdict(collections.Counter)
+    rows, allwords, span = [], collections.defaultdict(collections.Counter), None
     users = collections.defaultdict(collections.Counter)
     k, last = 0, None
     for line in open(log, encoding="utf-8", errors="replace"):
@@ -74,7 +79,7 @@ def main():
             for w in cands:
                 if w + 8 <= len(raw):
                     v = struct.unpack("<Q", raw[w:w + 8])[0]
-                    if v and (typed or USER_LO <= v < USER_HI):
+                    if v and (typed or (USER_LO <= v < USER_HI and v & 3 == 0)):
                         words.append((w, v, fname, typed))
         for w, v, fname, typed in words:
             if typed:
@@ -82,6 +87,7 @@ def main():
                 users[(card, v)][re.sub(r"^_Z\d+", "", name)[:26]] += 1
         if k == want:
             rows.append((card, name, f[4], f[5], f[6], raw, words))
+            span = (span[0] if span else t, t)
     if not rows:
         raise SystemExit(f"no pass {want} in the census")
     # regions per card: the weights from the layout, the rest clustered over the whole census
@@ -95,6 +101,35 @@ def main():
             best = max(best, (sum(1 for v in vals if v - base in starts), base))
         return best[1], total, starts
 
+    allocs = []                                         # (base, end, call, card): every allocation live during the pass
+    if "--allocs" in a:
+        live, prev, reset, mapped = {}, -1, False, []
+        for line in open(a[a.index("--allocs") + 1], encoding="utf-8"):
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 6 or f[5] != "0":
+                continue
+            t = int(f[0])
+            reset = reset or t < prev
+            prev = t
+            when = t if reset else -1                   # before the clock restarted: before every launch
+            addr, size = int(f[3], 16), int(f[4])
+            if f[2] == "cuMemMap":
+                mapped.append((addr, addr + size))
+            if f[2] == "cudaFree":
+                if when < span[0]:
+                    live.pop(addr, None)                # freed before the pass started
+            elif f[2] in ("cudaMalloc", "cudaMallocManaged", "cudaMallocHost", "cudaHostAlloc", "cudaHostRegister",
+                          "cuMemAlloc", "cuMemAddressReserve") and addr and when <= span[1]:
+                live[addr] = (addr, addr + size, f[2], int(f[1]))
+        # a pool reservation counts only as far as it is mapped (ggml-cuda maps it from its start as the pool grows)
+        for k, (lo, hi, call, dev) in list(live.items()):
+            if call == "cuMemAddressReserve":
+                top = max([e for b, e in mapped if lo <= b < hi] or [lo])
+                if top > lo:
+                    live[k] = (lo, top, call, dev)
+                else:
+                    del live[k]
+        allocs = sorted(live.values())
     for card in sorted(allwords):
         vals = sorted(allwords[card])
         wbase, total, starts = fit(vals, lay.get(card, []))
@@ -106,11 +141,23 @@ def main():
             regs.append(("draft", dbase, dbase + dtotal))
             rest = [v for v in rest if not (dbase <= v < dbase + dtotal)]
         clusters = []
-        for v in rest:
-            if clusters and v - clusters[-1][-1] < GAP:
-                clusters[-1].append(v)
-            else:
-                clusters.append([v])
+        if allocs:                                      # the allocation each pointer falls in
+            byalloc = collections.defaultdict(list)
+            starts_a = [x[0] for x in allocs]
+            for v in rest:
+                j = bisect.bisect_right(starts_a, v) - 1
+                if j >= 0 and v < allocs[j][1]:
+                    byalloc[j].append(v)
+            for j in sorted(byalloc):
+                lo, hi, call, dev = allocs[j]
+                top = collections.Counter(u for v in byalloc[j] for u in users[(card, v)]).most_common(1)[0][0]
+                regs.append((f"r{len(regs) - 1}:{call}:{top}", lo, hi))
+        else:
+            for v in rest:
+                if clusters and v - clusters[-1][-1] < GAP:
+                    clusters[-1].append(v)
+                else:
+                    clusters.append([v])
         for i, c in enumerate(clusters):
             top = collections.Counter(u for v in c for u in users[(card, v)]).most_common(1)[0][0]
             regs.append((f"r{i}:{top}", c[0], c[-1] + 1))

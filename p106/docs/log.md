@@ -912,7 +912,7 @@ quantized rows padded to 512 values) and checks it against every pointer in the 
 tensors; 156 pointers on card 0 … 54 on card 8), each quantized kernel's type its tensor's type. `output.weight` is
 read through a struct parameter, `blk.1.ple_conv1d.weight` not at all in this census. The other pointer regions mapped
 by their users (the memory pool, the compute buffer, the caches, the recurrent states). So the port can replay
-Miner Llama's parameter blocks with its own base per region, once its loader uses the same layout (LA50).
+Miner Llama's parameter blocks with its own base per region, once its loader uses the same layout (LA53).
 
 **Tests:** the tool exits 1 when any pointer into a weight buffer misses a tensor's start, and 2 for a census without
 parameter blocks (the first census, `r1`); on the parameter census it exits 0.
@@ -931,7 +931,7 @@ weights, laid out like the target's: its head, block 48, its nextn tensors).
 **Tests:** the replay tool exits 1 if any pointer parameter falls outside every region (0 on both passes); the draft
 layout puts all 17 of its pointers at a tensor's first byte.
 
-## 2026-12-03 10:20–10:33: the loader in Miner Llama's layout (LA50)
+## 2026-12-03 10:20–10:33: the loader in Miner Llama's layout (LA53)
 
 **What:** `gp10x_load.asm` sorts each card's tensors into the model code's creation order (a table of the per-layer
 names), places them at 128-byte steps with ggml-cuda's row padding after quantized tensors, and zeroes each padding by
@@ -944,3 +944,21 @@ offset, every byte read back equal (7:39.88).
 `census_tensors.layout`, each padding written by its own copy) **PASS**, six negative controls refused; on rig 2 the
 offsets compared with `tables/flash_next_v5_layout.tsv` line by line, 1,222 of 1,222 equal, **PASS**, no kernel-log
 error.
+
+## 2026-12-03 10:34–10:55: the allocations; the first launch replayed from the census (LA55)
+
+**What:** the census again on rig 1 with every allocation logged; `census_replay.py --allocs` takes its regions from
+the allocations live during a pass. `replay_block.py` turns one launch of the replay table into a NASM include, and
+`gp10x_replay_test` (in the kit) launches Miner Llama's own `rms_norm_f32` with the census's parameter block, only its
+three pointers moved to the test's buffers. (The ids of the last three entries were first written LA50, LA51 and
+LA52, which the queue already used; they are LA53, LA54 and LA55.)
+
+**Found:** each weight buffer is one `cudaMalloc` of exactly the rebuilt layout's size; the MTP draft's is one of
+2,562.0 MiB on card 8 starting with its own token embeddings. Every pointer of a verify pass and a draft pass falls in
+an allocation live during the pass, with the same counts as the first run's clusters (1,245 into the weights, 6,855
+elsewhere), after two fixes to the struct-word rule (a pool reservation counts only as far as it is mapped; a word must
+be 4-byte aligned). Each card's memory per pass is tabled in census.md (card 8: 5,870.3 MiB of 6,144). The replayed
+`rms_norm_f32` on rig 2's card 0 gave all 40,960 outputs within 1e-5 of the CPU, twice.
+
+**Tests:** the replay test on the fake driver: one launch, no violation, exit 3 (no card runs it); on rig 2 **PASS**
+twice; its negative control (the CPU's weights row taken by channel) refused at float 2,560; no kernel-log error.

@@ -9,7 +9,7 @@
 ; Placement (llama.cpp's classes, src/llama-arch.cpp LLM_TENSOR_INFOS): "blk.<n>." tensors belong to layer n;
 ; names starting "output" (output, output_norm, output_hc_*, output_screen) to the output layer, number n_layer;
 ; everything else (token_embd, per_layer_token_embd: the n-gram table) to the input layer, which llama.cpp keeps on the
-; host. Each card gets one VRAM allocation laid out as Miner Llama's (found exact in its launch census, LA50): the
+; host. Each card gets one VRAM allocation laid out as Miner Llama's (found exact in its launch census, LA53): the
 ; tensors in the order the model code creates them (src/models/qwen4exp.cpp, load_arch_tensors: the output layer's
 ; tensors first, then per layer the order of ld_suffixes; a name the table lacks goes after the known ones of its layer,
 ; in file order), each at a 128-byte step, a quantized tensor whose rows are not a multiple of 512 values followed by

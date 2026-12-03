@@ -148,3 +148,12 @@ verify pass's eight hops that is est. 0.1 ms: a small gain, the hop is not where
 because each chunk costs est. 7 µs beyond its bytes (the four-token hop's bytes at 8 chunks, the slower copy in plus
 one chunk out, predict 257 µs and the fixed part 20); the copy channel's semaphore acquire retry is the suspect (QUEUES
 LA48).
+
+**A launch replayed from the census (10:40, rig 2, kit `3ee91c50`, `gp10x_replay_test`):** launch 1 of a verify pass
+on card 0, the hyper-connection mixer's fused norm `rms_norm_f32<float, 1024, 1, true, true, false, false, float>`
+(llama-server.22), launched by the port with the parameter block exactly as Miner Llama's census recorded it (228
+bytes: 2,560 columns, 4 rows of 4 channels, the strides, eps, the weights' fast-division constants), only its three
+pointers moved to the test's buffers (x, dst and the weights). All 40,960 outputs within 1e-5 of the CPU's double
+computation, in both of two runs; the negative control (the CPU's weights row taken by channel instead of row) is
+refused at float 2,560. It is the first of the 2,690 launches of a verify pass done the way the port will do them all
+(census.md, "A verify pass as a replay table").

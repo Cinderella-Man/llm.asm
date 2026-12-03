@@ -108,15 +108,16 @@ NEXTN = ["eh_proj", "enorm", "hnorm", "hc_head_norm", "hc_head_down", "hc_head_u
 
 
 def draft_layout(tensors):
-    """-> [(offset, alloc, name)]: the MTP draft file's buffer on its card (found exact in the census: its output head
-    first, then each block in load_block's order, then the block's nextn tensors; the embeddings on the host)."""
+    """-> [(offset, alloc, name)]: the MTP draft file's buffer on its card (found exact in the census, its base the
+    first byte of a cudaMalloc of exactly this size: the draft's own token embeddings, its output head, then each block
+    in load_block's order, then the block's nextn tensors)."""
     blk = blocks()
-    order = [n for n in OUTPUT if n in tensors]
+    order = [n for n in ["token_embd.weight"] + OUTPUT if n in tensors]
     for il in sorted({int(m.group(1)) for n in tensors for m in [re.match(r"blk\.(\d+)\.", n)] if m}):
         names = [f"blk.{il}.{o.partition('@')[0]}" for o in ORDER]
         order += [n for i, n in enumerate(names) if n in tensors and n not in names[:i]]
         order += [f"blk.{il}.nextn.{x}.weight" for x in NEXTN if f"blk.{il}.nextn.{x}.weight" in tensors]
-    left = [n for n in tensors if n not in order and n not in HOST]
+    left = [n for n in tensors if n not in order]
     if left:
         raise SystemExit(f"draft tensors with no place in the layout: {left[:8]}")
     rows, off = [], 0
