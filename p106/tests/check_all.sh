@@ -41,6 +41,7 @@ check launch           ""                    p106/tests/check_launch.sh
 check split            ""                    p106/tests/split/check_split.sh
 check ple              ""                    p106/tests/ple/check_ple.sh
 check rng              ""                    p106/tests/rng/check_rng.sh
+check inputs           ""                    p106/tests/inputs/check_inputs.sh
 check expf             ""                    p106/tests/expf/check_expf.sh
 check spec             ""                    p106/tests/spec/check_spec.sh
 check pretok           "LLAMA_SRC"           p106/tests/pretok/check_pretok.sh
