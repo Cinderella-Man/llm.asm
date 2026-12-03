@@ -6,7 +6,9 @@
 #   LOGLIB=<liblaunchlog.so> OUT=<folder> [PORT=8099] [TOKENS=24] [LAUNCH_PARAMS=1: every parameter block]
 #   [ALLOCS=1: every allocation, in $OUT/allocs.tsv] [SNAP_DIR=... SNAP_FIRST=... SNAP_LEN=... SNAP_PEEK=...: one
 #   card's buffers before and after a window of its launches, as launch_log.c says] [SEED=<n>: the request's sampling
-#   seed, so two runs draw the same tokens] run_census.sh
+#   seed, so two runs draw the same tokens] [UPLOAD_DIR=...: the bytes of every upload, as launch_log.c says]
+#   run_census.sh   (also writes the templated prompt and its token ids, from the server's /apply-template and
+#   /tokenize, to prompt_template.json and prompt_tokens.json)
 set -u
 : "${BIN:?}" "${MODEL:?}" "${DRAFT:?}" "${SETTINGS:?}" "${LOGLIB:?}" "${OUT:?}"
 PORT=${PORT:-8099}
@@ -27,6 +29,14 @@ for _ in $(seq 1 600); do                        # the load: up to 10 minutes
     sleep 1
 done
 date +%s.%N > "$OUT/ready"
+# the prompt as the server templates and tokenizes it (its own /apply-template and /tokenize), for the port's inputs
+msgs='[{"role":"user","content":"Write a short Python function that adds two numbers."}]'
+curl -s -m 60 "http://127.0.0.1:$PORT/apply-template" -H 'Content-Type: application/json' \
+    -d '{"messages":'"$msgs"'}' > "$OUT/prompt_template.json"
+python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1]))["prompt"]; print(json.dumps({"content": p, "add_special": True, "parse_special": True, "with_pieces": True}))' \
+    "$OUT/prompt_template.json" > "$OUT/tokenize_request.json" 2>/dev/null &&
+    curl -s -m 60 "http://127.0.0.1:$PORT/tokenize" -H 'Content-Type: application/json' -d @"$OUT/tokenize_request.json" \
+    > "$OUT/prompt_tokens.json"
 body='{"messages":[{"role":"user","content":"Write a short Python function that adds two numbers."}],"max_tokens":'$TOKENS',"stream":false'${SEED:+,\"seed\":$SEED}'}'
 curl -s -m 600 "http://127.0.0.1:$PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" > "$OUT/reply.json"
 date +%s.%N > "$OUT/done"

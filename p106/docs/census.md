@@ -182,7 +182,7 @@ sigmoid and SiLU, the clamp; `gp10x_replay_elem_test.asm`) 34 instances, 2,011 l
 census run with the logger's snapshot (`SNAP_DIR`) recorded card 0's buffers before and after the first 4-token verify
 pass's layer 0. The port ran the layer's 87 launches and copies on the "before" buffers, and every one of the 11 buffers
 (633.6 MiB) came out byte for byte as Miner Llama's "after" buffers. With it, 50 of the pass's 87 kernel instances are
-checked, covering 2,280 of its 2,690 launches (311 of card 0's 342). `replay_block.py` makes any launch of
+checked, covering 2,280 of its 2,690 launches (311 of card 0's 342). What the host uploads before each pass, and what each upload is: [pass_inputs.md](pass_inputs.md). `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a

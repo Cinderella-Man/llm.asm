@@ -1195,3 +1195,19 @@ into the top-k's input) in place of the snapshot's cuBLAS logits; the nine-card 
 - The top logits are 26.438 and 25.687, against Miner Llama's 26.587 and 25.777.
 
 **Tests:** on rig 1 the pass ran through (488.4 s); no kernel-log error.
+
+## 2026-12-03 15:20–16:00: what the host uploads before a pass
+
+**What:** from census run r8's snapshot and Miner Llama's source, each upload before a verify pass named by the
+launches that read it (`docs/pass_inputs.md`). `launch_log.c` gains `UPLOAD_DIR` (every upload's bytes), and
+`run_census.sh` saves the prompt's template and token ids from the server's own endpoints.
+
+**Found:**
+- The inputs are the token embeddings and the n-gram table's rows (both dequantized on the host), the positions, the
+  cache rows, the recurrent-state slot, the sparse attention's pool ranges and pool-table update, and the sampler's
+  values. The sampler's random number, 0.797, explains the token drawn.
+- Miner Llama's prompt pass for 16 tokens hands over between cards through host memory, and converts activations for
+  products outside the census (cuBLAS); the 4-token pass has only the router outside, and up to 3 tokens nothing at
+  all.
+
+**Tests:** desk work and reads of the snapshot on rig 1; census run r9 (seed 42, upload bytes) started 15:58.

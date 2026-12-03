@@ -483,6 +483,46 @@ CUresult cuMemMap(CUdeviceptr p, size_t n, size_t offset, CUmemGenericAllocation
 // the copies and fills each pass makes (LA54: what the host uploads before a pass and reads back after it), in the
 // allocation log: the call, the destination, the bytes, the result, then the source and the kind (cudaMemcpyKind: 1
 // host to device, 2 device to host, 3 device to device, 4 default) or the fill value
+// With UPLOAD_DIR=<folder>, every host-to-card copy of at most UPLOAD_MAX bytes (1 MiB) also writes its source bytes,
+// read from host memory at the call (the host has filled them by then), to <folder>/up_<n>.bin, with a line in
+// <folder>/index.tsv: n, nanoseconds (the logs' clock), the card, the destination, the bytes, the file. These are the
+// inputs Miner Llama's host prepares for each pass (LA54): embeddings, n-gram rows, positions, cache rows, masks.
+static void upload_save(uint64_t t, int dev, uint64_t dst, uint64_t bytes, uint64_t src, long kind) {
+    static int on = -1;
+    static uint64_t maxb = 1u << 20, n;
+    static const char * dir;
+    if (on < 0) {
+        dir = getenv("UPLOAD_DIR");
+        on = dir != NULL;
+        const char * e = getenv("UPLOAD_MAX");
+        if (e) {
+            maxb = strtoull(e, NULL, 0);
+        }
+    }
+    if (!on || kind != 1 || !src || bytes == 0 || bytes > maxb) {
+        return;
+    }
+    char path[1024];
+    pthread_mutex_lock(&mu);
+    uint64_t k = n++;
+    pthread_mutex_unlock(&mu);
+    snprintf(path, sizeof(path), "%s/up_%llu.bin", dir, (unsigned long long) k);
+    FILE * fo = fopen(path, "wb");
+    if (fo) {
+        fwrite((const void *) (uintptr_t) src, 1, bytes, fo);
+        fclose(fo);
+    }
+    snprintf(path, sizeof(path), "%s/index.tsv", dir);
+    pthread_mutex_lock(&mu);
+    FILE * fi = fopen(path, "a");
+    if (fi) {
+        fprintf(fi, "%llu\t%llu\t%d\t%#llx\t%llu\tup_%llu.bin\n", (unsigned long long) k, (unsigned long long) t, dev,
+                (unsigned long long) dst, (unsigned long long) bytes, (unsigned long long) k);
+        fclose(fi);
+    }
+    pthread_mutex_unlock(&mu);
+}
+
 static void copy_record(const char * call, uint64_t dst, uint64_t bytes, int result, uint64_t src, long kind) {
     static cudaError_t (*get_device)(int *);
     if (want_alloc < 0) {
@@ -502,9 +542,11 @@ static void copy_record(const char * call, uint64_t dst, uint64_t bytes, int res
     if (!t0) {
         t0 = now();
     }
-    fprintf(aout, "%llu\t%d\t%s\t%#llx\t%llu\t%d\t%#llx\t%ld\n", (unsigned long long) (now() - t0), dev, call,
+    uint64_t tnow = now() - t0;
+    fprintf(aout, "%llu\t%d\t%s\t%#llx\t%llu\t%d\t%#llx\t%ld\n", (unsigned long long) tnow, dev, call,
             (unsigned long long) dst, (unsigned long long) bytes, result, (unsigned long long) src, kind);
     pthread_mutex_unlock(&mu);
+    upload_save(tnow, dev, dst, bytes, src, kind);
 }
 
 // a 2-D copy: the same columns, then the destination's and the source's pitch, the width and the height in bytes
