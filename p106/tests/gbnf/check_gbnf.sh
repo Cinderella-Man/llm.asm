@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The port's GBNF parser (00-engine/kernels/sm61/gp10x_gbnf.asm) against the fork's own (src/llama-grammar.cpp, compiled
-# as it is: gbnf_oracle.cpp) on the agent check's grammar, llama.cpp's sample grammars, random grammars and random edits;
-# controls: three deliberate mistakes in the port must each be caught. In the build image:
+# The port's GBNF parser and grammar start-up (00-engine/kernels/sm61/gp10x_gbnf.asm) against the fork's own
+# (src/llama-grammar.cpp, compiled as it is: gbnf_oracle.cpp) on the agent check's grammar, llama.cpp's sample grammars,
+# random grammars and random edits: the rules as parsed, and after the start-up (left factoring, the left-recursion
+# check); controls: five deliberate mistakes in the port must each be caught. In the build image:
 #   LLAMA_TREE=<the fork's sources with src/llama-grammar.cpp> p106/tests/gbnf/check_gbnf.sh
 set -u
 root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -13,15 +14,16 @@ nasm -f elf64 -Werror -o "$tmp/gbnf.o" 00-engine/kernels/sm61/gp10x_gbnf.asm || 
 nasm -f elf64 -Werror -o "$tmp/harness.o" $d/gbnf_harness.asm || exit 1
 ld -static -nostdlib -o "$tmp/harness" "$tmp/harness.o" "$tmp/gbnf.o" || exit 1
 g++ -O1 -std=c++17 -w -I "$LLAMA_TREE/src" -I "$LLAMA_TREE/include" -I "$LLAMA_TREE/ggml/include" -o "$tmp/oracle" \
-    $d/gbnf_oracle.cpp "$LLAMA_TREE/src/llama-grammar.cpp" -Wl,--unresolved-symbols=ignore-all || exit 1
+    $d/gbnf_oracle.cpp -Wl,--unresolved-symbols=ignore-all || exit 1
 python3 -I scripts/check_isa.py --profile kbl "$tmp/gbnf.o" | head -n 1
 files="p106/tests/grammar/flash_next_agent_tools.gbnf $d/samples/*.gbnf"
 python3 -I $d/gbnf_test.py "$tmp/harness" "$tmp/oracle" 6000 1 $files || fail=1
-control() { # <name> <perl substitution>
+python3 -I $d/gbnf_test.py --init "$tmp/harness" "$tmp/oracle" 6000 3 $files || fail=1
+control() { # <name> <perl substitution> [--init]
     perl -0pe "$2" 00-engine/kernels/sm61/gp10x_gbnf.asm > "$tmp/mut.asm"
     cmp -s "$tmp/mut.asm" 00-engine/kernels/sm61/gp10x_gbnf.asm && { echo "FAIL  control '$1' changed nothing"; fail=1; return; }
     nasm -f elf64 -Werror -o "$tmp/mut.o" "$tmp/mut.asm" && ld -static -nostdlib -o "$tmp/mh" "$tmp/harness.o" "$tmp/mut.o" || return
-    if python3 -I $d/gbnf_test.py "$tmp/mh" "$tmp/oracle" 1500 2 $files > "$tmp/c.txt"; then
+    if python3 -I $d/gbnf_test.py ${3:-} "$tmp/mh" "$tmp/oracle" 1500 2 $files > "$tmp/c.txt"; then
         echo "FAIL  control '$1' was accepted"; fail=1
     else
         echo "control ($1): caught: $(grep -m1 FAIL "$tmp/c.txt" | cut -c1-80)"
@@ -30,5 +32,7 @@ control() { # <name> <perl substitution>
 control "a class's second character as CHAR, not CHAR_ALT" 's/mov     edx, T_CHAR_ALT\n/mov     edx, T_CHAR\n/'
 control "x* whose S' rule refers to the wrong rule" 's/cmove   edx, r11d/nop/'
 control "a group's repetition count from 0 symbols" 's/cmovnz  eax, r9d/nop/'
+control "left factoring follows references in its own new rules" 's/cmp     r12, \[lf_norig\]                     ; generated rules do not follow references\n    jae     \.unres/nop/' --init
+control "left recursion through a rule that may be empty not seen" 's/(    jne     \.kn\n\.stop:)/    jmp     .stop\n$1/' --init
 rm -rf "$tmp"
 [ $fail = 0 ] && echo "gbnf: PASS" || { echo "gbnf: FAIL"; exit 1; }

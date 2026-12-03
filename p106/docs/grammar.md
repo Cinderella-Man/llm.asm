@@ -84,9 +84,28 @@ rule, a group's repetition count taken from 0 symbols) are each caught. **PASS**
 first:** the first run refused the agent check's grammar: new synthesized names were all recorded at offset 0 of the
 name table (a register the symbol lookup reuses), so names collided; the lookup's registers are now kept apart.
 
-Next for the engine: the fork's start-up of a grammar (`llama_grammar_init_impl`: left factoring, the left-recursion
-check, the first stacks) and the matcher (advance by code point with partial UTF-8, token elements, the one-token
-check and the full-row mask), each against the fork's own code the same way.
+## The start-up (2026-12-03)
+
+`gbnf_init` (same file) does what the fork's `llama_grammar_init_impl` does before its first stacks: requires a rule
+named `root`, then **left-factors** the rules as the fork does (`llama_grammar_left_factor`, which upstream llama.cpp
+does not have: a rule of four or more alternates sharing a first part, directly or through single-alternate rules
+they name, becomes that part followed by a new rule of the rests; never ending the part inside a character class;
+new rules do not follow references; repeated until nothing changes), then refuses a rule that can reach itself
+before any character (`llama_grammar_detect_left_recursion`, with its 256-level limit).
+
+**Test:** `check_gbnf.sh` again, now also after the start-up: the oracle includes the fork's `llama-grammar.cpp`
+whole and runs `llama_grammar_init_impl`'s own steps up to its first stacks. 6,010 texts: 1,127 accepted by both with
+all 46,807 rules equal (181 of them left-factored), 4,883 refused by both (454 of those parse but are refused at
+start-up). Two more planted mistakes are caught: left factoring that follows references in its own new rules, and
+left recursion through a rule that may be empty going unseen. **PASS** (06:44). **What did not work at first:** the
+fork's full `llama_grammar_init_impl` runs out of memory on 2 of the 6,010 random grammars (`std::bad_alloc` under a
+1.5 GiB cap; it also builds the first stacks), so the oracle stops where the port stops, and the driver now caps
+memory and leaves out, with a count, any text the fork's own code cannot finish; the first two-level generator was
+missing, so the "references in new rules" mistake passed until grammars with two levels of shared first parts were
+added.
+
+Next for the engine: the first stacks and the matcher (`llama_grammar_advance_stack`, advance by code point with
+partial UTF-8, token elements, the one-token check and the full-row mask), against the fork's own code the same way.
 
 **Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens

@@ -1111,3 +1111,448 @@ handle_rep:
     mov     rax, [PS_TOTAL]
     mov     [PS_NPREV], rax
     ret
+
+; ============================================================================ start-up
+; gbnf_init(rdi = struct GBNF holding a parsed grammar) -> rax = 0, or 2 a table full, 3 no rule named root, 4 rules
+; chained more than 256 deep, 5 left recursion (n_rules is then 0). As the fork's llama_grammar_init_impl before its
+; first stacks: the rules left-factored (llama_grammar_left_factor: a rule of 4 or more alternates that share a first
+; part, directly or through single-alternate rules they name, becomes that part and a new rule of the rests; repeated
+; until nothing changes; new rules go after the others), then refused if a rule can reach itself before any character
+; (llama_grammar_detect_left_recursion). Uses the scratch and tmp areas.
+global gbnf_init
+
+section .bss
+alignb 8
+lf_norig:   resq 1
+lf_n:       resq 1
+lf_sid:     resq 1
+lf_soff:    resq 1
+lf_noff:    resq 1
+lf_changed: resb 1
+lf_single:  resb 1
+
+section .text
+gbnf_init:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [err_rsp], rsp
+    mov     r15, rdi
+    xor     esi, esi
+    cmp     dword [r15 + G_ROOT], -1
+    je      undefined_error
+    call    left_factor
+    call    left_recursion
+    xor     eax, eax
+    jmp     gbnf_ret
+
+; edi = rule, edx = index -> rax = that element (type in the low half, value in the high); keeps the rest
+elem_at:
+    mov     rax, [r15 + G_RULES]
+    mov     eax, [rax + rdi * 8]
+    add     rax, rdx
+    shl     rax, 3
+    add     rax, [r15 + G_ELEMS]
+    mov     rax, [rax]
+    ret
+
+; rax = an element -> appended to the pool; uses rdi only
+pool_push:
+    mov     rdi, [r15 + G_N_ELEMS]
+    cmp     rdi, [r15 + G_ELEMS_CAP]
+    jae     capacity_error
+    push    rdi
+    shl     rdi, 3
+    add     rdi, [r15 + G_ELEMS]
+    mov     [rdi], rax
+    pop     rdi
+    inc     rdi
+    mov     [r15 + G_N_ELEMS], rdi
+    ret
+
+left_factor:
+    mov     rax, [r15 + G_N_RULES]
+    mov     [lf_norig], rax
+.pass:
+    mov     byte [lf_changed], 0
+    mov     rax, [r15 + G_N_RULES]
+    mov     [lf_n], rax
+    xor     r12d, r12d                          ; ri
+.ri:
+    cmp     r12, [lf_n]
+    jae     .passend
+    mov     rax, [r15 + G_RULES]
+    mov     ecx, [rax + r12 * 8]
+    mov     r13d, [rax + r12 * 8 + 4]
+    mov     rbx, [r15 + G_ELEMS]
+    lea     rbx, [rbx + rcx * 8]                ; rule ri's elements
+    mov     rdi, [r15 + G_TMP]                  ; its alternates: (start, end) pairs
+    xor     ecx, ecx
+    xor     edx, edx
+    xor     r14d, r14d
+.sp:
+    cmp     ecx, r13d
+    jae     .spd
+    mov     eax, [rbx + rcx * 8]
+    cmp     eax, T_ALT
+    je      .cut
+    cmp     eax, T_END
+    jne     .spn
+.cut:
+    cmp     r14, [r15 + G_TMP_CAP]
+    jae     capacity_error
+    mov     [rdi + r14 * 8], edx
+    mov     [rdi + r14 * 8 + 4], ecx
+    inc     r14
+    lea     edx, [rcx + 1]
+.spn:
+    inc     ecx
+    jmp     .sp
+.spd:
+    cmp     r14, 4
+    jb      .next
+    lea     rax, [r14 * 2]
+    cmp     rax, [r15 + G_SCRATCH_CAP]
+    ja      capacity_error
+    mov     rsi, [r15 + G_SCRATCH]              ; resolved: (rule, start, end, 0) per alternate
+    mov     byte [lf_single], 1
+    xor     ecx, ecx
+.rs:
+    cmp     rcx, r14
+    jae     .rsd
+    mov     rdi, [r15 + G_TMP]
+    mov     r8d, [rdi + rcx * 8]
+    mov     r9d, [rdi + rcx * 8 + 4]
+    cmp     r12, [lf_norig]                     ; generated rules do not follow references
+    jae     .unres
+    mov     eax, r9d
+    sub     eax, r8d
+    cmp     eax, 1
+    jne     .unres
+    cmp     dword [rbx + r8 * 8], T_REF
+    jne     .unres
+    mov     r10d, [rbx + r8 * 8 + 4]
+    cmp     r10, [r15 + G_N_RULES]
+    jae     .unres
+    mov     rax, [r15 + G_RULES]
+    mov     edi, [rax + r10 * 8 + 4]
+    mov     eax, [rax + r10 * 8]
+    mov     rdx, [r15 + G_ELEMS]
+    lea     rdx, [rdx + rax * 8]
+    xor     r11d, r11d
+.fk:
+    cmp     r11d, edi
+    jae     .fk0
+    mov     eax, [rdx + r11 * 8]
+    cmp     eax, T_ALT
+    je      .fkd
+    cmp     eax, T_END
+    je      .fkd
+    inc     r11d
+    jmp     .fk
+.fk0:
+    xor     r11d, r11d
+.fkd:
+    cmp     dword [rdx + r11 * 8], T_END        ; the named rule has one alternate: its elements stand in
+    jne     .unres
+    mov     rax, rcx
+    shl     rax, 4
+    mov     [rsi + rax], r10d
+    mov     dword [rsi + rax + 4], 0
+    mov     [rsi + rax + 8], r11d
+    inc     rcx
+    jmp     .rs
+.unres:
+    mov     byte [lf_single], 0
+    mov     rax, rcx
+    shl     rax, 4
+    mov     [rsi + rax], r12d
+    mov     [rsi + rax + 4], r8d
+    mov     [rsi + rax + 8], r9d
+    inc     rcx
+    jmp     .rs
+.rsd:
+    cmp     byte [lf_single], 0
+    jne     .prefix
+    xor     ecx, ecx                            ; not all single references: the alternates as they are
+.ru:
+    cmp     rcx, r14
+    jae     .prefix
+    mov     rdi, [r15 + G_TMP]
+    mov     rax, rcx
+    shl     rax, 4
+    mov     [rsi + rax], r12d
+    mov     r8d, [rdi + rcx * 8]
+    mov     [rsi + rax + 4], r8d
+    mov     r8d, [rdi + rcx * 8 + 4]
+    mov     [rsi + rax + 8], r8d
+    inc     rcx
+    jmp     .ru
+.prefix:
+    xor     r9d, r9d                            ; the common first part's length
+.pl:
+    mov     edx, [rsi + 4]
+    add     edx, r9d
+    cmp     edx, [rsi + 8]
+    jae     .pld
+    mov     edi, [rsi]
+    call    elem_at
+    mov     r10, rax
+    mov     r8d, 1
+.pa:
+    cmp     r8, r14
+    jae     .pm
+    mov     rax, r8
+    shl     rax, 4
+    mov     edx, [rsi + rax + 4]
+    add     edx, r9d
+    cmp     edx, [rsi + rax + 8]
+    jae     .pld
+    mov     edi, [rsi + rax]
+    call    elem_at
+    cmp     rax, r10
+    jne     .pld
+    inc     r8
+    jmp     .pa
+.pm:
+    inc     r9d
+    jmp     .pl
+.pld:
+    xor     r8d, r8d                            ; never end the part inside a character class
+.tr:
+    cmp     r8, r14
+    jae     .trd
+    mov     rax, r8
+    shl     rax, 4
+    mov     edi, [rsi + rax]
+    mov     r11d, [rsi + rax + 4]
+.tl:
+    test    r9d, r9d
+    jz      .tn
+    lea     edx, [r11 + r9]
+    call    elem_at
+    cmp     eax, T_CHAR_ALT
+    je      .td
+    cmp     eax, T_RNG
+    jne     .tn
+.td:
+    dec     r9d
+    jmp     .tl
+.tn:
+    inc     r8
+    jmp     .tr
+.trd:
+    test    r9d, r9d
+    jz      .next
+    mov     rax, [r15 + G_N_RULES]              ; the rests: a new rule, the next id
+    cmp     rax, [r15 + G_RULES_CAP]
+    jae     capacity_error
+    mov     [lf_sid], rax
+    mov     rax, [r15 + G_N_ELEMS]
+    mov     [lf_soff], rax
+    xor     r8d, r8d
+.sb:
+    cmp     r8, r14
+    jae     .sbd
+    test    r8, r8
+    jz      .s0
+    mov     eax, T_ALT
+    call    pool_push
+.s0:
+    mov     rax, r8
+    shl     rax, 4
+    mov     ecx, [rsi + rax + 4]
+    add     ecx, r9d
+    mov     r10d, [rsi + rax + 8]
+    mov     r11d, [rsi + rax]
+.sj:
+    cmp     ecx, r10d
+    jae     .sn
+    mov     edi, r11d
+    mov     edx, ecx
+    call    elem_at
+    call    pool_push
+    inc     ecx
+    jmp     .sj
+.sn:
+    inc     r8
+    jmp     .sb
+.sbd:
+    xor     eax, eax                            ; END
+    call    pool_push
+    mov     rax, [r15 + G_N_ELEMS]              ; rule ri: the first part, then the new rule
+    mov     [lf_noff], rax
+    mov     r11d, [rsi]
+    mov     ecx, [rsi + 4]
+    lea     r10d, [rcx + r9]
+.nb:
+    cmp     ecx, r10d
+    jae     .nr
+    mov     edi, r11d
+    mov     edx, ecx
+    call    elem_at
+    call    pool_push
+    inc     ecx
+    jmp     .nb
+.nr:
+    mov     rax, [lf_sid]
+    shl     rax, 32
+    or      rax, T_REF
+    call    pool_push
+    xor     eax, eax
+    call    pool_push
+    mov     rdx, [r15 + G_RULES]
+    mov     rax, [lf_sid]
+    mov     ecx, [lf_soff]
+    mov     [rdx + rax * 8], ecx
+    mov     ecx, [lf_noff]
+    sub     ecx, [lf_soff]
+    mov     [rdx + rax * 8 + 4], ecx
+    inc     rax
+    mov     [r15 + G_N_RULES], rax
+    mov     ecx, [lf_noff]
+    mov     [rdx + r12 * 8], ecx
+    mov     rax, [r15 + G_N_ELEMS]
+    sub     eax, ecx
+    mov     [rdx + r12 * 8 + 4], eax
+    mov     byte [lf_changed], 1
+.next:
+    inc     r12
+    jmp     .ri
+.passend:
+    cmp     byte [lf_changed], 0
+    jne     .pass
+    ret
+
+; refused (5) if a rule reaches itself before a character; three byte arrays in the tmp area: visited,
+; in progress, may be empty
+left_recursion:
+    mov     rcx, [r15 + G_N_RULES]
+    lea     rax, [rcx * 3]
+    mov     rdx, [r15 + G_TMP_CAP]
+    shl     rdx, 3
+    cmp     rax, rdx
+    ja      capacity_error
+    mov     rdi, [r15 + G_TMP]
+    mov     rcx, rax
+    xor     eax, eax
+    rep     stosb
+    xor     ebx, ebx
+.i:
+    cmp     rbx, [r15 + G_N_RULES]
+    jae     .ok
+    mov     rax, [r15 + G_TMP]
+    cmp     byte [rax + rbx], 0
+    jne     .n
+    mov     edi, ebx
+    xor     esi, esi
+    call    lr_rule
+    test    eax, eax
+    jnz     .found
+.n:
+    inc     rbx
+    jmp     .i
+.found:
+    mov     eax, 5
+    jmp     gbnf_fail
+.ok:
+    ret
+
+; edi = rule, esi = depth -> eax = 1 if left recursion was found
+lr_rule:
+    push    rbp
+    mov     rbp, rsp
+    sub     rsp, 48
+    mov     [rbp - 8], rdi                      ; rule
+    mov     [rbp - 16], rsi                     ; depth
+    mov     r8, [r15 + G_N_RULES]               ; in progress at tmp + n, may be empty at tmp + 2n
+    mov     r9, [r15 + G_TMP]
+    lea     r10, [r9 + r8]
+    cmp     byte [r10 + rdi], 0
+    jne     .yes
+    cmp     esi, REC_LIMIT
+    ja      limit_error
+    mov     byte [r10 + rdi], 1
+    mov     rax, [r15 + G_RULES]
+    mov     ecx, [rax + rdi * 8 + 4]
+    mov     eax, [rax + rdi * 8]
+    mov     rdx, [r15 + G_ELEMS]
+    lea     rdx, [rdx + rax * 8]
+    mov     [rbp - 24], rdx                     ; the rule's elements
+    mov     [rbp - 32], rcx                     ; their count
+    lea     r11, [r10 + r8]                     ; may be empty
+    mov     r9d, 1                              ; at the start of an alternate
+    xor     eax, eax
+.e:
+    cmp     eax, ecx
+    jae     .ed
+    mov     r10d, [rdx + rax * 8]
+    cmp     r10d, T_ALT
+    ja      .ne
+    test    r9d, r9d
+    jz      .ns
+    mov     byte [r11 + rdi], 1
+    jmp     .ed
+.ns:
+    mov     r9d, 1
+    jmp     .en
+.ne:
+    xor     r9d, r9d
+.en:
+    inc     eax
+    jmp     .e
+.ed:
+    mov     qword [rbp - 40], 1                 ; recurse into the next reference
+    mov     qword [rbp - 48], 0                 ; k
+.k:
+    mov     rax, [rbp - 48]
+    cmp     rax, [rbp - 32]
+    jae     .done
+    mov     rdx, [rbp - 24]
+    mov     r10d, [rdx + rax * 8]
+    cmp     r10d, T_REF
+    jne     .notref
+    cmp     qword [rbp - 40], 0
+    je      .stop
+    mov     edi, [rdx + rax * 8 + 4]
+    mov     rsi, [rbp - 16]
+    inc     esi
+    call    lr_rule
+    test    eax, eax
+    jnz     .yes
+    mov     rax, [rbp - 48]
+    mov     rdx, [rbp - 24]
+    mov     edi, [rdx + rax * 8 + 4]
+    mov     r8, [r15 + G_N_RULES]
+    mov     r9, [r15 + G_TMP]
+    lea     r9, [r9 + r8 * 2]
+    cmp     byte [r9 + rdi], 0
+    jne     .kn
+.stop:
+    mov     qword [rbp - 40], 0
+    jmp     .kn
+.notref:
+    cmp     r10d, T_ALT
+    ja      .stop
+    mov     qword [rbp - 40], 1
+.kn:
+    inc     qword [rbp - 48]
+    jmp     .k
+.done:
+    mov     rdi, [rbp - 8]
+    mov     r8, [r15 + G_N_RULES]
+    mov     r9, [r15 + G_TMP]
+    mov     byte [r9 + rdi], 1                  ; visited
+    add     r9, r8
+    mov     byte [r9 + rdi], 0                  ; no longer in progress
+    xor     eax, eax
+    leave
+    ret
+.yes:
+    mov     eax, 1
+    leave
+    ret

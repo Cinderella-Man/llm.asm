@@ -729,3 +729,15 @@ equal element for element, 4,287 refused by both; three planted mistakes caught;
 **PASS.** **What did not work at first:** synthesized names were recorded at offset 0 (the symbol lookup reuses the
 register that held the new name's address), so the agent grammar was refused as having an undefined rule; found by
 recording where a refusal happens (now part of the result).
+
+## 2026-12-03 06:35–06:45: the grammar's start-up in assembly (left factoring, left recursion), identical to the fork's
+
+**What:** `gbnf_init` in `00-engine/kernels/sm61/gp10x_gbnf.asm`: the fork's left factoring (a fork addition, not in
+upstream llama.cpp) and its left-recursion check, before the first stacks. Write-up: [grammar.md](grammar.md), "The
+start-up".
+
+**Tests:** `tests/gbnf/check_gbnf.sh` after the start-up: 6,010 texts, 1,127 accepted with 46,807 rules equal (181
+left-factored), 4,883 refused by both (454 at start-up); five planted mistakes in all caught. **PASS.** **What did not
+work at first:** the fork's whole `llama_grammar_init_impl` runs out of memory on 2 random grammars (it also builds the
+first stacks), so the oracle runs its steps up to there; one planted mistake passed until the generator made grammars
+with two levels of shared first parts.

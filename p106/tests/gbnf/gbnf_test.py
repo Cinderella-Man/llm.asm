@@ -5,10 +5,12 @@ character, names, nested groups, *, +, ?, {m}, {m,}, {m,n} near and past the lim
 negation, comments, CR/LF line ends, undefined names), and random edits of the given files (characters deleted,
 inserted, swapped), which reach the refusals. Same lines for every text, or the first difference is printed.
 
-  gbnf_test.py <harness> <oracle> <n random> <seed> <grammar file>...
+  gbnf_test.py [--init] <harness> <oracle> <n random> <seed> <grammar file>...
+--init: after the start-up (the rules left-factored, left recursion refused).
 """
 import os
 import random
+import resource
 import subprocess
 import sys
 import tempfile
@@ -106,7 +108,7 @@ def alts(r, names, depth, nested=False):
 
 
 def grammar(r):
-    names = ["root"] + [r.choice(["a", "b", "rule", "x-y", "n1", "item", "ws", "value", "q2z"]) for _ in range(r.randint(0, 5))]
+    names = ["root"] + [r.choice(["a", "b", "rule", "x-y", "n1", "item", "ws", "value", "q2z", "choice", "f1", "c0"]) for _ in range(r.randint(0, 5))]
     defined = list(dict.fromkeys(names))
     if r.random() < 0.15:
         names.append("undefined-one")
@@ -118,8 +120,38 @@ def grammar(r):
         lines.append(f"{nm} ::= {alts(r, names, 0)}" + eol)
         if r.random() < 0.1:
             lines.append(eol)
+    if r.random() < 0.5:                        # what left factoring looks for: 4+ alternates with a shared first part
+        lines += factorable(r, defined, eol)
     r.shuffle(lines)
     return "".join(lines)
+
+
+def factorable(r, names, eol):
+    pre = r.choice(['"ab"', '"<f>" "x"', '[a-c] "q"', '"a" [0-9]', '"k"', '<[248058]> "\\n"', '"x" ( "y" | "z" )'])
+    n = r.randint(3, 7)
+    tails = [r.choice(['"1"', '"2"', '[x-z]', '"3" "4"', '', r.choice(names), '"5"*', '[^a]']) for _ in range(n)]
+    if r.random() < 0.5:                        # inline: rule ::= pre t1 | pre t2 | ...
+        alts_ = [(pre + " " + t).strip() for t in tails]
+        if r.random() < 0.2:
+            alts_.append(r.choice(['"zz"', '""', pre]))
+        return [f"f{r.randint(0, 3)} ::= " + " | ".join(alts_) + eol]
+    # through single-alternate rules: choice ::= c0 | c1 | ..., ci ::= pre ti; sometimes two levels deep,
+    # ci ::= pre di, di ::= pre2 ti (the rests are then references again, which a new rule does not follow)
+    out, refs = [], []
+    two = r.random() < 0.4
+    pre2 = r.choice(['"y"', '"y" "w"', '[0-3]'])
+    for i, t in enumerate(tails):
+        nm = f"c{i}"
+        refs.append(nm)
+        if two:
+            out.append(f"d{i} ::= " + (pre2 + " " + t).strip() + eol)
+            t = f"d{i}"
+        body = (pre + " " + t).strip()
+        if r.random() < 0.1:
+            body += ' | "alt"'                  # a rule of two alternates is not followed
+        out.append(f"{nm} ::= {body}" + eol)
+    out.append("choice ::= " + " | ".join(refs) + eol)
+    return out
 
 
 def mutate(r, text):
@@ -139,12 +171,28 @@ def mutate(r, text):
     return bytes(b)
 
 
+MODE = []
+
+
+def cap_memory():
+    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))  # a runaway fails here, not on the host
+
+
 def run(prog, files):
     try:
-        out = subprocess.run([prog] + files, capture_output=True, timeout=120)
+        out = subprocess.run([prog] + MODE + files, capture_output=True, timeout=120, preexec_fn=cap_memory)
     except subprocess.TimeoutExpired:
         return "timeout"
     return out.stdout.decode("utf-8", "replace")
+
+
+def run_each(prog, files):
+    """One run per file when a batch came back short: a file the program dies on gives the block ["died"]."""
+    blocks = []
+    for f in files:
+        b = split(run(prog, [f]))
+        blocks.append(b[0] if len(b) == 1 else ["died"])
+    return blocks
 
 
 def split(text):
@@ -162,8 +210,12 @@ def split(text):
 
 
 def main():
-    harness, oracle, n, seed = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-    given = sys.argv[5:]
+    args = sys.argv[1:]
+    if args and args[0] == "--init":
+        MODE.append("--init")
+        args = args[1:]
+    harness, oracle, n, seed = args[0], args[1], int(args[2]), int(args[3])
+    given = args[4:]
     r = random.Random(seed)
     texts = [open(f, "rb").read() for f in given]
     names = [os.path.basename(f) for f in given]
@@ -183,9 +235,28 @@ def main():
             paths.append(p)
         ok = err = 0
         rules = 0
+        factored = refused_at_start = 0
+        died = []
         for s in range(0, len(paths), 400):
             chunk = paths[s:s + 400]
             a, b = split(run(harness, chunk)), split(run(oracle, chunk))
+            if len(b) != len(chunk):
+                b = run_each(oracle, chunk)
+            if len(a) != len(chunk):
+                a = run_each(harness, chunk)
+            for k in range(len(chunk)):             # texts the fork's own code dies on (memory) are left out, counted
+                if b[k] == ["died"] and a[k] != ["died"]:
+                    died.append(s + k)
+                    a[k] = b[k]
+            if MODE:                                # what the start-up did: compared with the parse alone
+                mode, MODE[:] = list(MODE), []
+                parsed = split(run(oracle, chunk))
+                MODE[:] = mode
+                for y, z in zip(b, parsed):
+                    if y[0].startswith("ok") and len(y) > len(z):
+                        factored += 1
+                    if z[0].startswith("ok") and not y[0].startswith("ok"):
+                        refused_at_start += 1
             if len(a) != len(chunk) or len(b) != len(chunk):
                 print(f"FAIL  output count: harness {len(a)}, oracle {len(b)}, texts {len(chunk)}")
                 sys.exit(1)
@@ -200,13 +271,21 @@ def main():
                             print("  fork: ", ly[:200])
                             break
                     sys.exit(1)
+                if y == ["died"]:
+                    continue
                 if y[0].startswith("ok"):
                     ok += 1
                     rules += len(y) - 1
                 else:
                     err += 1
-    print(f"ok    {len(texts)} grammar texts parsed the same: {ok} accepted ({rules} rules, every element equal), "
+    what = "started up (left-factored, left recursion refused)" if MODE else "parsed"
+    print(f"ok    {len(texts)} grammar texts {what} the same: {ok} accepted ({rules} rules, every element equal), "
           f"{err} refused by both ({len(given)} given files, {n} random and edited)")
+    if died:
+        print(f"      left out: {len(died)} texts the fork's own code could not finish within 2 GiB (texts {died[:5]})")
+    if MODE:
+        print(f"      of those, {factored} left-factored (rules added) and {refused_at_start} parsed but refused at start-up "
+              f"(left recursion or rules chained too deep)")
 
 
 if __name__ == "__main__":

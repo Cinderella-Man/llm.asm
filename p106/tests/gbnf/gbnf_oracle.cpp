@@ -1,15 +1,25 @@
 // gbnf_oracle.cpp - Miner Llama's grammar parser (src/llama-grammar.cpp at the v5 build's commit, compiled as it is)
 // on GBNF texts: per text, "ok <n rules> root <id>" and each rule's elements ("<id>: t:v t:v ..."), or "error". The
 // reference for the port's parser (00-engine/kernels/sm61/gp10x_gbnf.asm, LA27).
-//   gbnf_oracle <file>...        (no vocabulary: token references only by id, <[...]>)
-#include "llama-grammar.h"
+//   gbnf_oracle [--init] <file>...  (no vocabulary: token references only by id, <[...]>)
+// --init: the rules after the fork's start-up up to its first stacks (llama_grammar_init_impl's own steps: the root
+// symbol required, the rules copied, llama_grammar_left_factor, llama_grammar_detect_left_recursion), or "error" when
+// it refuses the grammar. The fork's source is included whole so that its static functions are called as they are.
+#include "llama-grammar.cpp"
 
 #include <cstdio>
 #include <fstream>
 #include <sstream>
 
+void llama_log_internal(ggml_log_level, const char *, ...) {}   // the library's logger is not linked in
+
 int main(int argc, char ** argv) {
-    for (int a = 1; a < argc; a++) {
+    int a = 1;
+    const bool init = argc > 1 && std::string(argv[1]) == "--init";
+    if (init) {
+        a++;
+    }
+    for (; a < argc; a++) {
         std::ifstream f(argv[a], std::ios::binary);
         std::stringstream ss;
         ss << f.rdbuf();
@@ -25,10 +35,43 @@ int main(int argc, char ** argv) {
             continue;
         }
         const auto it = p.symbol_ids.find("root");
-        printf("ok %zu root %ld\n", p.rules.size(), it == p.symbol_ids.end() ? -1L : (long) it->second);
-        for (size_t i = 0; i < p.rules.size(); i++) {
+        const llama_grammar_rules * rules = &p.rules;
+        llama_grammar_rules vec_rules;
+        if (init) {                                     // llama_grammar_init_impl, to just before its first stacks
+            if (it == p.symbol_ids.end()) {
+                printf("error\n");
+                continue;
+            }
+            vec_rules.resize(p.rules.size());
+            for (size_t i = 0; i < p.rules.size(); i++) {
+                for (const llama_grammar_element * pos = p.rules[i].data(); pos->type != LLAMA_GRETYPE_END; pos++) {
+                    vec_rules[i].push_back(*pos);
+                }
+                vec_rules[i].push_back({LLAMA_GRETYPE_END, 0});
+            }
+            llama_grammar_left_factor(vec_rules);
+            const size_t n = vec_rules.size();
+            std::vector<bool> visited(n), in_progress(n), may_be_empty(n);
+            bool refused = false;
+            try {
+                for (size_t i = 0; i < n && !refused; i++) {
+                    if (!visited[i] && llama_grammar_detect_left_recursion(vec_rules, i, &visited, &in_progress, &may_be_empty)) {
+                        refused = true;
+                    }
+                }
+            } catch (const std::exception &) {
+                refused = true;
+            }
+            if (refused) {
+                printf("error\n");
+                continue;
+            }
+            rules = &vec_rules;
+        }
+        printf("ok %zu root %ld\n", rules->size(), it == p.symbol_ids.end() ? -1L : (long) it->second);
+        for (size_t i = 0; i < rules->size(); i++) {
             printf("%zu:", i);
-            for (const auto & e : p.rules[i]) {
+            for (const auto & e : (*rules)[i]) {
                 printf(" %d:%u", (int) e.type, e.value);
             }
             printf("\n");

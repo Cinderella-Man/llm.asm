@@ -2,12 +2,12 @@
 ; gbnf_harness.asm - gp10x_gbnf.asm's parser on GBNF files, printed as gbnf_oracle.cpp prints the fork's parser:
 ; per file "ok <n rules> root <id>" and "<id>: type:value ..." per rule, or "error" ("capacity" when a table of this
 ; harness is full, which the fork would not refuse).
-;   gbnf_harness <file>...
+;   gbnf_harness [--init] <file>...   (--init: after gbnf_init, the start-up)
 ; ============================================================================
 bits 64
 default rel
 
-extern gbnf_parse
+extern gbnf_parse, gbnf_init
 
 %define CAP_ELEMS   (4 << 20)
 %define CAP_RULES   (1 << 20)
@@ -35,6 +35,8 @@ tmp:        resq CAP_TMP
 text:       resb CAP_TEXT + 1
 obuf:       resb 65536
 olen:       resq 1
+rootid:     resd 1
+doinit:     resb 1
 
 section .text
 global _start
@@ -130,6 +132,16 @@ _start:
     lea     r13, [rsp + 8]                      ; argv
     and     rsp, -16
     mov     r14d, 1
+    mov     byte [doinit], 0
+    cmp     r12, 2
+    jb      .file
+    mov     rax, [r13 + 8]
+    cmp     dword [rax], '--in'
+    jne     .file
+    cmp     word [rax + 4], 'it'
+    jne     .file
+    mov     byte [doinit], 1
+    inc     r14
 .file:
     cmp     r14, r12
     jae     .end
@@ -169,6 +181,19 @@ _start:
     jnz     .err
     cmp     qword [g + 40], 0
     je      .err
+    cmp     byte [doinit], 0
+    je      .print
+    mov     eax, [g + 128]
+    mov     [rootid], eax
+    lea     rdi, [g]
+    call    gbnf_init
+    cmp     eax, 2
+    je      .cap
+    test    eax, eax
+    jnz     .err
+    mov     eax, [rootid]
+    mov     [g + 128], eax
+.print:
     lea     rdi, [s_ok]
     call    out_str
     mov     rax, [g + 40]
