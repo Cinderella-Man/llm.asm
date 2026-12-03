@@ -362,7 +362,7 @@ on a card that proves the hand-assembled machine code, the parameters in constan
 kit's step 1 asks for it on a rig ("smoke output: ok"), the dry run only for the launch. **Tests:** `check_fakerm.sh`
 (the fake GPU leaves the output untouched: "not written", exit 0) and `check_first_light.sh` pass. **PASS.**
 
-## 2026-12-03 02:53–03:00: the host's own costs, ready for the rig (LA14)
+## 2026-12-03 02:53–03:07: the host's own costs, ready for the rig (LA14)
 
 **What:** `p106/bench/host_costs.asm` (system call, futex wake, futex round trip between two threads, copy and read
 bandwidth at one and two threads, the TSC rate) and `run_host_costs.sh` (at the energy-performance preference as found
