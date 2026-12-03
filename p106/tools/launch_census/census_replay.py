@@ -109,14 +109,16 @@ def main():
     allocs = []                                         # (base, end, call, card): every allocation live during the pass
     if "--allocs" in a:
         live, prev, reset, mapped = {}, -1, False, []
-        for line in open(a[a.index("--allocs") + 1], encoding="utf-8"):
-            f = line.rstrip("\n").split("\t")
+        recs = [line.rstrip("\n").split("\t") for line in open(a[a.index("--allocs") + 1], encoding="utf-8")]
+        ts = [int(f[0]) for f in recs if len(f) >= 6]
+        old_clock = any(b < a_ for a_, b in zip(ts, ts[1:]))    # a log from before the logger kept one clock
+        for f in recs:
             if len(f) < 6 or f[5] != "0":
                 continue
             t = int(f[0])
             reset = reset or t < prev
             prev = t
-            when = t if reset else -1                   # before the clock restarted: before every launch
+            when = t if (reset or not old_clock) else -1  # before an old log's clock restarted: before every launch
             addr, size = int(f[3], 16), int(f[4])
             if f[2] == "cuMemMap":
                 mapped.append((addr, addr + size))

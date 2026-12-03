@@ -99,6 +99,21 @@ nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rstest.o" p106/tests/fakerm/gp10x
 nasm -f elf64 -Werror $inc -o "$tmp/gp10x_expf.o" 00-engine/kernels/sm61/gp10x_expf.asm
 ld -static -nostdlib -o "$kit/gp10x_replay_silu_test" "$tmp/rstest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
+# and launches 11 and 13, the broadcast add and multiply (k_bin_bcast, llama-server.107), checked bit for bit
+c=llama-server.107
+python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+    "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
+python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null
+nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
+for op in add mul; do
+    i=11; def=""; [ $op = mul ] && { i=13; def=-DOP_MUL; }
+    python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz $i \
+        --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_${op}_block.inc"
+    nasm -f elf64 -Werror $inc -I "$tmp/" $def -DREPLAY_INC="\"replay_${op}_block.inc\"" -o "$tmp/r${op}.o" \
+        p106/tests/fakerm/gp10x_replay_bcast_test.asm
+    ld -static -nostdlib -o "$kit/gp10x_replay_${op}_test" "$tmp/r${op}.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+        "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+done
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):

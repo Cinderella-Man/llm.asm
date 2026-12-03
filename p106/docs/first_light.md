@@ -179,3 +179,11 @@ The kernel's name in the cubin carries a build hash the census drops, so `replay
 name from the cubin. (The first build crashed on the host, not the card: an SSE `xorps` with an unaligned memory
 operand in the CPU's check, which the fake driver never reached because no kernel writes there; fixed with an integer
 sign flip.)
+
+**The broadcast add and multiply (11:02, rig 2, kit `a8c6a3ef`, `gp10x_replay_add_test`, `gp10x_replay_mul_test`):**
+launches 11 and 13, `k_bin_bcast<op_add>` adding `blk.0.ssm_dt.bias` and `k_bin_bcast<op_mul>` multiplying by
+`blk.0.ssm_a` (llama-server.107), each with its 152-byte census block (a [4, 48] activation and a 48-value vector
+broadcast over its rows, the fused pointer pack at offset 144 moved too): all 192 values bit for bit the CPU's `addss`
+and `mulss`, in both of two runs each; the negative control (the CPU taking the vector's next value) refused at float 0.
+With the norm, the BF16 product and the SiLU passing again in the same minute, five launch kinds of a verify pass now
+run on the port from Miner Llama's own parameter blocks.

@@ -985,3 +985,25 @@ pass (a census with it is running on rig 1).
 unaligned memory operand in the check; the fake driver cannot reach a check of outputs no kernel writes.
 
 **Tests:** on rig 2 the three replay tests **PASS** (the SiLU twice); its negative control refused; no kernel-log error.
+
+## 2026-12-03 11:00–11:05: the copies around a pass
+
+**What:** the census on rig 1 a third time with the copy-logging logger (39,156 launches, 4,564 allocation, copy and
+fill records); `census_replay.py --copies`; the allocation rule fixed for logs with one clock.
+
+**Found:** around a verify pass the host makes 135 copies: on each card a few small uploads into its compute buffer
+just before its part (3,376 bytes on cards 1 to 7), card 0's two 40,960-byte input rows, a few copies inside each card,
+and under 1 KB of results read back from card 8. Every pointer of the pass again resolves, the same counts in all three
+census runs.
+
+**Tests:** the replay tool on all three runs: 0 pointers outside every region.
+
+## 2026-12-03 11:00–11:03: the broadcast add and multiply replayed
+
+**What:** `gp10x_replay_bcast_test.asm`, built twice (`-DOP_MUL`), replays launches 11 and 13 (`k_bin_bcast`, the
+fused pointer pack moved with the vector) and checks every value bit for bit.
+
+**Found:** both match the CPU exactly. Five launch kinds of a verify pass now run from Miner Llama's blocks.
+
+**Tests:** on rig 2 the five replay tests **PASS** (the add and multiply twice each); the add's negative control
+refused; no kernel-log error.

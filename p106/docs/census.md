@@ -125,6 +125,21 @@ contexts too. Buffers no pointer of the pass touches, such as the context checkp
 The replay tables below are from this run (passes 220 and 219); the first run's clustered regions gave the same
 counts.
 
+**What the host copies around a verify pass (10:52–11:05, rig 1, the census a third time, the logger now also
+recording every copy and fill; `census_replay.py --copies`, pass 221):** 135 copies from the end of the draft pass
+before to the start of the next, every card address resolved to its buffer:
+
+| card | host to card | card to card (during the pass) | card to host |
+|---|---|---|---|
+| 0 | 9 before the pass, 85,296 B: four small inputs (4, 3,208, 64 B and three of 32 B) and the four tokens' two 40,960-byte input rows (4 × 2,560 floats), all into its compute buffer | 8, 251,016 B (the per-layer embedding's convolution weights copied out in four 20,480-byte rows, a 163,840-byte state, the 3,208-byte input, two 1,024-byte rows) | |
+| 1 to 7 | 7 each, 3,376 B, uploaded just before the card's part: the same four small inputs | 3 or 5 each (5,256 or 7,304 B) | |
+| 8 | 13, 3,440 B during the pass; 7, 44,328 B after it (the next draft pass's inputs) | 4, 46,216 B | 2 × 40 B before; 16, 976 B after: 4 × 4 B and 12 × 80 B, the verify's results |
+
+So beyond the fixed launches, a pass needs per card a handful of small input uploads (3,376 bytes on cards 1 to 7),
+the two input rows on card 0 and under 1 KB of results read back from card 8: about 127 KB of host traffic for the
+whole pass. Which input each small upload is (positions, masks, the n-gram rows' ids) is next to name, from the
+compute buffer offsets they land at and the launches that read them.
+
 **A verify pass as a replay table (10:30, `census_replay.py`):** every launch of one verify pass (the census's
 pass 217) with its kernel, grid, block, shared memory and parameter block, and every pointer in the block resolved to
 a region and an offset: the weights by tensor (from the layout above), the other buffers as clusters of the
@@ -145,9 +160,10 @@ embeddings in its layout: 117 and 977):
 [tables/replay_draft_pass.tsv.gz](tables/replay_draft_pass.tsv.gz). The draft file's tensor table is
 [tables/flash_next_v5_draft_tensors.tsv](tables/flash_next_v5_draft_tensors.tsv).
 
-**Replayed on the port (LA55):** three launch kinds of the pass, Miner Llama's `rms_norm_f32`,
-`mul_mat_vec_bf16_pascal` and the SiLU, launched by the port's own driver with these blocks (only their pointers
-moved), each output against a CPU reference: all pass on rig 2 ([first_light.md](first_light.md)). `replay_block.py` makes any launch of
+**Replayed on the port (LA55):** five launch kinds of the pass, Miner Llama's `rms_norm_f32`,
+`mul_mat_vec_bf16_pascal`, the SiLU and the broadcast add and multiply, launched by the port's own driver with these
+blocks (only their pointers moved), each output against a CPU reference (the add and multiply bit for bit): all pass
+on rig 2 ([first_light.md](first_light.md)). `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
