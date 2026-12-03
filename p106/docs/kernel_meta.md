@@ -79,3 +79,12 @@ pack is expanded to the arguments the cubin has left.
 | kernels whose arguments all have known types: each at the next multiple of its alignment, in order (`uint3` 12 bytes aligned to 4, `float4` to 16 …) | all 5,390 agree |
 | arguments passed by value as a struct or class (cub's double buffers, thrust's iterators, ggml's own) | 5,447 of 42 types, sizes from the cubin |
 | control: one argument 4 bytes longer in the metadata | refused |
+
+**Names** (`p106/tools/sm61/kernel_names.py`, with the fork's sources): each kernel's `__global__` declaration in
+`ggml/src/ggml-cuda`, matched by name and argument count (a parameter pack expanded to the arguments the cubin has
+left), names its arguments: `ncols_x int@40:4` rather than `int@40:4`. 10,041 of the 10,075 compiled kernels are named
+(221 of 236 functions); the 34 left are the CUDA libraries' own (CUB's sorts and reductions, Thrust), which are not in
+ggml's sources, and the check fails if any of ggml's own kernels stays unnamed. One thing it shows for LA32: the
+fork's Pascal `mul_mat_vec_q` kernels take a single 80-byte argument struct (`dmt_args`), whose layout comes from
+the source.
+

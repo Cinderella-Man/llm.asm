@@ -83,7 +83,7 @@ reports what fails in plain terms.
 ```sh
 # in the build image; OGKM: open-gpu-kernel-modules 580.178.04, GGUFPY: Miner Llama's gguf-py, CUBINS: the carved
 # sm_61 cubins (docs/sm61_import.md), LISTINGS: their nvdisasm listings
-OGKM=... GGUFPY=... CUBINS=... LISTINGS=... LLAMA_SRC=... p106/tests/check_all.sh
+OGKM=... GGUFPY=... CUBINS=... LISTINGS=... LLAMA_SRC=... LLAMA_TREE=... p106/tests/check_all.sh
 ```
 
 Twenty-four checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,

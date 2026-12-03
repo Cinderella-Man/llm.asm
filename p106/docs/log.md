@@ -606,3 +606,14 @@ parameters, by type".
 and all 5,390 fully typed kernels' offsets agree with the cubins; a changed size is refused. **PASS.** **What did not
 work at first:** 180 kernels' counts differed until template-parameter references (`T2`) and packs (`T5...`) were
 resolved, and my layout put `uint3` at 8-byte alignment (it is 4).
+
+## 2026-12-03 05:23–05:27: the parameters named from the fork's sources (for LA32)
+
+**What:** `p106/tools/sm61/kernel_names.py`: every `__global__` declaration in the fork's `ggml/src/ggml-cuda`, matched
+to the compiled kernels by name and argument count, names their parameters in the table. Details:
+[kernel_meta.md](kernel_meta.md).
+
+**Tests:** in `tests/check_kernel_params.sh` with `LLAMA_TREE`: 10,041 of 10,075 kernels named; the 34 left are CUB
+and Thrust kernels; the check fails if one of ggml's own is left. **PASS.** **What did not work at first:** the
+scanner took a call inside `__launch_bounds__(...)` for a kernel's name (attribute groups are now skipped whole), and
+packs (`src1_ptrs... src1s`) needed expanding.
