@@ -20,6 +20,7 @@ default rel
 %include "gp10x_launch.inc"
 %include "nvrm_gp10x.inc"
 %include "layer_list.inc"
+%defstr LL_CARD_STR LL_CARD
 
 extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
@@ -76,10 +77,10 @@ s_to:       db " to +", 0
 s_runs:     db "  and more runs (counted up to): ", 0
 s_sum1:     db "layer replay: ", 0
 s_sum2:     db " launches, ", 0
-s_sum3:     db " other operations on card 0 from Miner Llama's buffers; ", 0
+s_sum3:     db " other operations on card ", LL_CARD_STR, " from Miner Llama's buffers; ", 0
 s_allsame:  db "every buffer as Miner Llama's", 10, 0
 s_ndiff:    db " buffers differ", 10, 0
-s_load:     db "weights for card 0 loaded: ", 0
+s_load:     db "weights for card ", LL_CARD_STR, " loaded: ", 0
 s_lbytes:   db " bytes (the census's buffer: ", 0
 s_lms:      db " bytes), ", 0
 s_ms:       db " ms", 10, 0
@@ -139,12 +140,12 @@ _start:
     mov     r14, rax
     test    rax, rax
     jnz     .fail
-    xor     edi, edi
+    mov     edi, LL_CARD                        ; the window's card
     call    gpu_init
     mov     r14, rax
     test    rax, rax
     jnz     .fail
-    inc     r15d                                ; 2: card 0's weights, at Miner Llama's offsets
+    inc     r15d                                ; 2: the card's weights, at Miner Llama's offsets
     call    now_ms
     mov     [t0], rax
     lea     rbx, [ld]
@@ -162,7 +163,7 @@ _start:
     mov     [rbx + 24], rax
     lea     rax, [vaddr]
     mov     [rbx + 32], rax
-    mov     dword [rbx + 168], 1                ; LD_ONLY: card 0
+    mov     dword [rbx + 168], LL_CARD + 1      ; LD_ONLY: the window's card
     mov     rdi, rbx
     call    gp10x_load_model
     mov     r14, rax
@@ -170,7 +171,7 @@ _start:
     jnz     .fail
     lea     rdi, [s_load]
     call    sys_write_str
-    mov     rdi, [rbx + 40]                     ; LD_CARD_BYTES[0]: the layout's bytes
+    mov     rdi, [rbx + 40 + LL_CARD * 8]       ; LD_CARD_BYTES[card]: the layout's bytes
     call    sys_print_u64
     lea     rdi, [s_lbytes]
     call    sys_write_str
@@ -759,7 +760,7 @@ reg_addr:
     ret
 .w:
     lea     rax, [g_ld_base]
-    mov     rax, [rax]
+    mov     rax, [rax + LL_CARD * 8]
     add     rax, rsi
     ret
 .s:
