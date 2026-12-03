@@ -302,10 +302,17 @@ memory is seen before the semaphore that follows it.
 runner, all verified; `check_fakerm.sh` (both module cubins) passes. A run with cubin 102 alone showed that the
 loader's controls need a module with static shared memory and a bank 2 (noted in the script).
 
-## 2026-12-03 02:17–02:24: one command for every no-card check
+## 2026-12-03 02:17–02:26: one command for every no-card check
 
 **What:** `p106/tests/check_all.sh` runs the port's twelve checks that need no card (skipping, by name, those whose
 inputs are not given); the hazard check asserts the recorded baseline (at most 910 alarms on Miner Llama's code).
 
 **Tests:** on the build host: 11 checks passed in one run (about 3.5 minutes; the kernel table is the slowest at
 136 s), and the hazard baseline on its own: 910 findings, as recorded. **PASS.**
+
+## 2026-12-03 02:27–02:31: the kernels by family and operation
+
+**What:** `tools/sm61/kernel_families.py` and `docs/tables/kernel_families.tsv`: Miner Llama's 10,075 compiled kernels in
+927 families, each with the Flash-Next operation it serves, its instantiations, cubins and largest resources. Details:
+[kernel_families.md](kernel_families.md). **Checked:** the families add up to all 10,075 kernels; 9,164 serve the
+graph's operations. The census on the rig (LA03) will say which instantiations run.
