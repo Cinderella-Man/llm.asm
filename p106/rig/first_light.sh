@@ -130,6 +130,8 @@ if [ -n "${FAKERM:-}" ]; then
         "was not written" ./gp10x_replay_test
     OK_RC=3 run "a launch replayed from the census: mul_mat_vec_bf16_pascal (dry run: launched, output not checked)" \
         "was not written" ./gp10x_replay_mmv_test
+    OK_RC=3 run "a launch replayed from the census: the SiLU (dry run: launched, output not checked)" \
+        "was not written" ./gp10x_replay_silu_test
 else
     run "a compiled kernel with real data: fill_kernel<float>, 65,536 values read back" "output ok" ./gp10x_fill_test
     run "a compiled arithmetic kernel on real inputs: relu_sqr, 65,536 values against the CPU" "output ok" ./gp10x_unary_test
@@ -141,6 +143,8 @@ else
         "replay ok" ./gp10x_replay_test
     run "a launch replayed from the census: the BF16 product with Miner Llama's own parameter block, against the CPU" \
         "replay ok" ./gp10x_replay_mmv_test
+    run "a launch replayed from the census: the SiLU with Miner Llama's own parameter block, against the CPU" \
+        "replay ok" ./gp10x_replay_silu_test
 fi
 # LA23: fixed latencies by correctness, then variable-latency instructions by the clock (one thread each). The load
 # chains run last: each load reads a word holding its own address, so none can fault, but if one did it ends the run

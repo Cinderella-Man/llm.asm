@@ -19,31 +19,33 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Pascal machine code: corpus of Miner Llama's sm_61 kernels and a learned encoder (`tools/sm61/`) | done 2026-12-02 | [docs/sm61_encoding.md](docs/sm61_encoding.md) |
 | Compiled kernels imported as NASM source, rebuilt byte for byte (`tools/sm61/import_cubin.py`, `00-engine/kernels/sm61/sass_sm61_forms.inc`) | done 2026-12-02 | [docs/sm61_import.md](docs/sm61_import.md) |
 | The engine's host code on the rig's Celeron (no AVX): `qwen35` host, server, CLI, maths, GGUF loader (`tests/check_host_kbl.sh`) | done 2026-12-02 | [docs/host_kbl.md](docs/host_kbl.md) |
-| Pascal launch layer: QMD 2.1, compute setup, launch, semaphores, GPFIFO, constant bank 0, smoke kernel (`tests/check_launch.sh`) | done 2026-12-02 (not yet run on a card) | [docs/launch_gp10x.md](docs/launch_gp10x.md) |
+| Pascal launch layer: QMD 2.1, compute setup, launch, semaphores, GPFIFO, constant bank 0, smoke kernel (`tests/check_launch.sh`) | done 2026-12-02; on rig 2 2026-12-03 | [docs/launch_gp10x.md](docs/launch_gp10x.md) |
 | Flash-Next's graph specification (dimensions, blocks, operations, CUDA sources) | done 2026-12-02 | [docs/flash_next_graph.md](docs/flash_next_graph.md) |
 | Hazard checker for hand-scheduled sm_61 code, rules learned from the compiler's, dual issue included (`tools/sm61/sched.py`, `tools/sm61/dual.py`) | done 2026-12-03 | [docs/sm61_hazards.md](docs/sm61_hazards.md) |
 | Every compiled kernel's launch needs (registers, barriers, memory, constant banks, parameters, globals), read from the cubins, and its parameters by type (`tools/sm61/kernel_meta.py`, `kernel_params.py`) | done 2026-12-03 | [docs/kernel_meta.md](docs/kernel_meta.md) |
 | Module loader: compiled kernels as module images, loaded per card with global data and relocated banks; launches with banks 0, 2, 3, 4 (`tools/sm61/gen_module.py`, `00-engine/kernels/sm61/gp10x_module.asm`) | done 2026-12-03 on a fake driver | [docs/module_loader.md](docs/module_loader.md) |
-| Putting the tensors on the cards: placement by layer, streamed upload through double-buffered staging (`00-engine/kernels/sm61/gp10x_load.asm`) | done 2026-12-03 on a fake driver with 9 cards | [docs/loader.md](docs/loader.md) |
+| Putting the tensors on the cards: placement by layer, Miner Llama's exact buffer layout, streamed upload through double-buffered staging (`00-engine/kernels/sm61/gp10x_load.asm`) | done 2026-12-03 on rig 2: the v5 preset's file, every tensor at Miner Llama's offset and read back equal | [docs/loader.md](docs/loader.md) |
 | Reading the Swift GGUF: shards, metadata, tensor table, the fork's types (`00-engine/kernels/sm61/gguf_p106.asm`) | done 2026-12-03 on gguf-py's files | [docs/gguf_reader.md](docs/gguf_reader.md) |
 | How a call's tokens are split into micro-batches (the v5 taper), as Miner Llama splits them (`00-engine/kernels/sm61/gp10x_taper.asm`) | done 2026-12-03 | [docs/ubatch_taper.md](docs/ubatch_taper.md) |
 | The sampler's random draws, bit for bit with Miner Llama's (`00-engine/kernels/sm61/gp10x_rng.asm`) | done 2026-12-03 | [docs/sampler_draws.md](docs/sampler_draws.md) |
 | glibc's `expf` as the rig computes it, for the host samplers' softmax (`00-engine/kernels/sm61/gp10x_expf.asm`) | done 2026-12-03 on every float | [docs/host_expf.md](docs/host_expf.md) |
 | The speculative step's host part: the draft's sampler, the verifier's accept and reject draws, their seeds (`00-engine/kernels/sm61/gp10x_spec.asm`) | done 2026-12-03 | [docs/spec_draws.md](docs/spec_draws.md) |
 | The tokenizer: the text split for Flash-Next's `qwen35` pre-tokenizer identical to Miner Llama's (character classes from its own Unicode tables: `00-engine/kernels/sm61/qwen35_unicode/unicode.inc`), the BPE merges against llama.cpp's own test | done 2026-12-03 (Flash-Next's own vocabulary on the rig) | [docs/pretokenizer.md](docs/pretokenizer.md) |
-| Instruction timings on the card: fixed latencies by correctness, variable-latency instructions and loads by the clock, each pipe's throughput with many warps (LA23; `tools/sm61/gen_timing.py`, `bench/sm61_timing.asm`, `sm61_vtiming.asm`, `sm61_throughput.asm`) | built 2026-12-03 (rig numbers to come) | [docs/instruction_timing.md](docs/instruction_timing.md) |
+| Instruction timings on the card: fixed latencies by correctness, variable-latency instructions and loads by the clock, each pipe's throughput with many warps (LA23; `tools/sm61/gen_timing.py`, `bench/sm61_timing.asm`, `sm61_vtiming.asm`, `sm61_throughput.asm`) | measured on rig 2 2026-12-03 ([first_light.md](docs/first_light.md)) | [docs/instruction_timing.md](docs/instruction_timing.md) |
 | The host's own costs on the Celeron, ready to run on the rig (LA14; `bench/host_costs.asm`) | built 2026-12-03 (rig numbers to come) | [docs/host_costs.md](docs/host_costs.md) |
 | What reading the n-gram table's rows from the SSD costs, ready to run on the rig (`bench/table_reads.asm`) | built 2026-12-03 (rig numbers to come) | [docs/table_reads.md](docs/table_reads.md) |
-| What one kernel launch costs when a push buffer replays a list of them, ready to run on the rig (`bench/launch_cost.asm`) | built 2026-12-03 (rig numbers to come) | [docs/launch_graph.md](docs/launch_graph.md) |
-| Each card's PCIe bandwidth through its copy engine, ready to run on the rig (`bench/pcie_bw.asm`) | built 2026-12-03 (rig numbers to come) | [docs/loader.md](docs/loader.md) |
+| What one kernel launch costs when a push buffer replays a list of them (`bench/launch_cost.asm`) | measured on rig 2 2026-12-03: 5.5 µs a launch back to back | [docs/launch_graph.md](docs/launch_graph.md) |
+| Each card's PCIe bandwidth through its copy engine (`bench/pcie_bw.asm`) | measured on rig 2 2026-12-03: 188 MB/s to a card, 212 back | [docs/loader.md](docs/loader.md) |
 | The n-gram table rows each token reads (the host's share of layer 1) (`00-engine/kernels/sm61/gp10x_ple.asm`) | done 2026-12-03 | [docs/ngram_rows.md](docs/ngram_rows.md) |
 | Which card each layer goes to: llama.cpp's `-ts` split, bit for bit (`00-engine/kernels/sm61/gp10x_split.asm`) | done 2026-12-03 | [docs/layer_split.md](docs/layer_split.md) |
-| The hop between cards: CPU-relayed and CPU-free (a shared host buffer and a semaphore, `gpu_share`, `gp10x_push_copy`) | done 2026-12-03 on a fake driver with 9 and 3 cards | [docs/hops.md](docs/hops.md) |
+| The hop between cards: CPU-relayed and CPU-free (a shared host buffer and a semaphore, `gpu_share`, `gp10x_push_copy`) | done 2026-12-03; on rig 2 the hop alone takes 110 µs at one token and 323 µs at four (Miner Llama v5: 126.7 and 336.9) | [docs/hops.md](docs/hops.md) |
 | A card's launch graph: descriptors built once, parameters patched per run, one push buffer (`00-engine/kernels/sm61/gp10x_graph.asm`) | done 2026-12-03 on a fake driver | [docs/launch_graph.md](docs/launch_graph.md) |
-| Pascal driver layer: objects, memory, channels, USERD, submission, up to 12 cards in one process (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03 on a fake driver with 1, 3 and 9 cards (not yet on a card) | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
+| Pascal driver layer: objects, memory, channels, USERD, submission, up to 12 cards in one process (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03; on rigs 1 and 2 with nine cards | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
+| Miner Llama v5's launch census: every launch, its parameter block and every allocation, each pointer named by tensor or buffer, a pass as a replay table (`tools/launch_census/`) | done 2026-12-03 on rig 1 | [docs/census.md](docs/census.md) |
+| Miner Llama's own kernels launched by the port from the census's parameter blocks, against the CPU (`tests/fakerm/gp10x_replay_test.asm`, `gp10x_replay_mmv_test.asm`) | the first two launch kinds of a verify pass on rig 2, 2026-12-03 | [docs/first_light.md](docs/first_light.md) |
 
-**Next on a card:** the first-light kit ([docs/first_light.md](docs/first_light.md)) runs all of the above on a rig and
-reports what fails in plain terms.
+**On a card:** the first-light kit ([docs/first_light.md](docs/first_light.md)) passed on rig 2 on 2026-12-03. Next:
+replay each launch kind of a verify pass from the census, then one layer, then a whole pass submitted at once.
 
 ## How the port works
 

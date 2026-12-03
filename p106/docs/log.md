@@ -973,3 +973,15 @@ test's `-n` (no read-back) on rig 1 and rig 2.
 
 **Tests:** the replay on the fake driver (one launch, no violation, exit 3) and on rig 2 **PASS** twice; its negative
 control (the next row's weights) refused; no kernel-log error.
+
+## 2026-12-03 10:52–10:58: a third launch kind; the README; copies in the census logger
+
+**What:** `gp10x_replay_silu_test` (launch 4, the SiLU, with glibc's expf for the CPU's value); `replay_block.py
+--cubin` for kernel names with build hashes; the README's status table brought to the rig results; the census logger
+also records every copy and fill (`cudaMemcpy*`, `cudaMemset*`) and `census_replay.py --copies` lists them around a
+pass (a census with it is running on rig 1).
+
+**Found:** the SiLU replays (1,280 values within 1e-5, twice). The first build crashed on the host: `xorps` with an
+unaligned memory operand in the check; the fake driver cannot reach a check of outputs no kernel writes.
+
+**Tests:** on rig 2 the three replay tests **PASS** (the SiLU twice); its negative control refused; no kernel-log error.

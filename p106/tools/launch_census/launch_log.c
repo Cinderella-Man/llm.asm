@@ -124,7 +124,6 @@ static void alloc_record(const char * call, uint64_t addr, uint64_t bytes, int r
     }
     fprintf(aout, "%llu\t%d\t%s\t%#llx\t%llu\t%d\n", (unsigned long long) (now() - t0), dev, call,
             (unsigned long long) addr, (unsigned long long) bytes, result);
-    fflush(aout);
     pthread_mutex_unlock(&mu);
 }
 
@@ -200,6 +199,77 @@ CUresult cuMemMap(CUdeviceptr p, size_t n, size_t offset, CUmemGenericAllocation
     REAL("cuMemMap", CUresult, (CUdeviceptr, size_t, size_t, CUmemGenericAllocationHandle, unsigned long long));
     CUresult r = real(p, n, offset, h, f);
     alloc_record("cuMemMap", (uint64_t) p, n, r);
+    return r;
+}
+
+// the copies and fills each pass makes (LA54: what the host uploads before a pass and reads back after it), in the
+// allocation log: the call, the destination, the bytes, the result, then the source and the kind (cudaMemcpyKind: 1
+// host to device, 2 device to host, 3 device to device, 4 default) or the fill value
+static void copy_record(const char * call, uint64_t dst, uint64_t bytes, int result, uint64_t src, long kind) {
+    static cudaError_t (*get_device)(int *);
+    if (want_alloc < 0) {
+        alloc_record("start", 0, 0, 0);
+    }
+    if (!want_alloc || !aout) {
+        return;
+    }
+    if (!get_device) {
+        get_device = dlsym(RTLD_NEXT, "cudaGetDevice");
+    }
+    int dev = -1;
+    if (get_device) {
+        get_device(&dev);
+    }
+    pthread_mutex_lock(&mu);
+    if (!t0) {
+        t0 = now();
+    }
+    fprintf(aout, "%llu\t%d\t%s\t%#llx\t%llu\t%d\t%#llx\t%ld\n", (unsigned long long) (now() - t0), dev, call,
+            (unsigned long long) dst, (unsigned long long) bytes, result, (unsigned long long) src, kind);
+    pthread_mutex_unlock(&mu);
+}
+
+cudaError_t cudaMemcpyAsync(void * dst, const void * src, size_t n, enum cudaMemcpyKind k, cudaStream_t s) {
+    REAL("cudaMemcpyAsync", cudaError_t, (void *, const void *, size_t, enum cudaMemcpyKind, cudaStream_t));
+    cudaError_t r = real(dst, src, n, k, s);
+    copy_record("cudaMemcpyAsync", (uint64_t) (uintptr_t) dst, n, r, (uint64_t) (uintptr_t) src, (long) k);
+    return r;
+}
+
+cudaError_t cudaMemcpy(void * dst, const void * src, size_t n, enum cudaMemcpyKind k) {
+    REAL("cudaMemcpy", cudaError_t, (void *, const void *, size_t, enum cudaMemcpyKind));
+    cudaError_t r = real(dst, src, n, k);
+    copy_record("cudaMemcpy", (uint64_t) (uintptr_t) dst, n, r, (uint64_t) (uintptr_t) src, (long) k);
+    return r;
+}
+
+cudaError_t cudaMemcpy2DAsync(void * dst, size_t dp, const void * src, size_t sp, size_t w, size_t h,
+                              enum cudaMemcpyKind k, cudaStream_t s) {
+    REAL("cudaMemcpy2DAsync", cudaError_t, (void *, size_t, const void *, size_t, size_t, size_t, enum cudaMemcpyKind,
+                                            cudaStream_t));
+    cudaError_t r = real(dst, dp, src, sp, w, h, k, s);
+    copy_record("cudaMemcpy2DAsync", (uint64_t) (uintptr_t) dst, (uint64_t) w * h, r, (uint64_t) (uintptr_t) src, (long) k);
+    return r;
+}
+
+cudaError_t cudaMemcpyPeerAsync(void * dst, int dd, const void * src, int sd, size_t n, cudaStream_t s) {
+    REAL("cudaMemcpyPeerAsync", cudaError_t, (void *, int, const void *, int, size_t, cudaStream_t));
+    cudaError_t r = real(dst, dd, src, sd, n, s);
+    copy_record("cudaMemcpyPeerAsync", (uint64_t) (uintptr_t) dst, n, r, (uint64_t) (uintptr_t) src, 3);
+    return r;
+}
+
+cudaError_t cudaMemsetAsync(void * dst, int v, size_t n, cudaStream_t s) {
+    REAL("cudaMemsetAsync", cudaError_t, (void *, int, size_t, cudaStream_t));
+    cudaError_t r = real(dst, v, n, s);
+    copy_record("cudaMemsetAsync", (uint64_t) (uintptr_t) dst, n, r, 0, v);
+    return r;
+}
+
+cudaError_t cudaMemset(void * dst, int v, size_t n) {
+    REAL("cudaMemset", cudaError_t, (void *, int, size_t));
+    cudaError_t r = real(dst, v, n);
+    copy_record("cudaMemset", (uint64_t) (uintptr_t) dst, n, r, 0, v);
     return r;
 }
 

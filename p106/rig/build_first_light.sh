@@ -91,6 +91,14 @@ python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" 
 nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
 ld -static -nostdlib -o "$kit/gp10x_replay_mmv_test" "$tmp/rmtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# and launch 4, the SiLU (unary_op_kernel<&op_silu, float>, its name taken from the cubin: the census drops the hashes)
+c=llama-server.51
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 4 \
+    --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_silu_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rstest.o" p106/tests/fakerm/gp10x_replay_silu_test.asm
+nasm -f elf64 -Werror $inc -o "$tmp/gp10x_expf.o" 00-engine/kernels/sm61/gp10x_expf.asm
+ld -static -nostdlib -o "$kit/gp10x_replay_silu_test" "$tmp/rstest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):

@@ -145,9 +145,9 @@ embeddings in its layout: 117 and 977):
 [tables/replay_draft_pass.tsv.gz](tables/replay_draft_pass.tsv.gz). The draft file's tensor table is
 [tables/flash_next_v5_draft_tensors.tsv](tables/flash_next_v5_draft_tensors.tsv).
 
-**Replayed on the port (LA55):** the pass's first two launches, Miner Llama's `rms_norm_f32` and
-`mul_mat_vec_bf16_pascal`, launched by the port's own driver with these blocks (only their pointers moved), each output
-against a CPU reference: both pass on rig 2 ([first_light.md](first_light.md)). `replay_block.py` makes any launch of
+**Replayed on the port (LA55):** three launch kinds of the pass, Miner Llama's `rms_norm_f32`,
+`mul_mat_vec_bf16_pascal` and the SiLU, launched by the port's own driver with these blocks (only their pointers
+moved), each output against a CPU reference: all pass on rig 2 ([first_light.md](first_light.md)). `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a

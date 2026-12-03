@@ -16,6 +16,9 @@ allocation live during the pass (cudaMalloc, the host allocations, each virtual-
 pool; made before the pass ends, not freed before it starts) that a pointer falls in is a region with its true base
 and size. (Logs from before the logger kept one clock restart it at the first launch: records before that point
 count as made before every pass.)
+--copies (with --allocs from a logger that records copies) lists every copy and fill from the end of the pass before to
+the start of the pass after: when (before the pass, during it, after it), the card, the call, the bytes, and the
+destination and source resolved to a region and offset (host memory not in any region shown as "host").
 
 Output columns: index, card, kernel, grid, block, shared memory, parameter bytes, relocations
 ("offset:region+delta" separated by spaces; a weight region's delta is "tensor+bytes"), and the block with every
@@ -56,6 +59,7 @@ def main():
         if len(f) >= 4:
             kern.setdefault(norm(f[1]), fields(f[3]))
     rows, allwords, span = [], collections.defaultdict(collections.Counter), None
+    bounds = {}                                         # pass -> (first launch, last launch)
     users = collections.defaultdict(collections.Counter)
     k, last = 0, None
     for line in open(log, encoding="utf-8", errors="replace"):
@@ -66,6 +70,7 @@ def main():
         if last is not None and t - last > gap * 1000:
             k += 1
         last = t
+        bounds[k] = (bounds.get(k, (t, t))[0], t)
         raw, card, name = bytes.fromhex(f[8]), int(f[1]), norm(f[3])
         words = []                                      # (offset, value, field, typed) of every candidate word
         for fname, ty, o, sz in kern.get(name, []):
@@ -192,6 +197,37 @@ def main():
             for card, (regs, *_) in sorted(regions.items()):
                 for r, lo, hi in regs:
                     fo.write(f"# card {card}\t{r}\t{lo:#x}\t{hi - lo}\n")
+    if "--copies" in a and "--allocs" in a:
+        lo_t = bounds.get(want - 1, (0, 0))[1]
+        hi_t = bounds.get(want + 1, (span[1] + 10 ** 12, 0))[0]
+
+        def where(addr):
+            for card, (regs, ks, starts, dks, dstarts) in regions.items():
+                for r, lo, hi in regs:
+                    if lo <= addr < hi:
+                        if r in ("weights", "draft"):
+                            kk, st = (ks, starts) if r == "weights" else (dks, dstarts)
+                            j = bisect.bisect_right(kk, addr - lo) - 1
+                            return f"card {card} {r} {st[kk[j]]}+{addr - lo - kk[j]}"
+                        return f"card {card} {r.split(':')[0]}:{r.split(':')[1]}+{addr - lo}"
+            return "host" if addr else "-"
+        n = collections.Counter()
+        for line in open(a[a.index("--allocs") + 1], encoding="utf-8"):
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 8 or not (f[2].startswith("cudaMemcpy") or f[2].startswith("cudaMemset")):
+                continue
+            t = int(f[0])
+            if not lo_t < t < hi_t:
+                continue
+            when = "before" if t < span[0] else ("during" if t <= span[1] else "after")
+            kind = {"1": "host->card", "2": "card->host", "3": "card->card", "4": "default"}.get(f[7], f[7]) \
+                if f[2].startswith("cudaMemcpy") else f"fill {f[7]}"
+            dst = where(int(f[3], 16))
+            src = where(int(f[6], 16)) if f[2].startswith("cudaMemcpy") else ""
+            n[(when, kind)] += 1
+            print(f"  copy {when:6s} {(t - span[0]) / 1e6:9.3f} ms  dev {f[1]}  {f[2]:20s} {kind:11s} {int(f[4]):9d} B  "
+                  f"to {dst}" + (f"  from {src}" if src else ""))
+        print("  copies by when and kind:", dict(sorted(n.items())))
     print(f"pass {want}: {len(rows)} launches on cards {sorted({r[0] for r in rows})}; pointers relocated: "
           f"{nrel['weights']} into the weights, {nrel['draft']} into the draft's, {nrel['other']} into the other regions ({nrel['struct']} of them words "
           f"inside struct parameters); pointer parameters in no region: {unres}")

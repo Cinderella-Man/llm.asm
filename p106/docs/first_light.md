@@ -170,3 +170,12 @@ same minute.
 run's allocation log: its first weight buffer allocated at 0.02 s, the K/V cache, which follows the upload, at
 281.04 s). So the port's load is as fast as Miner Llama's on the same rig and both are bound by the drives, which is
 what LA46 (filling the cards in parallel) has to beat.
+
+**A third launch kind (10:56–10:57, rig 2, kit `419c33cd`, `gp10x_replay_silu_test`):** launch 4, the SiLU
+`unary_op_kernel<&op_silu, float>` (llama-server.51) with its 20-byte census block (k = 1,280, done in place in the
+census; here from one buffer into another), the CPU's value x / (1 + expf(-x)) with glibc's expf (`gp10x_expf`): all
+1,280 within 1e-5, in both of two runs; the negative control (the CPU computing x / (1 + expf(x))) refused at float 0.
+The kernel's name in the cubin carries a build hash the census drops, so `replay_block.py --cubin` takes the exact
+name from the cubin. (The first build crashed on the host, not the card: an SSE `xorps` with an unaligned memory
+operand in the CPU's check, which the fake driver never reached because no kernel writes there; fixed with an integer
+sign flip.)
