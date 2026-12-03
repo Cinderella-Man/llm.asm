@@ -11,7 +11,7 @@ N=${CARDS:-9}
 kit="$out/first_light"
 rm -rf "$kit"; mkdir -p "$kit"
 tmp=$(mktemp -d)
-inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/"
+inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/ -I p106/tests/fakerm/"
 for f in nvrm_gp10x gp10x_launch smoke_sm61 gp10x_module; do
     nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
 done
@@ -225,6 +225,9 @@ replay mtok_gu 32 llama-server.132 $t/gp10x_replay_mtok_test.asm \
 replay mtok_sh 118 llama-server.132 $t/gp10x_replay_mtok_test.asm \
     "the experts' up and gate with the shared expert in the same launch" "replay ok"
 replay mtok_down 34 llama-server.132 $t/gp10x_replay_mtok_test.asm "the experts' down rows (Q2_0)" "replay ok"
+replay mmvf 46 llama-server.14 $t/gp10x_replay_mmvf_test.asm "the shared expert's gate (F32 row x 4 tokens)" "replay ok"
+replay topk 30 llama-server.48 $t/gp10x_replay_topk_test.asm "the router's top 10 of 512 experts, softmax, normalised" \
+    "replay ok"
 cp p106/rig/replays.sh "$kit/replays/"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys

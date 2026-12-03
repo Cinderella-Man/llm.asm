@@ -260,3 +260,16 @@ entries that share an expert) come in sizes 1, 2, 3 and 4, with one slot skipped
 0). Every output agrees with the CPU's double-precision sum (within 1e-5 of the sum of its terms' magnitudes, carried
 through the SwiGLU), in both of two runs each; each negative control (the CPU taking the neighbouring expert)
 refused. 25 of the pass's 87 kernel instances replayed, 1,788 of its 2,690 launches (236 of card 0's 342).
+
+**The router's choice and the shared expert's gate replayed (13:14, rig 2, kit `a3237e52`):** `topk_moe_cuda<512>`
+(launch 30, llama-server.48): per token the softmax over 512 experts' logits, the 10 most probable in order, their
+probabilities divided by their sum. The logits are a permutation of 512 values 1/64 apart per token, so the expected
+ids are exact: every id equal to the CPU's, every weight within 1e-5 of it, nothing written past a token's 10 ids.
+`mul_mat_vec_f<float, float, 4, 256>` (launch 46, llama-server.14): the F32 row `ffn_gate_inp_shexp` times each of 4
+tokens, within 1e-5 of the sum of its terms' magnitudes. Both passed in both of two runs; both negative controls
+refused (the top-k's: the CPU leaving out the division by the sum; the product's: the next token's activations). 27
+of the pass's 87 kernel instances replayed, 1,884 of its 2,690 launches (248 of card 0's 342).
+
+Where the router's logits come from is open: no launch of the pass reads `ffn_gate_inp` (F32, 2,560 × 512) by
+name, and the top-k's input buffer is last written, in the census's launch order, by kernels that write other values
+there; LA54's buffer map is to name the writer.

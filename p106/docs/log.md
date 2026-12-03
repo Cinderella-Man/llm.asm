@@ -1093,3 +1093,13 @@ Q2_0 experts and Q8_1 activations; `find_cubin.py` finds the cubin that holds a 
 agree with the CPU, groups of 1 to 4 tokens per expert and a skipped slot included. 25 instances, 1,788 launches.
 
 **Tests:** on rig 2 every test **PASS** twice, every negative control refused; no new kernel-log error.
+
+## 2026-12-03 13:08–13:15: the router's top-k and the shared expert's gate replayed
+
+**What:** `gp10x_replay_topk_test.asm` (launch 30, `topk_moe_cuda<512>`) and `gp10x_replay_mmvf_test.asm` (launch 46,
+`mul_mat_vec_f`); `replay_common.inc` holds the steps the replay tests share.
+
+**Found:** both agree with the CPU: the top-k's ids exactly, its weights and the product within 1e-5. 27 instances,
+1,884 launches. Open: no launch reads `ffn_gate_inp` by name; which launch writes the router's logits is for LA54.
+
+**Tests:** on rig 2 both **PASS** twice, both negative controls refused; no new kernel-log error.
