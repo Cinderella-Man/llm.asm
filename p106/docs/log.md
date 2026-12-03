@@ -1351,5 +1351,5 @@ ranges of the list's copies and slot and the pass's shift (730 ranges in census 
 cards 0 to 7 and every hop byte for byte Miner Llama's, 24 of 24 tokens; on card 8 only 16, 30 and 16 words of the
 radix top-k's candidate list differ, an order Miner Llama's own runs do not repeat. **PASS** (but for that list).
 
-**Did not work first:** the first run's inputs were named in a folder only hermesBox had (the same bytes as r15's,
-copied to the rig).
+**Did not work first:** the first run's inputs were named in a folder only the build host had (the same bytes as
+r15's, copied to the rig).
