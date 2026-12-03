@@ -395,3 +395,14 @@ the identity step's stall covered its latency). It writes the instruction names 
 outside the learned encoder's guards (unpredicated FADD, BFE of 32 bits, IMNMX with a large immediate, LOP3 LUT 0xF0,
 SHF.R.W by 0) and the assembler refused them; four were replaced by forms the encoder saw (FADD.FTZ, BFE of 31 bits,
 IMNMX of two registers, LUT 0x5E), SHF.R.W was dropped until it has a form of its own.
+
+## 2026-12-03 03:19–03:30: glibc's `expf`, bit for bit, for the host samplers (part of LA40)
+
+**What:** `00-engine/kernels/sm61/gp10x_expf.asm`, glibc 2.39's `expf` as the rig's Celeron runs it (the SSE2 build;
+the table and constants read out of the image's `libm.so.6`). The MTP draft's host sampler and the target's host path
+take their softmax through it, so the speculative draws need it exact. Details: [host_expf.md](host_expf.md).
+
+**Tests:** `tests/expf/check_expf.sh`: all 4,294,967,296 floats identical to glibc's SSE2 build; slices under qemu with
+the rig's CPU model identical; glibc's own FMA build differs on 2 inputs (so the check sees one bit, and the rig's
+choice of build matters); a port with one term changed is refused. **PASS.** **What did not work at first:** NASM
+refuses a RIP-relative address with an index register (`[rel tab + rcx*8]`); the table address goes through `lea`.
