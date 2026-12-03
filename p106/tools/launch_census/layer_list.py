@@ -10,6 +10,12 @@ needs (for gen_module.py --only).
   layer_list.py <launches.tsv> <allocs.tsv> <kernel_named.tsv> <snap dir> --cubins <dir> --out <dir> [--card 0]
                 [--max-bytes 1073741824] [--copy2d <dpitch>,<spitch>,<width>,<height>]
 
+With --tensors (the model's tensor table, census_tensors.py's layout for --split), each peek also gets a router check
+(QUEUES LA56): before the peek, the same layer's shared-expert gate launch (mul_mat_vec_f, the next one in the window)
+run again with the router's own weights (blk.<n>.ffn_gate_inp, 512 rows) into the test's scratch buffer, which the
+test writes to router_<line>.bin next to the snapshot's peek of that line, so the port's product can be compared with
+cuBLAS's logits.
+
 A 2-D copy (cudaMemcpy2DAsync) is replayed row by row with the pitches, width and height the logger recorded after
 its usual columns; a log from before the logger recorded them needs --copy2d, which gives them for every 2-D copy of
 the window (the replay's comparison then shows whether they were right).
@@ -43,6 +49,15 @@ def main():
     card = int(a[a.index("--card") + 1]) if "--card" in a else 0
     maxb = int(a[a.index("--max-bytes") + 1]) if "--max-bytes" in a else 1 << 30
     c2d = [int(x) for x in a[a.index("--copy2d") + 1].split(",")] if "--copy2d" in a else None
+    lay_names = {}
+    if "--tensors" in a:
+        import census_tensors
+        tens = census_tensors.read_tensors(a[a.index("--tensors") + 1])
+        split = [int(x) for x in (a[a.index("--split") + 1] if "--split" in a else "6,6,6,6,5,6,5,6,3").split(",")]
+        lay = census_tensors.layout(tens, split)
+        lay_names = {off: n for off, _, n in lay.get(card, [])}
+        lay_offs = {n: off for off, _, n in lay.get(card, [])}
+        lay_dims = {n: tens[n]["dims"] for n in tens}
     os.makedirs(out, exist_ok=True)
     # the snapshot's files
     before, after, peeks = {}, {}, {}
@@ -168,6 +183,31 @@ def main():
             continue
         ops.append((t, "copy", (d[0], d[1], s[0], s[1], n)))
     ops.sort(key=lambda o: o[0])
+    # the router checks: before each peek, the next mul_mat_vec_f launch with the router's weights
+    if lay_names:
+        extra = []
+        for k, (t, kind, x) in enumerate(ops):
+            if kind != "peek":
+                continue
+            nxt = next((o for o in ops[k + 1:] if o[1] == "launch" and "mul_mat_vec_f" in o[2][1]), None)
+            if nxt is None:
+                bad.append(f"peek at {t}: no mul_mat_vec_f launch after it for the router check")
+                continue
+            line, name, g, b, smem, blob, rel = nxt[2]
+            rx = {w: (r, d) for w, r, d in rel}
+            shexp = lay_names.get(rx.get(0, (0, -1))[1]) if rx.get(0, (0,))[0] == -1 else None
+            m = re.match(r"blk\.(\d+)\.ffn_gate_inp_shexp\.weight$", shexp or "")
+            if not m or 8 not in rx:
+                bad.append(f"peek at {t}: the mul_mat_vec_f after it is not a shared-expert gate ({shexp})")
+                continue
+            router = f"blk.{m.group(1)}.ffn_gate_inp.weight"
+            ne0, ne1 = lay_dims[router][:2]
+            nb = bytearray(blob)
+            nb[128:132] = struct.pack("<I", ne0)                    # stride_row
+            nb[136:140] = struct.pack("<I", ne1)                    # stride_col_dst: [512 experts, tokens]
+            nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (104, -2, 0)]
+            extra.append((t - 2, "router", (line, name, (ne1, 1, 1), b, smem, bytes(nb), nrel, x[3])))
+        ops = sorted(ops + extra, key=lambda o: o[0])
     # the kernels per cubin
     where_k = {}
     for fn in sorted(os.listdir(cdir)):
@@ -177,7 +217,7 @@ def main():
                     where_k.setdefault(norm(n[6:]), (fn[: -len(".sm_61.cubin")], n[6:]))
     kidx, kerns, mods = {}, [], []
     for _, kind, x in ops:
-        if kind != "launch":
+        if kind not in ("launch", "router"):
             continue
         k = norm(x[1])
         if k in kidx:
@@ -214,8 +254,15 @@ def main():
     counts = collections.Counter()
     for o, (_, kind, x) in enumerate(ops):
         counts[kind] += 1
-        if kind == "launch":
-            line, name, g, b, smem, blob, rel = x
+        if kind in ("launch", "router"):
+            line, name, g, b, smem, blob, rel = x[:7]
+            if kind == "router":
+                L.append(f"    dd 5, {kidx[norm(name)]}, {g[0]}, {g[1]}, {g[2]}, {b[0]}, {b[1]}, {b[2]}, {smem}, "
+                         f"{len(blob)}, {len(rel)}, {line}   ; the router check before the peek {x[7]}")
+                L.append(f"    dq ll_blob{o}, ll_rel{o}")
+                blobs.append((o, blob))
+                rels.append((o, rel))
+                continue
             L.append(f"    dd 0, {kidx[norm(name)]}, {g[0]}, {g[1]}, {g[2]}, {b[0]}, {b[1]}, {b[2]}, {smem}, {len(blob)}, "
                      f"{len(rel)}, {line}   ; {re.sub(r'^_Z[N]?[0-9]+', '', name)[:48]}")
             L.append(f"    dq ll_blob{o}, ll_rel{o}")
@@ -254,10 +301,18 @@ def main():
     for o, (_, kind, x) in enumerate(ops):
         if kind == "peek":
             L.append(f'll_peek{o}: db "{x[3]}", 0')
+        if kind == "router":
+            L.append(f'll_router{o}: db "router_{x[7].split("_")[1]}.bin", 0')
+    L.append("align 8")
+    L.append("ll_rfiles:                              ; the router checks' output files, in order")
+    L += [f"    dq ll_router{o}" for o, (_, kind, x) in enumerate(ops) if kind == "router"]
+    L.append("    dq 0")
+    L.append(f"%define LL_NROUTER {counts['router']}")
     with open(os.path.join(out, "layer_list.inc"), "w", encoding="utf-8") as fo:
         fo.write("\n".join(L) + "\n")
     print(f"window: launch log lines {first} to {last} on card {card}: {counts['launch']} launches, {counts['copy']} "
-          f"copies, {counts['copy2d']} 2-D copies, {counts['fill']} fills, {counts['peek']} peeks; {nrel} pointers relocated; {len(regs)} buffers "
+          f"copies, {counts['copy2d']} 2-D copies, {counts['fill']} fills, {counts['peek']} peeks, "
+          f"{counts['router']} router checks; {nrel} pointers relocated; {len(regs)} buffers "
           f"({sum(n for _, n in regs) / 2 ** 20:.1f} MiB), weights {wsize / 2 ** 20:.1f} MiB at {wbase:#x}; "
           f"{len(kerns)} kernels from {len(mods)} cubins: {' '.join(mods)}")
     for b in bad:

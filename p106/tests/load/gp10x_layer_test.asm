@@ -56,6 +56,7 @@ extern gguf_open, gguf_find_kv, gp10x_load_model, g_ld_base
 %define OP_N        48
 %define OP_SIZE     64
 %define MAX_RUNS    64                          ; runs of differing words printed per buffer
+%define SCRATCH     0x10000                     ; the router checks' output (512 experts x 4 tokens x 4 bytes: 8 KiB)
 
 section .rodata
 split:      dd 6.0, 6.0, 6.0, 6.0, 5.0, 6.0, 5.0, 6.0, 3.0, 1.0, 1.0, 1.0
@@ -103,6 +104,8 @@ seq:        resq 1
 nlaunch:    resq 1
 nother:     resq 1
 nodd:       resq 1                              ; copies realigned through the host
+scratch:    resq 1                              ; the router checks' output on the card
+nrouter:    resq 1
 c2_spre:    resq 1                              ; a 2-D copy's source offset in its aligned span
 c2_dpre:    resq 1                              ; and the destination's
 c2_dlen:    resq 1
@@ -245,6 +248,14 @@ _start:
     jz      .fail
     mov     [pb], rax
     mov     [pbcur], rax
+    push    rax
+    mov     edi, SCRATCH
+    xor     esi, esi
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [scratch], rax
+    pop     rax
     mov     qword [rax + PB_BYTES - 0x100], 0
     mov     qword [seq], 0
     xor     r12d, r12d
@@ -288,6 +299,8 @@ _start:
     mov     eax, [rbx + OP_KIND]
     test    eax, eax
     jz      .launch
+    cmp     eax, 5
+    je      .launch                             ; a router check: a launch, then its output to a file
     call    flush                               ; the launches before it are done
     mov     r14, rax
     test    rax, rax
@@ -538,6 +551,8 @@ _start:
     mov     rsi, r13
     call    gp10x_push_launch
     mov     [pbcur], rax
+    cmp     dword [rbx + OP_KIND], 5
+    je      .router_out
     mov     rcx, [pb]
     sub     rax, rcx
     cmp     rax, PB_BYTES - 0x400
@@ -549,6 +564,28 @@ _start:
 .op_next:
     inc     r12d
     jmp     .op
+.router_out:
+    ; the router check's product (QUEUES LA56) into router_<line>.bin in the snapshot folder
+    dec     qword [nlaunch]
+    call    flush
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    mov     rdi, [stage]
+    mov     rsi, [scratch]
+    mov     edx, SCRATCH
+    call    gpu_dma_copy
+    mov     rax, [nrouter]
+    lea     rcx, [ll_rfiles]
+    mov     rdi, [rcx + rax * 8]
+    inc     qword [nrouter]
+    mov     rsi, [stage]
+    mov     edx, SCRATCH
+    call    write_out
+    mov     r14, rax
+    test    rax, rax
+    js      .fail
+    jmp     .op_next
 .ops_done:
     call    flush
     mov     r14, rax
@@ -710,10 +747,12 @@ flush:
     xor     eax, eax
     ret
 
-; reg_addr(edi = region, -1 the weights; rsi = delta) -> rax = the address on the card
+; reg_addr(edi = region, -1 the weights, -2 the scratch buffer; rsi = delta) -> rax = the address on the card
 reg_addr:
     cmp     edi, -1
     je      .w
+    cmp     edi, -2
+    je      .s
     lea     rax, [reg_va]
     mov     rax, [rax + rdi * 8]
     add     rax, rsi
@@ -722,6 +761,68 @@ reg_addr:
     lea     rax, [g_ld_base]
     mov     rax, [rax]
     add     rax, rsi
+    ret
+.s:
+    mov     rax, [scratch]
+    add     rax, rsi
+    ret
+
+; write_out(rdi = file name in the snapshot folder, rsi = bytes, edx = count) -> rax = 0, or < 0
+write_out:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rsi
+    mov     r13d, edx
+    mov     rbx, rdi
+    lea     rdi, [path]
+    mov     rsi, [argv2]
+.c1:
+    mov     al, [rsi]
+    test    al, al
+    jz      .slash
+    mov     [rdi], al
+    inc     rsi
+    inc     rdi
+    jmp     .c1
+.slash:
+    mov     byte [rdi], '/'
+    inc     rdi
+.c2:
+    mov     al, [rbx]
+    mov     [rdi], al
+    inc     rbx
+    inc     rdi
+    test    al, al
+    jnz     .c2
+    mov     eax, 2                              ; open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
+    lea     rdi, [path]
+    mov     esi, 0x241
+    mov     edx, 0o644
+    syscall
+    test    rax, rax
+    js      .ret
+    mov     ebx, eax
+    mov     eax, 1                              ; write
+    mov     edi, ebx
+    mov     rsi, r12
+    mov     edx, r13d
+    syscall
+    push    rax
+    mov     eax, 3
+    mov     edi, ebx
+    syscall
+    pop     rax
+    cmp     rax, r13
+    jne     .short
+    xor     eax, eax
+    jmp     .ret
+.short:
+    mov     rax, -1
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 ; open_in(rdi = file name in the snapshot folder) -> rax = fd, or < 0

@@ -1141,3 +1141,18 @@ out of the window).
 
 **Tests:** on rig 2 the kit's 25 replays **PASS** twice each, every negative control refused; the logger builds clean
 (`-Wall -Wextra`).
+
+## 2026-12-03 13:56–14:12: all of card 0's part of a pass replayed; the router without cuBLAS picks the same experts
+
+**What:** census run r6 snapshotted card 0's whole part of the first 4-token verify pass (341 launches; the logger now
+records 2-D copies' pitches). `layer_list.py --tensors` adds a router check before each peek (Miner Llama's
+`mul_mat_vec_f` with the router's 512 rows), and `router_check.py` compares it with cuBLAS's logits.
+
+**Found:**
+- All 11 buffers came out byte for byte Miner Llama's after 341 launches, 8 copies and 6 peeks: layers 0 to 5,
+  including the attention layer.
+- The port's router logits are within 2.16e-7 of cuBLAS's, and the same 10 experts are picked in all 24
+  token-layer cases (LA56).
+
+**Tests:** on rig 1 the replay **PASS** (every buffer the same); no kernel-log error; the census run's server answered
+normally.

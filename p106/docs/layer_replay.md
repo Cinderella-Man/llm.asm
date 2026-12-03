@@ -72,6 +72,32 @@ types, the per-layer embedding block.
 
 The raw outputs are in the private repo's `results/2026-12-03_layer_replay_rig1/`.
 
+## All of card 0's part of a pass, and the router without cuBLAS (14:08, rig 1)
+
+**Census run r6** recorded the whole of card 0's part of the first 4-token verify pass: layers 0 to 5, launch-log
+lines 8,955 to 9,295, 341 launches, everything before the hop's send to card 1. The logger now records the 2-D
+copies' pitches: 2, 8, 2 and 10,240, as inferred for r5. There was one peek before each of the six layers' top-k.
+
+**The replay (`gp10x_layer_test` built from r6's logs, no inferred values):**
+- 341 launches, 2 copies and 6 2-D copies;
+- 1,040 pointers relocated;
+- 67 kernels from 34 cubins, including the attention layer's: the indexer, the sparse flash attention and its
+  combine, the rope, the K/V cache writes, the top-k mask;
+- **all 11 buffers byte for byte Miner Llama's**, in 43.8 s with the 33.1 s weight load.
+
+**The router (QUEUES LA56).** With `layer_list.py --tensors`, the replay also runs Miner Llama's own
+`mul_mat_vec_f` before each peek, with the layer's router weights (`ffn_gate_inp`, 512 rows), the same input and a
+scratch output. It writes the result next to the peek, and `tools/launch_census/router_check.py` compares the two:
+- Across the 6 layers × 4 tokens, about 290 of each token's 512 logits differ from cuBLAS's, by at most 2.16e-7 of
+  the token's largest logit: the last bit or two, from another summation order.
+- **The 10 experts picked are the same, in the same order, in all 24 cases.**
+- The smallest gap between the 10th and 11th logit was 1.21e-3 of the largest, about 5,600 times the largest
+  difference.
+
+So the port can compute the router itself. Its expert weights will then differ from Miner Llama's in their last bits,
+so a pass is no longer byte-identical after the first router; the experts chosen stay the same unless two of them are
+almost tied.
+
 ## What it shows, and what is next
 
 - Every kernel of the layer is deterministic and runs on the port exactly as under CUDA: 42 kernel instances. 16 of
@@ -84,8 +110,7 @@ The raw outputs are in the private repo's `results/2026-12-03_layer_replay_rig1/
 - The census's buffers and pointer map (LA54) are complete for a layer. Every pointer of 87 launches landed in a
   dumped buffer or the weights.
 - **Next:**
-  1. The same for all of card 0's part of a verify pass (layers 0 to 5, up to the hop to card 1), with a run whose
-     log records the 2-D copies' pitches.
-  2. Then every card in turn.
+  1. Done at 14:08 for all of card 0's part (above).
+  2. Every other card in turn (`SNAP_DEV`, with `SNAP_SKIP=1` to leave the hop's receive out).
   3. Then a whole pass with the hops between the cards: LA50, the CPU-free token loop. There, the router's product
      will be the port's own `mul_mat_vec_f` (LA56) instead of a peek.
