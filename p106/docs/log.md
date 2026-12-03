@@ -1166,3 +1166,19 @@ to 3. The layer replay inits and loads the window's own card.
 **Found:** every buffer of cards 1 (321 launches), 2 (301) and 3 (325) the same as Miner Llama's.
 
 **Tests:** on rig 1 three replays **PASS**; no kernel-log error.
+
+## 2026-12-03 14:31–14:55: the whole verify pass on nine cards; the same token as Miner Llama
+
+**What:** census run r8 snapshotted all nine cards' parts of the first 4-token verify pass in one run (seed 42). The
+generated `gp10x_pass_test` replays them in pass order on the nine cards, carrying each hop's bytes from the card
+before and comparing them with Miner Llama's hop. `gguf_vocab.py` spells token ids.
+
+**Found:**
+- Cards 0 to 7 and all eight hops: byte for byte Miner Llama's.
+- Card 8: the same except 22 words of the radix top-k's candidate list, written in an order its atomic gather
+  decides.
+- The results Miner Llama's server reads back are the same, including the token drawn: 760, "The", the first word of
+  Miner Llama's reply.
+
+**Tests:** on rig 1 the pass replay ran through: 2,605 launches, 87 other operations, 489.4 s with a 268.4 s model
+load; no kernel-log error.

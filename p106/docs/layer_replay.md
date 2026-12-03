@@ -1,7 +1,9 @@
 # A layer of Flash-Next on the port, against Miner Llama's own buffers (LA55)
 
-**Result (2026-12-03, rig 1):** the port ran layer 0 of Qwen3.8 Flash-Next on card 0 from a snapshot of Miner Llama's
-own run. That was 87 of Miner Llama's kernel launches, one copy, four 2-D copies, and the router logits cuBLAS had
+**Result (2026-12-03, rig 1):** a whole verify pass of Qwen3.8 Flash-Next ran on the nine cards from a snapshot of
+Miner Llama's own run. Every hop and every buffer is byte for byte Miner Llama's, except one intermediate list in
+card 8's sampler whose order varies (below), and the token drawn is the same, "The". It started with layer 0 of
+Qwen3.8 Flash-Next on card 0 from a snapshot of Miner Llama's own run. That was 87 of Miner Llama's kernel launches, one copy, four 2-D copies, and the router logits cuBLAS had
 written. **All 11 of the card's buffers came out byte for byte as Miner Llama left them:** 633.6 MiB, including the KV
 cache, the recurrent states and the compute buffer. No CUDA software was involved: the port's own driver, loader and
 push buffers ran Miner Llama's compiled kernels.
@@ -116,6 +118,38 @@ Llama's:
 | 3 | 325 | 11 | 901.3 MiB |
 
 The weights loaded in 32.6, 32.8 and 32.9 s; each run took 52 to 60 s.
+
+## The whole pass: all nine cards, the hops between them, and the token (14:44–14:52, rig 1)
+
+**Census run r8** snapshotted all nine cards' parts of the first 4-token verify pass in one run, with sampling seed 42.
+Miner Llama's reply in that run begins "The user wants a short Python function that adds two numbers.".
+
+**`gp10x_pass_test`** (generated from the layer replay's code by `tools/launch_census/gen_pass_test.py`, built by
+`rig/build_pass.sh`) loads the whole model on the nine cards in 268.4 s, then for each card in pass order:
+1. fills its buffers from their "before" dumps;
+2. on cards 1 to 8, takes the hop's 43,520 bytes as the port computed them on the card before, compares them with
+   what Miner Llama's hop delivered, and writes them over it, so each card computes from the port's own data;
+3. runs the card's launches (40 cubins, 88 kernels in all);
+4. compares every buffer.
+
+**Result:**
+- Cards 0 to 7: every buffer byte for byte Miner Llama's.
+- All eight hops: byte for byte Miner Llama's.
+- Card 8: 19 of its 20 buffers the same. One differs in 22 words, in two runs of 64 bytes: the radix top-k's candidate
+  list (16 token ids and their logits), whose order the kernel's atomic gather decides. Miner Llama's words there are
+  the same candidates; the port's first one is the 7th of Miner Llama's.
+- Card 8's results to the host, which Miner Llama's server reads back, are the same: the top 20 candidates, their
+  logits and probabilities, and the token drawn. **The token is 760, "The"**, drawn from two candidates left by top-p:
+  "We" (0.692) and "The" (0.308). Miner Llama's reply begins with that token.
+
+2,605 of Miner Llama's launches and 87 copies, peeks and fills ran through the port's own driver, from Miner Llama's
+state and with cuBLAS's router logits from the snapshot. What is left before the cards produce a token from a prompt
+on their own:
+- the router's product on the port (`mul_mat_vec_f`, LA56: it picks the same experts);
+- the hop without the host (the port's CPU-free hop is measured);
+- the inputs the host prepares before a pass: the embeddings, the positions and masks, the n-gram table's rows, the
+  sampler's random numbers;
+- empty caches and the prompt fed in.
 
 ## What it shows, and what is next
 
