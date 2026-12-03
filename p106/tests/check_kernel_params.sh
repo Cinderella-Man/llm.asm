@@ -27,6 +27,20 @@ echo "control (one argument 4 bytes longer in the metadata): refused: $(grep -m1
 if [ -n "${LLAMA_TREE:-}" ]; then
     python3 -I p106/tools/sm61/kernel_names.py "$LLAMA_TREE/ggml/src/ggml-cuda" "$tmp/params.tsv" "$tmp/named.tsv" \
         || { echo "kernel_params: FAIL (names)"; rm -rf "$tmp"; exit 1; }
+    # the structs ggml's kernels take by value, laid out from the source, against the cubins' sizes
+    src="$LLAMA_TREE/ggml/src/ggml-cuda:$LLAMA_TREE/ggml/include"
+    python3 -I p106/tools/sm61/kernel_structs.py "$src" "$tmp/params.tsv" "$tmp/structs.tsv" \
+        || { echo "kernel_params: FAIL (struct layouts)"; rm -rf "$tmp"; exit 1; }
+    # control: dmt_args with two more int fields in a copy of the source must be caught (one widened int would not be:
+    # dmt_args has 4 bytes of tail padding, which size equality cannot see through)
+    mkdir -p "$tmp/src"
+    cp -r "$LLAMA_TREE/ggml/src/ggml-cuda" "$tmp/src/"
+    sed -i '0,/^    int          nrows;/s//    int          nrows; int ctl_a; int ctl_b;/' "$tmp/src/ggml-cuda/mmvq-pascal-dmt.cu"
+    if python3 -I p106/tools/sm61/kernel_structs.py "$tmp/src/ggml-cuda:$LLAMA_TREE/ggml/include" "$tmp/params.tsv" \
+            "$tmp/s2.tsv" > "$tmp/s2.txt"; then
+        echo "kernel_params: FAIL (the widened field was not caught)"; rm -rf "$tmp"; exit 1
+    fi
+    echo "control (two fields added to dmt_args in a copy of the source): refused: $(grep -m1 dmt_args "$tmp/s2.txt" | sed 's/^ *//')"
 fi
 rm -rf "$tmp"
 echo "kernel_params: PASS"

@@ -88,3 +88,15 @@ ggml's sources, and the check fails if any of ggml's own kernels stays unnamed. 
 fork's Pascal `mul_mat_vec_q` kernels take a single 80-byte argument struct (`dmt_args`), whose layout comes from
 the source.
 
+**Struct layouts** (`p106/tools/sm61/kernel_structs.py`): the 27 struct and enum types ggml's kernels take by value
+(the Pascal matmul argument blocks `dmt_args`, `mmvqp_args` and its derived `mmvqp_args_mc`/`_mt`, `kcol::args`,
+`mtok_iq::args`/`mtok_np::args`, `soft_max_params`, `hop_mb_args` …) are read from the fork's sources, with their
+namespaces and bases, and laid out by C's rules (each field at the next multiple of its alignment, a plain base first
+and whole, the size rounded to the largest alignment). All 27 come out at exactly the size the cubins give the
+argument; two fields added to a copy of the source are caught (`check_kernel_params.sh`). Equal sizes do not prove every
+offset: widening one `int` of `dmt_args` to 64 bits keeps it at 80 bytes (its 4 bytes of tail padding absorb the
+change), which is why the control adds two fields instead. With types and order from the source and C's rules applied,
+the table is what LA32 fills launches from:
+`dmt_args`, for one, is `vx @0, vy @8, dst @16, nrows @24, row_bytes @28, nsb @32, lpr_log2 @36, niter @40, nwrb @44,
+seg_units @48, col_bytes_y @52, stride_col_dst @56, ds_off @60, stage_off @64, wstage @68, gstride @72` (80 bytes).
+

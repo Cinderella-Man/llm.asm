@@ -617,3 +617,14 @@ to the compiled kernels by name and argument count, names their parameters in th
 and Thrust kernels; the check fails if one of ggml's own is left. **PASS.** **What did not work at first:** the
 scanner took a call inside `__launch_bounds__(...)` for a kernel's name (attribute groups are now skipped whole), and
 packs (`src1_ptrs... src1s`) needed expanding.
+
+## 2026-12-03 05:25–05:30: the struct arguments' layouts from the sources (for LA32)
+
+**What:** `p106/tools/sm61/kernel_structs.py`: the 27 struct and enum types ggml's kernels take by value, read from
+the fork's sources and laid out by C's rules. Details: [kernel_meta.md](kernel_meta.md), "Struct layouts".
+
+**Tests:** in `tests/check_kernel_params.sh`: all 27 at the cubins' sizes; two fields added in a copy of the source are
+caught. **PASS.** **What did not work at first:** three structs derive from another (`struct mmvqp_args_mc :
+mmvqp_args`), one enum lives in `ggml.h` outside the CUDA folder, and one field is a bare `unsigned`. My first control
+(one `int` of `dmt_args` widened) was accepted: the struct's tail padding absorbs it, so its size stays 80; the control
+adds two fields now, and the doc says what size equality cannot see.
