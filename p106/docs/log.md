@@ -871,3 +871,17 @@ hop (4 chunks) and 76 (8). Every launch's parameters are now on record and reada
 
 **Tests:** `check_fakerm.sh` (the chunked hop: 41 whole hops and 280 chunks, each card reading what the card before
 wrote) **PASS** on the build machine; the hop and the load on rig 2 **PASS**.
+
+## 2026-12-03 10:00–10:20: one hop alone
+
+**What:** the hop test also times a four-token verify hop (43,520 bytes) whole and in 2, 4 and 8 chunks, and the kit
+carries a two-card build (`gp10x_hop2_test`) that times one hop alone.
+
+**Found:** a whole hop costs the bytes at the card's PCIe 1.0 x1 speed plus 8 to 14 µs: 122.6 µs at one token (Miner
+Llama v5: 126.7), 444.6 µs at four tokens (Miner Llama v5 in 4 chunks: 336.9). Chunks in the two-card run gained less
+than the copies' overlap promises, because this test's channels also carry the source and output copies; a hop-only
+run is next (LA47).
+
+**Tests:** `check_fakerm.sh` (the hop on 9 and 3 fake cards: 61 whole hops and 560 chunks a card, each card reading
+what the card before wrote; the negative controls) **PASS** on the build machine; the two-card and nine-card hop on
+rig 2, every run's bytes checked, **PASS**, no kernel-log error.

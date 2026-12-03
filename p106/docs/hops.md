@@ -79,7 +79,14 @@ reading the buffer the card before wrote). On the rig this is the first number f
 
 ## On a rig (2026-12-03, rig 2)
 
-The CPU-free hop works on real cards: whole hops at the decode size take 138 µs a hop through nine cards (1,106–1,108 µs
-a run), against 126.7 µs for one hop of Miner Llama v5's staged ring measured alone; in 2, 4 and 8 chunks the chain's
-mean falls to 94, 79 and 76 µs a hop (details in [first_light.md](first_light.md)). A single isolated hop is the next
-number to take.
+The CPU-free hop works on real cards: whole hops at the decode size take 138 µs a hop through nine cards (1,106 and
+1,108 µs a run in two loads); in 2, 4 and 8 chunks the chain's mean falls to 94, 79 and 76 µs a hop, but there the
+chunks also pipeline across cards, which a decode cannot.
+
+**One hop alone** (the test built for two cards, against nine): a whole one-token hop (10,880 bytes) takes 122.6 µs and
+a whole four-token verify hop (43,520 bytes) 444.6 µs, which is the bytes at the card's link speed (188 MB/s in, 212
+out) plus 8 to 14 µs. Miner Llama v5's staged ring moves the same bytes in 126.7 µs (one token) and 336.9 µs (four
+tokens in 4 chunks). Without the CPU the hop is no cheaper at one token: the PCIe 1.0 x1 link is the floor. What a hop
+can still gain is overlap of card *i*'s copy out with card *i*+1's copy in (chunks), at best about the slower
+direction plus one chunk (est. 231.5 + 25.6 µs at 8 chunks for the verify hop). A hop-only run measures that next
+(QUEUES LA47); details in [first_light.md](first_light.md).

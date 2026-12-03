@@ -108,3 +108,19 @@ every chunk released and acquired on its own semaphore value: whole hops 1,108 �
 µs (94), 4 chunks 638 µs (79), 8 chunks 612 µs (76), 20 runs each, every run's bytes checked. In this chain every card
 copies in and out, so chunks also pipeline across cards, which a decode (a card's compute between two hops) cannot;
 the fair comparison with Miner Llama's 126.7 µs for one hop alone is a single hop, timed next (LA33r).
+
+**One hop alone (10:05, rig 2, kit `bb5337da`):** the same test built for two cards (`gp10x_hop2_test`, card 0 to card
+1), three loads, against the nine-card chain in the same minute. A whole one-token hop (10,880 bytes) takes **122.6 µs**:
+a two-card run takes 247 µs in all three loads and a nine-card run 1,105, and the seven extra hops cost
+(1,105 − 247) / 7. A whole four-token verify hop (43,520 bytes) takes **444.6 µs** ((4,008 − 896) / 7; the two-card
+run 897, 896 and 896 µs in the three loads). Both are the bytes at card 0's measured link speed (188 MB/s in, 212 out:
+109.1 and 436.3 µs) plus 13.5 and 8.3 µs for the semaphore and the copy starts. Miner Llama v5's staged hop of the same
+bytes takes 126.7 µs for one token (2 chunks) and 336.9 µs for four tokens (4 chunks, the preset's `GGML_CUDA_HOP_CHUNKS`).
+So the hop without the CPU costs the same as Miner Llama's at one token: the x1 link's bytes are the floor, not the
+CPU. At four tokens Miner Llama's chunks win, because card *i*'s copy out and card *i*+1's copy in overlap.
+
+Chunks in the two-card run gained less than that overlap promises: 896, 742, 687 and 670 µs a run for 1, 2, 4 and 8
+chunks at 43,520 bytes (the copies alone predict 873, 654, 545 and 491 µs plus the fixed cost). In this test card 0
+also copies the source in before each chunk goes out and card 1 copies each chunk on to the output, in the same
+channel, so each card's channel carries twice a hop's copies. A hop-only run (card 0's chunks already in VRAM, card 1's
+check after the clock) is the number that settles what chunked hops give without the CPU (QUEUES LA47).

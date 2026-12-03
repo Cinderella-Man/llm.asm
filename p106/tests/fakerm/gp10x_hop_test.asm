@@ -8,7 +8,8 @@
 ; (10,880 bytes: the Q8_0 residual of 4 x 2,560 values) and 20 at 64 KiB, each run checked; per size the mean and least
 ; time a run (N-1 hops, every card copying in and out, the host's submission of N push buffers included) and the mean
 ; a hop; then the decode size again in 2, 4 and 8 chunks a hop (each chunk released and acquired on its own, so card i+1
-; copies a chunk while card i copies the next). Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS,
+; copies a chunk while card i copies the next); then a four-token verify hop (43,520 bytes) whole and in 2, 4 and 8
+; chunks. Built with -DN_CARDS=2 it times one hop alone (card 0 to card 1). Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS,
 ; or on a rig.
 ; ============================================================================
 bits 64
@@ -192,6 +193,17 @@ _start:
     mov     [hop_k], eax
     cmp     eax, 8
     jbe     .chunked
+    mov     dword [hop_k], 1                    ; a four-token verify hop (43,520 bytes), whole and in 2, 4 and 8
+.verify:                                        ; chunks: the hop Miner Llama's preset cuts in 4
+    mov     edi, 43520
+    call    hop_timing
+    test    eax, eax
+    jnz     .tbad
+    mov     eax, [hop_k]
+    shl     eax, 1
+    mov     [hop_k], eax
+    cmp     eax, 8
+    jbe     .verify
     xor     edi, edi
     jmp     .exit
 .tbad:
