@@ -3,8 +3,9 @@
 **What it is (2026-12-03):** everything the port can do without a card, packed for the first session on a rig
 (QUEUES row LA13): four test programs for nine cards, two module tests with Miner Llama's compiled kernels, a runner
 that runs them under a time limit and says in plain terms what failed, and NVIDIA's status names. On the fake driver
-the whole kit passes, a refused class is reported as the step and status it is, and a card that never runs its
-channel is reported as a hang at the semaphore wait it is (`p106/rig/check_first_light.sh`).
+the whole kit passes (with the model step on a 149-tensor, three-shard model), a refused class is reported as the step
+and status it is, and a card that never runs its channel is reported as a hang at the semaphore wait it is
+(`p106/rig/check_first_light.sh`).
 
 ## Build, copy, run
 
@@ -24,6 +25,7 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 | 2 | `gp10x_multi_test` | nine cards in one process: one client, one UVM address space, a context per card; a round trip and a launch on each; 64 KiB through all nine with the CPU between |
 | 3 | `gp10x_hop_test` | the CPU-free hop: a host buffer of card *i* shared with card *i*+1 (system-memory duplicate), each card waiting on the one before's semaphore |
 | 4 | `gp10x_module_test_102`, `_135` | Miner Llama's compiled kernels (all-reduce; flash-attention helpers) loaded with their global data and relocated constant banks, and each launched once |
+| 5 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
 
 The tests check that work completes. They do not yet read back what a kernel computed: the smoke kernel's output
 (`out[tid] = tid * 3 + base`) is the first thing to add once step 1 passes on a card.

@@ -64,6 +64,11 @@ def expected_card(name):
 
 
 def main():
+    if sys.argv[2] == "--build-only":           # load_test.py <gguf-py> --build-only <folder>: just write the model
+        os.makedirs(sys.argv[3], exist_ok=True)
+        build(os.path.join(sys.argv[3], "m.gguf"), random.Random(5106))
+        print(sorted(f for f in os.listdir(sys.argv[3]) if f.endswith(".gguf"))[0])
+        return 0
     gpy, fakerm, prog, work = sys.argv[1:5]
     os.makedirs(work, exist_ok=True)
     build(os.path.join(work, "m.gguf"), random.Random(5106))

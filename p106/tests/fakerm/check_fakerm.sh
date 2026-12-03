@@ -84,8 +84,9 @@ neghop "the owner's handle mapped on the next card, no duplicate" "into card" 's
 neghop "the hop buffer in VRAM" "peer access" "" 's/    mov     edi, H_BYTES\n    mov     esi, SYS_CPU/    mov     edi, H_BYTES\n    mov     esi, GPU_ALLOC_CPU/'
 neghop "no semaphore wait (the last card reads at once)" "hop mismatch\|timeout" "" 's/    call    gp10x_push_sem_acquire_geq          ; wait/    call    gp10x_push_sem_release              ; wait/'
 
-# a module of compiled kernels: Miner Llama's cubin MODULE_CUBIN (default: the all-reduce kernels, which read banks
-# 2 and 4), imported, made into a module image, loaded and every kernel launched with all its banks
+# modules of compiled kernels: each of Miner Llama's cubins in MODULE_CUBINS imported, made into a module image, loaded,
+# and every kernel launched with all its banks. The loader's negative controls run on the last one, which must have
+# kernels with static shared memory and a bank 2 (llama-server.135, the flash-attention helpers, does; 102 does not)
 modrun() {  # modrun <loader .asm> <cubin> <log> <out>: build the module test and run it on the fake driver
     nasm -f elf64 -Werror $inc -o "$tmp/loader.o" "$1" || return 1
     ld -static -nostdlib -o "$tmp/mtest" "$tmp/mtest.o" "$tmp/loader.o" "$tmp/module.o" "$tmp/nvrm.o" "$tmp/launch.o"

@@ -990,7 +990,7 @@ gpu_dma_copy:
 
     mov     dword [r8 + rcx*4], NVM_HDR(4, NVC1B5_LAUNCH_DMA, 1)
     inc     ecx
-    mov     dword [r8 + rcx*4], NVC1B5_DMA_COPY_PITCH_NP
+    mov     dword [r8 + rcx*4], NVC1B5_LAUNCH_COPY_FLUSHED   ; P106: flushed, so a copy into host memory is seen before the semaphore
     inc     ecx
 
     mov     dword [r8 + rcx*4], NVM_HDR(0, NVC06F_SEMAPHOREA, 4)

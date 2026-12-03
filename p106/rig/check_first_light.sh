@@ -26,6 +26,14 @@ LIMIT=5 FAKERM_NO_KICK=1 FAKERM="$tmp/fakerm" ./first_light.sh > "$tmp/f2.txt" 2
 grep -q "HUNG after 5 s. Last gpu_init step reported: gpu_init step 35" "$tmp/f2.txt" \
     && echo "ok    reported as: $(grep -m1 "HUNG" "$tmp/f2.txt" | sed 's/^ *//')" \
     || { echo "FAIL  the hang was not reported as such"; head -n 20 "$tmp/f2.txt"; fail=1; }
+if [ -n "${GGUFPY:-}" ]; then
+    echo "== the model step (MODEL=...): a three-shard model loaded on 9 fake cards and read back"
+    first=$(cd "$root" && python3 -I p106/tests/load/load_test.py "$GGUFPY" --build-only "$tmp/model")
+    MODEL="$tmp/model/$first" FAKERM="$tmp/fakerm" ./first_light.sh > "$tmp/m.txt" 2>&1
+    grep -q "all verified" "$tmp/m.txt" && grep -q "== 0 step(s) failed" "$tmp/m.txt" \
+        && echo "ok    $(grep -m1 "all verified" "$tmp/m.txt" | sed 's/^ *//')" \
+        || { echo "FAIL  the model step"; tail -n 20 "$tmp/m.txt"; fail=1; }
+fi
 cp "$tmp/first_light.tar.gz" "$tmp/first_light.tar.gz.md5" "${KIT_OUT:-/tmp}/" 2>/dev/null
 rm -rf "$tmp"
 [ $fail = 0 ] && echo "check_first_light: all passed" || echo "check_first_light: FAILED"

@@ -281,7 +281,7 @@ its channel as a hang after `gpu_init` step 35. **PASS.** `check_fakerm.sh` and 
 parser missed; Ubuntu's default awk has no `strtonum` (the status table now holds decimal codes); the Ampere control
 needed a stub for the new progress switch.
 
-## 2026-12-03 02:10–02:19: putting the tensors on the cards
+## 2026-12-03 02:10–02:14: putting the tensors on the cards
 
 **What:** `00-engine/kernels/sm61/gp10x_load.asm`: each tensor placed by llama.cpp's classes (layer n's card, the output
 layer's card, or the host for the input layer), one VRAM allocation per card, bytes streamed from the mapped shards
@@ -291,3 +291,13 @@ through a double-buffered staging area by each card's copy engine. Details: [loa
 tensor where llama.cpp puts it and every byte read back identical; refilling a staging half early (136 tensors
 differ) and the output tensors on card 0 are refused. **PASS.** **What did not work at first:** the test program kept
 values below the stack pointer across calls (caught before the first run); an address scale of 16 does not exist.
+
+## 2026-12-03 02:15–02:24: the kit's model step; flushed copies
+
+**What:** the first-light kit gained `gp10x_load_test` as an optional step (`MODEL=<first shard>`) for the Swift files
+on the rig; `gpu_dma_copy` now sets the copy engine's flush bit, as `gp10x_push_copy` does, so a copy into host
+memory is seen before the semaphore that follows it.
+
+**Tests:** `rig/check_first_light.sh` with the model step: a three-shard model loaded on nine fake cards through the
+runner, all verified; `check_fakerm.sh` (both module cubins) passes. A run with cubin 102 alone showed that the
+loader's controls need a module with static shared memory and a bank 2 (noted in the script).

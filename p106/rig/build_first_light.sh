@@ -21,6 +21,12 @@ done
 ld -static -nostdlib -o "$kit/gp10x_driver_test" "$tmp/driver.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/smoke_sm61.o"
 ld -static -nostdlib -o "$kit/gp10x_multi_test" "$tmp/multi.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/smoke_sm61.o"
 ld -static -nostdlib -o "$kit/gp10x_hop_test" "$tmp/hop.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+for f in gp10x_split gguf_p106 gp10x_load; do
+    nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
+done
+nasm -f elf64 -Werror $inc -DN_CARDS=$N -o "$tmp/load.o" p106/tests/load/gp10x_load_test.asm
+ld -static -nostdlib -o "$kit/gp10x_load_test" "$tmp/load.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" \
+    "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o"
 zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
 nasm -f elf64 -Werror $inc -o "$tmp/mtest.o" p106/tests/fakerm/gp10x_module_test.asm
 for c in llama-server.102 llama-server.135; do

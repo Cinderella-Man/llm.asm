@@ -278,8 +278,8 @@ def main():
 
     cps = [e for e in ev if e["ev"] == "copy"]
     check([(c["src"], c["dst"], c["bytes"], c["lines"], c["launch_dma"]) for c in cps]
-          == [(src, vram, 65536, 1, 0x182), (vram, back, 65536, 1, 0x182)],
-          "two copies of 65,536 bytes: system memory to VRAM and back, pitch layout, non-pipelined")
+          == [(src, vram, 65536, 1, 0x186), (vram, back, 65536, 1, 0x186)],
+          "two copies of 65,536 bytes: system memory to VRAM and back, pitch layout, non-pipelined, flushed")
 
     la = [e for e in ev if e["ev"] == "launch"]
     kernel = open(smoke, "rb").read()

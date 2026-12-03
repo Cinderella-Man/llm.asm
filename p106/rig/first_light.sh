@@ -3,6 +3,8 @@
 # and say what went wrong in plain terms. Run as root from the unpacked kit folder:
 #   ./first_light.sh                 all steps on the real cards
 #   FAKERM=<path to fakerm> ./first_light.sh     a dry run on the fake driver (no card)
+#   MODEL=<first shard of the Swift GGUF> ./first_light.sh   also load the model on the cards and read it back (LA31r;
+#                                                            give it time: LOAD_LIMIT seconds, 3600 by default)
 # Writes first_light_<time>.log next to it. Exit 0 when every step passed.
 set -u
 cd "$(dirname "$0")"
@@ -111,5 +113,9 @@ run "the CPU-free hop through $CARDS cards" "hop ok" ./gp10x_hop_test
 for m in ./gp10x_module_test_*; do
     [ -x "$m" ] && run "compiled kernels: $(basename "$m" | sed 's/gp10x_module_test_//')" "module launches ok" "$m"
 done
+if [ -n "${MODEL:-}" ]; then
+    LIMIT=${LOAD_LIMIT:-3600} run "the model on $CARDS cards, every tensor read back: $(basename "$MODEL")" "all verified" \
+        ./gp10x_load_test "$MODEL"
+fi
 echo "== $fails step(s) failed; the full output is in $log" | tee -a "$log"
 exit $((fails > 0))
