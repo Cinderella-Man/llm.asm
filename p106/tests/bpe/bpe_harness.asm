@@ -3,6 +3,7 @@
 ; gg_meta. Records on stdin: u32 pieces, then per piece u32 length and its bytes; each piece goes through the merge
 ; engine (tok_encode_bpe) by itself. With "raw" as argv[2], each record is u32 length and the text, tokenized whole by
 ; encode_raw (the special tokens split out first, as for a rendered prompt). Out per record: u32 ids, then the ids.
+; With "dec" as argv[2], stdin is u32 token ids and each comes back through decode_token_piece: u32 length, bytes.
 ; No libc.
 bits 64
 default rel
@@ -135,7 +136,16 @@ _start:
     cmp     dword [rax], 'raw'
     jne     .mode_done
     mov     qword [raw_mode], 1
+    jmp     .mode_done
+.not_raw:
 .mode_done:
+    cmp     qword [rsp], 3
+    jb      .mode2
+    mov     rax, [rsp + 24]
+    cmp     dword [rax], 'dec'
+    jne     .mode2
+    mov     qword [raw_mode], 2
+.mode2:
     mov     rdi, [rsp + 16]             ; argv[1]
     mov     eax, 2                      ; open
     xor     esi, esi
@@ -182,6 +192,8 @@ _start:
 .rec:
     cmp     r14, r15
     jae     .flush
+    cmp     qword [raw_mode], 2
+    je      .dec
     cmp     qword [raw_mode], 0
     jne     .raw
     mov     r13d, [r14]                 ; pieces
@@ -216,6 +228,24 @@ _start:
     jmp     .pc
 .rec_done:
     mov     [rbx], r12d
+    jmp     .rec
+.dec:
+    mov     edi, [r14]                  ; token id
+    add     r14, 4
+    push    r14
+    push    r15
+    push    rbp
+    sub     rsp, 8
+    call    decode_token_piece          ; -> rsi = bytes, rdx = length
+    add     rsp, 8
+    pop     rbp
+    pop     r15
+    pop     r14
+    mov     [rbp], edx
+    lea     rdi, [rbp + 4]
+    mov     ecx, edx
+    rep     movsb
+    mov     rbp, rdi
     jmp     .rec
 .raw:
     mov     edx, [r14]                  ; length

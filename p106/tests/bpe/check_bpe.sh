@@ -23,6 +23,8 @@ python3 -I p106/tests/bpe/special_test.py "$tmp/harness" "$tmp/vocab35.gguf" "$t
 # for the record: with the older file's typing (its [PAD<n>] fillers user-defined, not "<...>"), encode_raw misses them
 python3 -I p106/tests/bpe/make_vocab.py "$LLAMA_SRC/models/ggml-vocab-qwen2.gguf" "$tmp/vocabpad.gguf" --qwen35-added --keep-pad-types > /dev/null
 echo "for the record, the [PAD] fillers user-defined: $(python3 -I p106/tests/bpe/special_test.py "$tmp/harness" "$tmp/vocabpad.gguf" "$tmp/oracle" 2000 | tail -n 1)"
+# every token back to text (the decode path), on the vocabulary with Qwen3.5's added tokens
+python3 -I p106/tests/bpe/decode_test.py "$tmp/harness" "$tmp/vocab35.gguf" || fail=1
 # controls: the merge engine changed two ways must be refused
 control() { # <name> <perl substitution on shared/tokenizer.asm>
     perl -0pe "$2" shared/tokenizer.asm > "$tmp/mut.asm"

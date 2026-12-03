@@ -520,3 +520,14 @@ control); 10 launches on the fake driver. **PASS.**
 `check_load.sh` still passes with its controls. **PASS.** **What did not work at first:** adding `table_reads` to the
 model step would have failed the suite's kit check, since the synthetic model had no hash constants; and the runner
 prints only each step's matching line, which my first grep did not expect.
+
+## 2026-12-03 04:52–04:56: tokens back to text (LA44)
+
+**What:** a decode mode in `tests/bpe/bpe_harness.asm` and `tests/bpe/decode_test.py`: every token of the test
+vocabulary (with Qwen3.5's added tokens) through upstream's `decode_token_piece` against a transcription of
+llama.cpp's `token_to_piece`. Details: [pretokenizer.md](pretokenizer.md), "Tokens back to text".
+
+**Tests:** 151,643 normal and 12 user-defined tokens give the same bytes. **PASS.** Differences, for the server
+(LA42): upstream gives the text of the 14 control tokens and the 290 unused entries, llama.cpp nothing (unless special
+text is asked for). **What did not work at first:** my transcription first counted unused entries as normal tokens;
+llama.cpp's byte-level case takes no branch for them.

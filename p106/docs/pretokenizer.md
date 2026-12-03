@@ -88,6 +88,23 @@ rest; its chat path encodes message text without that step. **The port must toke
 | 20,000 prompt-like texts (generated text, Qwen3.5's 26 added tokens, near misses such as `<|im_end`, `<<think>>`, `< think>`, `<div>`, a 300-byte span without `>`, tool-call blocks) on the test vocabulary with Qwen3.5's added tokens: `encode_raw` against a transcription of llama.cpp's tokenize (partition, the fork's `qwen35` split, the merge loop) | all the same (56,388 special tokens cut out) |
 | for the record: the older test file's typing, its 290 `[PAD<n>]` fillers user-defined | 1,772 of 2,000 differ: `encode_raw` only finds `<…>` tokens; the fork's converter now types such fillers UNUSED, which llama.cpp skips too |
 
+## Tokens back to text
+
+The server turns each generated token back into bytes before it streams them and looks for `<think>` and `<tool_call>`
+in them. llama.cpp's `token_to_piece` (byte-level BPE): a normal token's text through the byte map
+(`llama_decode_text`), a user-defined token's text as it is, a control or unknown token's text only when special text is
+asked for (else nothing), an unused entry nothing. Upstream's `decode_token_piece` byte-decodes every token's text.
+
+| Test (`check_bpe.sh`, `decode_test.py`: every token of the test vocabulary with Qwen3.5's added tokens) | Result |
+|---|---|
+| 151,643 normal tokens | all the same bytes |
+| 12 user-defined tokens (`<tool_call>`, `<think>` …: ASCII, so the byte map leaves them as they are) | all the same |
+| 14 control tokens | upstream gives their text, llama.cpp nothing unless asked (the server does not ask: an end-of-turn token ends the reply and is not streamed) |
+| 290 unused entries | upstream gives their text, llama.cpp nothing |
+
+So the port's server must treat control tokens and unused entries as llama.cpp does: nothing in the reply text (the
+end-of-generation check works on the token id, not on its text).
+
 Two things to confirm in Flash-Next's own vocabulary (row LA44): that every control and user-defined token is of the
 form `<…>` (else `encode_raw` misses it), and that `<think>` and `</think>` are special tokens there (`encode_raw`
 always cuts them out; llama.cpp would not if they were normal tokens). Then the whole tokenizer, token for token, on an
