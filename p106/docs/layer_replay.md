@@ -26,7 +26,8 @@ types, the per-layer embedding block.
   bytes (1 GiB, which keeps the weights out) to a file at two points:
   - before the window's first launch (`SNAP_FIRST`, e.g. `op_repeat@10,4,4#1`: the first launch whose name holds
     `op_repeat`, with grid 10,4,4, the first launch of the first 4-token verify pass on card 0);
-  - after its `SNAP_LEN`-th launch on the card.
+  - after its `SNAP_LEN`-th launch on the card (`SNAP_SKIP` starts the window that many launches after the trigger:
+    a later card's part of a pass begins with the hop's receive, which reads another card's memory).
 
   Before each launch of the window whose name holds a `SNAP_PEEK` part, it also writes 8,192 bytes from the launch's
   first pointer. With `SNAP_PEEK=topk_moe`, that is the router's logits. With 4 tokens, Miner Llama computes them in

@@ -1130,3 +1130,14 @@ now records a 2-D copy's pitches. 50 of the pass's 87 kernel instances checked, 
 
 **Tests:** on rig 1 the layer replay **PASS** (every buffer the same), after three runs that showed and narrowed the
 copy problem; no kernel-log error; the census run's server answered normally.
+
+## 2026-12-03 13:58–14:02: the fifth BF16 instance; the snapshot can start after its trigger
+
+**What:** the BF16 product `<128, 4, 4>` (launch 184) replayed in the kit; `launch_log.c` gains `SNAP_SKIP`: the
+window starts that many launches after its trigger (a card's hop receive, which reads another card's memory, stays
+out of the window).
+
+**Found:** the BF16 instance agrees with the CPU. 51 instances checked, 2,292 launches.
+
+**Tests:** on rig 2 the kit's 25 replays **PASS** twice each, every negative control refused; the logger builds clean
+(`-Wall -Wextra`).

@@ -287,3 +287,9 @@ SiLU `unary_gated_op_kernel` (224, 331: op(x[j0]) · g[j1] with the block's n an
 `op_clamp_kernel<float>` (58: the block's bounds, 1e-6 and +inf, over its 4-D strides), all bit for bit except the
 gated two. Every test passed in both of two runs and every negative control was refused. 34 of the pass's 87 kernel
 instances replayed, 2,011 of its 2,690 launches (265 of card 0's 342).
+
+**The fifth BF16 product instance (13:58, rig 2, kit `cc9e9f6d`):** `mul_mat_vec_bf16_pascal<128, 4, 4>` (launch
+184, the indexer's key projection of layer 3) with the BF16 replay test: every sum within 1e-5 of the CPU, in both of
+two runs; the negative control refused. All 25 replays of the kit's `replays/` passed again. With the layer replay
+([layer_replay.md](layer_replay.md)), 51 of the pass's 87 kernel instances are checked, 2,292 of its 2,690 launches
+(312 of card 0's 342).

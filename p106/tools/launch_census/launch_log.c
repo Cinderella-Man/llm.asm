@@ -12,7 +12,8 @@
 // layer replay: the port runs the window's launches on the "before" buffers and must arrive at the "after" ones): the
 // card SNAP_DEV (0), every live cudaMalloc / cuMemAlloc buffer and cuMemMap'd range on it up to SNAP_MAX bytes (1 GiB:
 // the weights stay out, the port loads them from the file); the window starts at the SNAP_FIRST launch on that card,
-// "<name part>@<gx>,<gy>,<gz>#<n>" (the n-th launch whose name holds the part, with that grid), and spans SNAP_LEN
+// "<name part>@<gx>,<gy>,<gz>#<n>" (the n-th launch whose name holds the part, with that grid), or SNAP_SKIP launches
+// on the card after it (the hop's receive, which reads another card's memory, stays out), and spans SNAP_LEN
 // launches on it. Before each launch of the window whose name holds one of the comma-separated SNAP_PEEK parts it also
 // writes the SNAP_PEEK_BYTES (8,192) bytes its first pointer parameter points at (the router's logits, which cuBLAS
 // writes outside the census). SNAP_DIR/index.tsv lists every file: what, the launch's line in the launch log (from 1),
@@ -114,6 +115,7 @@ struct buf { uint64_t a, n; int dev; };
 static struct buf bufs[16384];
 static int nbufs;
 static int snap_on = -1, snap_dev, snap_n, snap_len, snap_seen, snap_left = -1, snap_peek_bytes = 8192;
+static int snap_skip, snap_wait = -1;   // launches to let pass after the trigger; -1 until it is seen
 static unsigned snap_g[3];
 static uint64_t snap_max = 1ull << 30;
 static char snap_part[256], snap_peek[512];
@@ -160,6 +162,7 @@ static void snap_init(void) {
     const char * e;
     snap_dev = (e = getenv("SNAP_DEV")) ? atoi(e) : 0;
     snap_len = (e = getenv("SNAP_LEN")) ? atoi(e) : 1;
+    snap_skip = (e = getenv("SNAP_SKIP")) ? atoi(e) : 0;
     if ((e = getenv("SNAP_MAX"))) {
         snap_max = strtoull(e, NULL, 0);
     }
@@ -274,10 +277,16 @@ static void snap_before(int dev, const char * name, dim3 g, void ** args) {
     pthread_mutex_lock(&mu);
     line = nlines;
     pthread_mutex_unlock(&mu);
-    if (snap_left < 0 && strstr(name, snap_part) && g.x == snap_g[0] && g.y == snap_g[1] && g.z == snap_g[2] &&
-        ++snap_seen == snap_n) {
+    if (snap_left < 0 && snap_wait < 0 && strstr(name, snap_part) && g.x == snap_g[0] && g.y == snap_g[1] &&
+        g.z == snap_g[2] && ++snap_seen == snap_n) {
+        snap_wait = snap_skip;                      // the trigger: the window starts here or snap_skip launches on
+    }
+    if (snap_left < 0 && snap_wait == 0) {
         snap_all("before", line);
         snap_left = snap_len;
+        snap_wait = -2;
+    } else if (snap_left < 0 && snap_wait > 0) {
+        snap_wait--;
     }
     if (snap_left > 0 && snap_peek[0] && has_part(name, snap_peek) && args && args[0]) {
         snap_sync();
