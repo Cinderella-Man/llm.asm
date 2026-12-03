@@ -44,3 +44,14 @@ host memory holds two halves per card, whatever the model's size, which is what 
 
 The Swift files themselves (61.97 GiB in three shards, plus the MTP draft file), the load time against Miner Llama's,
 peak host memory within 4 GB, and the n-gram table read from the SSD at run time ([ngram_rows.md](ngram_rows.md)).
+
+## Each card's PCIe bandwidth (2026-12-03, ready for the rig)
+
+The rig's P106s sit on PCIe 1.0 x1 risers (about 250 MB/s each way at best), which bounds how fast the Swift files
+reach VRAM and every hop through host memory. `p106/bench/pcie_bw.asm` (in the first-light kit) copies 8 MiB from host
+memory to each card's VRAM and back in 1 MiB copy-engine copies, compares the bytes that come back, and prints each
+card's MB/s each way; then it submits every card's host-to-VRAM copies together and prints the total, which shows
+what the board's links share. A card much slower than the others points at its riser. Checked on the fake driver
+with 9 and 3 cards (`bench/check_pcie_bw.sh`: every card's data back right, 24 copies a card, no violation; a shifted
+comparison is caught); its times there are the tracer's.
+

@@ -62,6 +62,9 @@ python3 -I p106/tools/sm61/gen_timing.py --throughput "$tmp/ttiming.asm" > /dev/
 nasm -f elf64 -Werror $inc -o "$tmp/ttiming.o" "$tmp/ttiming.asm"
 nasm -f elf64 -Werror $inc -o "$tmp/tphost.o" p106/bench/sm61_throughput.asm
 ld -static -nostdlib -o "$kit/sm61_throughput" "$tmp/tphost.o" "$tmp/ttiming.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# each card's PCIe bandwidth through its copy engine, and all cards' at once
+nasm -f elf64 -Werror $inc -DN_CARDS=$N -o "$tmp/bw.o" p106/bench/pcie_bw.asm
+ld -static -nostdlib -o "$kit/pcie_bw" "$tmp/bw.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 # and what one launch costs when a push buffer replays a list of them (the port's way to run a pass)
 nasm -f elf64 -Werror $inc -o "$tmp/lc.o" p106/bench/launch_cost.asm
 ld -static -nostdlib -o "$kit/launch_cost" "$tmp/lc.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"

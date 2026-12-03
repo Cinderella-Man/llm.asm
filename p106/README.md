@@ -35,6 +35,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | The host's own costs on the Celeron, ready to run on the rig (LA14; `bench/host_costs.asm`) | built 2026-12-03 (rig numbers to come) | [docs/host_costs.md](docs/host_costs.md) |
 | What reading the n-gram table's rows from the SSD costs, ready to run on the rig (`bench/table_reads.asm`) | built 2026-12-03 (rig numbers to come) | [docs/table_reads.md](docs/table_reads.md) |
 | What one kernel launch costs when a push buffer replays a list of them, ready to run on the rig (`bench/launch_cost.asm`) | built 2026-12-03 (rig numbers to come) | [docs/launch_graph.md](docs/launch_graph.md) |
+| Each card's PCIe bandwidth through its copy engine, ready to run on the rig (`bench/pcie_bw.asm`) | built 2026-12-03 (rig numbers to come) | [docs/loader.md](docs/loader.md) |
 | The n-gram table rows each token reads (the host's share of layer 1) (`00-engine/kernels/sm61/gp10x_ple.asm`) | done 2026-12-03 | [docs/ngram_rows.md](docs/ngram_rows.md) |
 | Which card each layer goes to: llama.cpp's `-ts` split, bit for bit (`00-engine/kernels/sm61/gp10x_split.asm`) | done 2026-12-03 | [docs/layer_split.md](docs/layer_split.md) |
 | The hop between cards: CPU-relayed and CPU-free (a shared host buffer and a semaphore, `gpu_share`, `gp10x_push_copy`) | done 2026-12-03 on a fake driver with 9 and 3 cards | [docs/hops.md](docs/hops.md) |
@@ -86,8 +87,8 @@ reports what fails in plain terms.
 OGKM=... GGUFPY=... CUBINS=... LISTINGS=... LLAMA_SRC=... LLAMA_TREE=... p106/tests/check_all.sh
 ```
 
-Twenty-four checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
-the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split and merges, the micro-batch taper, the host-cost benchmark, the table-read benchmark, the timing kernels, the launch-cost benchmark, the GGUF reader, every kernel's launch needs and parameters, the
+Twenty-five checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
+the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split and merges, the micro-batch taper, the host-cost benchmark, the table-read benchmark, the timing kernels, the launch-cost and PCIe benchmarks, the GGUF reader, every kernel's launch needs and parameters, the
 fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the
 first-light kit, and the hazard checker's baselines (latencies and dual issue).
 

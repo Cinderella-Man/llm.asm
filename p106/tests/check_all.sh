@@ -46,6 +46,7 @@ check host_costs       ""                    p106/bench/check_host_costs.sh
 check table_reads      "GGUFPY"              p106/bench/check_table_reads.sh
 check timing           "OGKM"                p106/bench/check_timing.sh
 check launch_cost      "OGKM"                p106/bench/check_launch_cost.sh
+check pcie_bw          "OGKM"                p106/bench/check_pcie_bw.sh
 check gguf             "GGUFPY"              p106/tests/gguf/check_gguf.sh
 check kernel_meta      "CUBINS"              p106/tests/check_kernel_meta.sh
 check kernel_params    "CUBINS"              p106/tests/check_kernel_params.sh

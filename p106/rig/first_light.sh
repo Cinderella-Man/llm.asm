@@ -114,6 +114,7 @@ else
 fi
 run "$CARDS cards in one process: init each, a round trip and a launch on each, a chain through all" "chain ok" ./gp10x_multi_test
 run "the CPU-free hop through $CARDS cards" "hop ok" ./gp10x_hop_test
+run "each card's PCIe bandwidth (8 MiB each way, checked), then all $CARDS cards at once" "cards at once" ./pcie_bw
 # a compiled kernel of Miner Llama's with real data; on the fake driver kernels do not run, so there "not written" passes
 if [ -n "${FAKERM:-}" ]; then
     OK_RC=3 run "a compiled kernel with real data: fill_kernel<float> (dry run: launched, output not checked)" "was not written" ./gp10x_fill_test

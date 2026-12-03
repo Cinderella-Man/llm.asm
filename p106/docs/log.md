@@ -639,3 +639,12 @@ rendered prompt), given one synthetic request per field and shape the agent chec
 accepts tools, past tool calls and past reasoning but leaves them out of the prompt; and its generation prompt closes
 the think block. All 334 recorded agent-check requests are refused as it stands (327 with 400, 7 with 413). **What did
 not work at first:** my first reading blamed `tool_calls` for a refusal that came from the `tool` turn after it.
+
+## 2026-12-03 05:33–05:37: each card's PCIe bandwidth, ready for the rig
+
+**What:** `p106/bench/pcie_bw.asm`: 8 MiB host to VRAM and back per card in 1 MiB copy-engine copies, the data
+compared, MB/s each way; then all cards' copies submitted together; in the first-light kit (step 3b) and
+`check_all.sh`. Details: [loader.md](loader.md), "Each card's PCIe bandwidth".
+
+**Tests:** `bench/check_pcie_bw.sh` on the fake driver with 9 and 3 cards: every card's data back right, 24 copies a
+card, no violation; a shifted comparison caught. **PASS.**
