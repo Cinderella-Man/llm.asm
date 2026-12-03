@@ -326,7 +326,7 @@ Llama's position-keyed seeding, so the port hands its cards the same random numb
 **Tests:** `tests/rng/check_rng.sh`: 650,622 values identical to libstdc++ and Miner Llama's functions; dropping the
 low generator output is refused. **PASS** on the first run.
 
-## 2026-12-03 02:31–02:38: the micro-batch taper
+## 2026-12-03 02:31–02:33: the micro-batch taper
 
 **What:** `00-engine/kernels/sm61/gp10x_taper.asm`: Miner Llama's micro-batch plan (`--ubatch-taper`, the v5 preset's
 `short=600:64` with `-ub 512`), so a prompt is cut where Miner Llama cuts it. Details: [ubatch_taper.md](ubatch_taper.md).

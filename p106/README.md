@@ -38,15 +38,30 @@ reports what fails in plain terms.
 
 ## How the port works
 
-1. **The CPU only feeds the cards.** The engine's host code (GGUF loader, tokenizer, sampler, HTTP server) is built
-   for SSE2–SSE4.2, because the rig's Celeron has no AVX, and checked under `qemu-x86_64 -cpu` with the rig's
-   features.
-2. **The driver layer uses Pascal's classes:** channel `0xC06F`, compute `0xC1C0`, copy `0xC1B5`, launch descriptor
-   QMD 2.1, submission by `GPPut` in the channel's control page (there is no usermode doorbell before Volta).
-3. **Kernels start as Miner Llama's own sm_61 machine code**, disassembled into assembly source by an sm_61 codec
-   and checked byte for byte against the compiled originals; then the slowest are rewritten by hand.
-4. **Nine cards by layer split**, the hidden state handed between cards through host memory with GPU semaphores, no
-   CPU step.
+1. **The CPU only feeds the cards.** The engine's host code is built for SSE2–SSE4.2, because the rig's Celeron has no
+   AVX, and checked under `qemu-x86_64 -cpu` with the rig's features ([host_kbl.md](docs/host_kbl.md)). The host's
+   own per-token work is Miner Llama's, reproduced exactly: the n-gram table rows each token reads
+   ([ngram_rows.md](docs/ngram_rows.md)), the sampler's random draws ([sampler_draws.md](docs/sampler_draws.md)), how
+   a prompt is cut into micro-batches ([ubatch_taper.md](docs/ubatch_taper.md)).
+2. **The driver layer speaks Pascal to NVIDIA's 580 driver:** channel `0xC06F`, compute `0xC1C0`, copy `0xC1B5`; the
+   driver's own USERD mapped per channel and `GPPut` as the kick (there is no doorbell before Volta); one client and
+   one UVM address space for up to 12 cards ([driver_gp10x.md](docs/driver_gp10x.md)). Launch descriptors are QMD 2.1
+   with every constant bank a compiled kernel reads ([launch_gp10x.md](docs/launch_gp10x.md)).
+3. **The kernels are Miner Llama's own sm_61 machine code**, turned into NASM source by a learned sm_61 codec and
+   rebuilt byte for byte ([sm61_encoding.md](docs/sm61_encoding.md), [sm61_import.md](docs/sm61_import.md)); a cubin
+   becomes a module that is loaded per card with its global tables and relocated constant banks
+   ([module_loader.md](docs/module_loader.md)). Kernels changed by hand are checked by a hazard checker whose rules
+   are learned from the compiler's schedules ([sm61_hazards.md](docs/sm61_hazards.md)).
+4. **The model is placed as Miner Llama places it:** the three Swift shards read without libraries
+   ([gguf_reader.md](docs/gguf_reader.md)), each layer on the card llama.cpp's `-ts` split gives
+   ([layer_split.md](docs/layer_split.md)), the bytes streamed to VRAM through a small double-buffered staging area
+   ([loader.md](docs/loader.md)).
+5. **Nine cards by layer split**, the hidden state handed from card to card through a host buffer both cards map,
+   ordered by semaphores, with no CPU step ([hops.md](docs/hops.md)).
+6. **Tested without a card** on a fake NVIDIA driver and GPU front end built on NVIDIA's own headers, which checks
+   every driver call, every method and every launch descriptor, and refuses the mistakes a card would refuse
+   (`tests/fakerm/`). The first run on a card is a kit that reports what fails in plain terms
+   ([first_light.md](docs/first_light.md)).
 
 ## Checking the port without a card
 

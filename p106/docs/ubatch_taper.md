@@ -26,6 +26,6 @@ results as Miner Llama on the same prompt, the port must cut the prompt in the s
 
 | Test | Result |
 |---|---|
-| 60,000 calls against `taper_oracle.cpp` (Miner Llama's two functions and the struct, copied from its source by the test's author and compiled): the v5 rules with `-ub 512` over 0 to 20,000 tokens and all head/tail cases; the `on` rules; random rules (each on or off, sizes 1 to 1,024, `min` 1 to 300, `cuts` 0 or 1) with `n_ubatch` 1 to 4,096 and up to 12 cuts | 425,610 words identical; 14,500 calls planned, 45,500 left to the plain split |
+| 60,000 calls against `taper_oracle.cpp` (Miner Llama's two functions and the struct, copied from its source and compiled): the v5 rules with `-ub 512` over 0 to 20,000 tokens and all head/tail cases; the `on` rules; random rules (each on or off, sizes 1 to 1,024, `min` 1 to 300, `cuts` 0 or 1) with `n_ubatch` 1 to 4,096 and up to 12 cuts | 425,610 words identical; 14,500 calls planned, 45,500 left to the plain split |
 | negative control: the floor step's halves swapped | refused (first difference at word 791) |
 | host ISA | 402 instructions, none outside the Kaby Lake Celeron's |
