@@ -586,3 +586,12 @@ costs".
 
 **Tests:** `bench/check_launch_cost.sh` on the fake driver: 12,970 launches, 0 violations, both kinds' lines printed.
 **PASS.**
+
+## 2026-12-03 05:15–05:19: the table bench reads Miner Llama's way too
+
+**What:** `table_reads` gained a fifth method, "madvise chunks": Miner Llama's `llama_prefetch` (a chunk of 32
+tokens' rows as page ranges, sorted, merged, one `madvise` per merged range, a chunk ahead), inline here where Miner
+Llama uses a helper thread. Details: [table_reads.md](table_reads.md).
+
+**Tests:** `bench/check_table_reads.sh`: every row read the right one (128,000 of 128,000; 19,200 under the rig's CPU
+model); the shifted table caught. **PASS.**

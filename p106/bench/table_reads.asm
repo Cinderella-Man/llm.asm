@@ -11,7 +11,10 @@
 ;   rows only      the 16 row numbers (16 64-bit divisions), no memory touched;
 ;   cold faults    the rows read straight from the mapping (page faults, synchronous), on tokens not read before;
 ;   madvise ahead  the rows of the token 4 ahead asked for (MADV_WILLNEED), then this token's rows read, on new tokens;
-;   warm           the cold-fault tokens again (their pages now in memory).
+;   warm           the cold-fault tokens again (their pages now in memory);
+;   madvise chunks Miner Llama's way (llama_prefetch, src/llama-mmap.cpp): a chunk of 32 tokens' rows as page ranges,
+;                  sorted by address, touching ones merged, one madvise(MADV_WILLNEED) per merged range, a chunk ahead
+;                  of the tokens being read; on new tokens.
 ; Prints per method the mean, the 50th, 90th and 99th percentiles and the maximum, in nanoseconds a token. "verify":
 ; the table is a test table whose rows each begin with their own row number (u32); every row read is checked.
 ; Only Linux system calls; SSE2 at most.
@@ -38,6 +41,7 @@ extern gguf_open, gguf_find_tensor, gguf_find_kv, g_gguf, gp10x_ple_rows
 
 %define MAX_TOK         8192
 %define AHEAD           4
+%define CHUNK           32
 %define MADV_RANDOM     1
 %define MADV_WILLNEED   3
 
@@ -64,6 +68,7 @@ s_m0:       db "rows only:     ", 0
 s_m1:       db "cold faults:   ", 0
 s_m2:       db "madvise ahead: ", 0
 s_m3:       db "warm:          ", 0
+s_m4:       db "madvise chunks:", 0
 s_mean:     db "mean ", 0
 s_p50:      db " ns, p50 ", 0
 s_p90:      db ", p90 ", 0
@@ -78,7 +83,8 @@ s_nl:       db 10, 0
 section .bss
 alignb 16
 ple:        resb PLE_SIZE
-tokens:     resd 3 * MAX_TOK + AHEAD
+tokens:     resd 4 * MAX_TOK + 2 * CHUNK
+ranges:     resq 2 * CHUNK * 64         ; (start, end) page ranges of a chunk's rows
 times_ns:   resq MAX_TOK
 rows:       resd 64
 num_buf:    resb 32
@@ -246,6 +252,124 @@ advise_rows:
     inc     rbx
     jmp     .l
 .r:
+    pop     rbx
+    ret
+
+; ---- Miner Llama's llama_prefetch over CHUNK tokens from stream index edi: page ranges, sorted, merged, one madvise each
+advise_chunk:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     r12d, edi
+    xor     r13d, r13d                  ; ranges collected
+    xor     r14d, r14d                  ; token in the chunk
+.tok:
+    cmp     r14d, CHUNK
+    jae     .sort
+    lea     edi, [r12 + r14]
+    call    token_rows
+    xor     ebx, ebx
+.row:
+    cmp     rbx, [n_heads]
+    jae     .tok_next
+    mov     eax, [rows + rbx * 4]
+    imul    rax, [row_bytes]
+    add     rax, [tab_base]
+    mov     rdx, rax
+    and     rdx, -4096                  ; first page
+    add     rax, [row_bytes]
+    add     rax, 4095
+    and     rax, -4096                  ; past the last page
+    mov     rcx, r13
+    shl     rcx, 4
+    lea     r8, [ranges]
+    mov     [r8 + rcx], rdx
+    mov     [r8 + rcx + 8], rax
+    inc     r13
+    inc     rbx
+    jmp     .row
+.tok_next:
+    inc     r14d
+    jmp     .tok
+.sort:                                  ; insertion sort by start
+    lea     r8, [ranges]
+    mov     ecx, 1
+.si:
+    cmp     rcx, r13
+    jae     .merge
+    mov     rax, rcx
+    shl     rax, 4
+    mov     r9, [r8 + rax]
+    mov     r10, [r8 + rax + 8]
+    mov     rdx, rcx
+.sj:
+    test    rdx, rdx
+    jz      .sput
+    mov     rax, rdx
+    shl     rax, 4
+    cmp     [r8 + rax - 16], r9
+    jbe     .sput
+    mov     r11, [r8 + rax - 16]
+    mov     [r8 + rax], r11
+    mov     r11, [r8 + rax - 8]
+    mov     [r8 + rax + 8], r11
+    dec     rdx
+    jmp     .sj
+.sput:
+    mov     rax, rdx
+    shl     rax, 4
+    mov     [r8 + rax], r9
+    mov     [r8 + rax + 8], r10
+    inc     rcx
+    jmp     .si
+.merge:                                 ; begin/end as llama_prefetch keeps them; a gap starts a new range
+    xor     r14d, r14d                  ; index
+    xor     r9d, r9d                    ; begin
+    xor     r10d, r10d                  ; end (0: none open)
+.m:
+    cmp     r14, r13
+    jae     .last
+    mov     rax, r14
+    shl     rax, 4
+    lea     r8, [ranges]
+    mov     rdx, [r8 + rax]             ; first
+    mov     rbx, [r8 + rax + 8]         ; last
+    test    r10, r10
+    jz      .open
+    cmp     rdx, r10
+    jbe     .extend
+    mov     rdi, r9                     ; first > end: issue [begin, end)
+    mov     rsi, r10
+    sub     rsi, r9
+    push    rdx
+    push    rbx
+    mov     edx, MADV_WILLNEED
+    mov     eax, 28
+    syscall
+    pop     rbx
+    pop     rdx
+    xor     r10d, r10d
+.open:
+    mov     r9, rdx
+.extend:
+    cmp     rbx, r10
+    cmova   r10, rbx
+    inc     r14
+    jmp     .m
+.last:
+    test    r10, r10
+    jz      .done
+    mov     rdi, r9
+    mov     rsi, r10
+    sub     rsi, r9
+    mov     edx, MADV_WILLNEED
+    mov     eax, 28
+    syscall
+.done:
+    pop     r14
+    pop     r13
+    pop     r12
     pop     rbx
     ret
 
@@ -493,8 +617,8 @@ _start:
     mov     rax, 0x9E3779B97F4A7C15
     mov     [rng], rax
     mov     rcx, [n_tok]
-    imul    rcx, rcx, 3
-    add     rcx, AHEAD
+    imul    rcx, rcx, 4
+    add     rcx, 2 * CHUNK
     xor     ebx, ebx
 .tk:
     cmp     rbx, rcx
@@ -636,6 +760,36 @@ _start:
     jmp     .m3
 .m3d:
     lea     rdi, [s_m3]
+    call    report
+    ; 4: Miner Llama's chunks (tokens 3n .. 4n; the first chunk asked for before the clock starts)
+    mov     rdi, [n_tok]
+    imul    rdi, rdi, 3
+    call    advise_chunk
+    xor     ebx, ebx
+.m4:
+    cmp     rbx, [n_tok]
+    jae     .m4d
+    call    now_ns
+    mov     r15, rax
+    test    bl, CHUNK - 1
+    jnz     .m4r
+    mov     rdi, [n_tok]
+    imul    rdi, rdi, 3
+    lea     rdi, [rdi + rbx + CHUNK]    ; at a chunk's start, the next chunk
+    call    advise_chunk
+.m4r:
+    mov     rdi, [n_tok]
+    imul    rdi, rdi, 3
+    add     rdi, rbx
+    call    token_rows
+    call    touch_rows
+    call    now_ns
+    sub     rax, r15
+    mov     [times_ns + rbx * 8], rax
+    inc     rbx
+    jmp     .m4
+.m4d:
+    lea     rdi, [s_m4]
     call    report
     cmp     qword [verify], 0
     je      .ok
