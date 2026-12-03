@@ -107,6 +107,34 @@ for MODULE_CUBIN in ${MODULE_CUBINS:-}; do
     cat "$tmp/mod.txt"
     python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/mod.jsonl" "$tmp/mod.txt" "$OGKM" "$MODULE_CUBIN" --module "$MODULE_CUBIN" || fail=1
 done
+if [ -n "${MODULE_CUBINS:-}" ]; then   # a launch graph of every kernel of the last module, run three times with patches
+    echo "== a launch graph of $(basename "$MODULE_CUBIN"), three runs"
+    nasm -f elf64 -Werror $inc -o "$tmp/graph.o" 00-engine/kernels/sm61/gp10x_graph.asm
+    nasm -f elf64 -Werror $inc -o "$tmp/gtest.o" p106/tests/fakerm/gp10x_graph_test.asm
+    nasm -f elf64 -Werror $inc -o "$tmp/loader.o" 00-engine/kernels/sm61/gp10x_module.asm
+    ld -static -nostdlib -o "$tmp/gtest" "$tmp/gtest.o" "$tmp/graph.o" "$tmp/loader.o" "$tmp/module.o" "$tmp/nvrm.o" "$tmp/launch.o"
+    python3 -I scripts/check_isa.py --profile kbl "$tmp/graph.o" | head -n 1
+    "$tmp/fakerm" "$tmp/graph.jsonl" "$tmp/gtest" > "$tmp/graph.txt"
+    cat "$tmp/graph.txt"
+    python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/graph.jsonl" "$tmp/graph.txt" "$OGKM" "$MODULE_CUBIN" --graph "$MODULE_CUBIN" || fail=1
+    neggraph() {    # neggraph <name> <expected text> <perl substitution on gp10x_graph.asm>
+        perl -0pe "$3" 00-engine/kernels/sm61/gp10x_graph.asm > "$tmp/mgraph.asm"
+        cmp -s "$tmp/mgraph.asm" 00-engine/kernels/sm61/gp10x_graph.asm && { echo "FAIL  negative control $1: nothing changed"; fail=1; return; }
+        nasm -f elf64 -Werror $inc -o "$tmp/graph_m.o" "$tmp/mgraph.asm"
+        ld -static -nostdlib -o "$tmp/gneg" "$tmp/gtest.o" "$tmp/graph_m.o" "$tmp/loader.o" "$tmp/module.o" "$tmp/nvrm.o" "$tmp/launch.o"
+        FAKERM_TIMEOUT=10 "$tmp/fakerm" "$tmp/gneg.jsonl" "$tmp/gneg" > "$tmp/gneg.txt" 2>&1
+        if python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/gneg.jsonl" "$tmp/gneg.txt" "$OGKM" "$MODULE_CUBIN" --graph "$MODULE_CUBIN" > "$tmp/gneg.chk" 2>&1; then
+            echo "FAIL  negative control $1 passed the check"; fail=1
+        elif grep -q "$2" "$tmp/gneg.chk"; then
+            echo "ok    negative control $1 refused: $(grep -m1 "^FAIL" "$tmp/gneg.chk" | cut -c7-120)"
+        else
+            echo "FAIL  negative control $1 refused for another reason: $(grep -m1 "^FAIL" "$tmp/gneg.chk")"; fail=1
+        fi
+    }
+    echo "== negative controls for the graph"
+    neggraph "no wait between launches" "WAIT_FOR_IDLE" 's/    mov     dword \[rax\], PUSH_INCR\(SUBCH_COMPUTE, NVC1C0_WAIT_FOR_IDLE, 1\)\n    mov     dword \[rax \+ 4\], 0\n    lea     r13, \[rax \+ 8\]/    mov     r13, rax/'
+    neggraph "the patches not applied" "patched parameter" 's/    mov     eax, \[rsi\]\n    mov     \[rbp \+ rdx\], eax/    mov     eax, [rsi]/'
+fi
 if [ -n "${MODULE_CUBINS:-}" ]; then   # negative controls for the loader, on the last module: the check must fail
     echo "== negative controls for the module loader"
     negmod() {  # negmod <name> <expected text> <perl substitution on gp10x_module.asm>

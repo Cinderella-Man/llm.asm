@@ -41,6 +41,7 @@
 
 ; ---- PASCAL_COMPUTE_B methods (clc1c0.h)
 %define NVC1C0_SET_OBJECT                           0x0000
+%define NVC1C0_WAIT_FOR_IDLE                        0x0110
 %define NVC1C0_SET_SHADER_SHARED_MEMORY_WINDOW      0x0214
 %define NVC1C0_INVALIDATE_SHADER_CACHES             0x021c
 %define NVC1C0_SEND_PCAS_A                          0x02b4

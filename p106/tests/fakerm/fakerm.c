@@ -689,7 +689,7 @@ static void launch(struct obj *ch, struct engine *e, NvU32 pcas_b) {
          "\"code0\":\"%02x%02x%02x%02x%02x%02x%02x%02x\",\"grid\":[%u,%u,%u],\"block\":[%u,%u,%u],\"regs\":%u,"
          "\"smem\":%u,\"lmem_low\":%u,\"barriers\":%u,\"cb0\":%llu,\"cb0_size\":%u,\"cb0_block\":[%u,%u,%u],"
          "\"cb0_grid\":[%u,%u,%u],\"cb0_windows\":[%u,%u],\"param0\":%llu,\"param1\":%u,\"qmd_version\":[%u,%u],"
-         "\"release0\":%u,\"release0_size\":%u,\"sm_global_caching\":%u,\"api_call_limit\":%u}",
+         "\"release0\":%u,\"release0_size\":%u,\"sm_global_caching\":%u,\"api_call_limit\":%u,\"cb0_invalidate\":%u}",
          ch->card, (unsigned long long)qva, (unsigned long long)prog, QF(PROGRAM_OFFSET), code_ok,
          code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7],
          QF(CTA_RASTER_WIDTH), QF(CTA_RASTER_HEIGHT), QF(CTA_RASTER_DEPTH),
@@ -697,7 +697,7 @@ static void launch(struct obj *ch, struct engine *e, NvU32 pcas_b) {
          QF(SHARED_MEMORY_SIZE), QF(SHADER_LOCAL_MEMORY_LOW_SIZE), QF(BARRIER_COUNT), (unsigned long long)cb0, cb0size,
          cbw[2], cbw[3], cbw[4], cbw[5], cbw[6], cbw[7], cbw[0], cbw[1], (unsigned long long)p0, p1,
          QF(QMD_MAJOR_VERSION), QF(QMD_VERSION), QF(SEMAPHORE_RELEASE_ENABLE0), QF(RELEASE0_STRUCTURE_SIZE),
-         QF(SM_GLOBAL_CACHING_ENABLE), QF(API_VISIBLE_CALL_LIMIT));
+         QF(SM_GLOBAL_CACHING_ENABLE), QF(API_VISIBLE_CALL_LIMIT), QFI(CONSTANT_BUFFER_INVALIDATE, 0));
     // every constant buffer the QMD binds: its bytes, and for banks 3 and 4 (tables of addresses) the 32 bytes each
     // 8-byte word points at, where it points into this card's memory; the first 256 bytes of the program
     for (int b = 0; b < 8; b++) {

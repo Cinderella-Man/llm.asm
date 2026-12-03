@@ -205,8 +205,49 @@ def main_hop(log, out, tree, n):
     sys.exit(1 if fails else 0)
 
 
+def main_graph(log, out, tree, cubin, runs=3):
+    """gp10x_graph_test on the module image of CUBIN: every kernel in one graph, run three times with patches."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/sm61"))
+    import kernel_meta
+    mod, kernels = kernel_meta.extract(cubin)
+    n = len(kernels)
+    ev = [json.loads(line) for line in open(log)]
+    text = open(out).read()
+    fails = []
+
+    def check(cond, what):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    end = [e for e in ev if e["ev"] == "end"][-1]
+    viol = [e["what"] for e in ev if e["ev"] == "violation"]
+    check(end["exit"] == 0 and f"graph runs ok: {runs} x {n}" in text,
+          f"the graph of {n} kernels ran {runs} times: exit {end['exit']}, output {text.split()!r}")
+    check(not viol, f"no violations ({len(viol)}: {viol[:3]})")
+    la = [e for e in ev if e["ev"] == "launch"]
+    check(len(la) == runs * n, f"{runs * n} launches ({len(la)})")
+    vals = [(l["param0"] & 0xffffffff) for l in la]
+    check(vals == [1000 + r for r in range(runs) for _ in range(n)],
+          "each run's launches carry that run's patched parameter (1000, 1001, 1002), in node order")
+    check(all(l["cb0_invalidate"] == 1 for l in la), "every launch asks the card to reload constant bank 0")
+    check(len({l["qmd_va"] for l in la}) == n, f"the same {n} launch descriptors in every run (built once)")
+    # the method stream of the compute channel after setup: launch (2 methods), WAIT_FOR_IDLE, ..., the release
+    meth = [e for e in ev if e["ev"] == "method" and e["cls"] == 0xc1c0 and e["m"] in (0x2b4, 0x2bc, 0x110)]
+    seq = [{0x2b4: "A", 0x2bc: "B", 0x110: "W"}[e["m"]] for e in meth]
+    check("".join(seq) == "ABW" * (runs * n), f"each launch followed by WAIT_FOR_IDLE before the next "
+          f"({''.join(seq[:12])}...)")
+    defined = {c: methods(os.path.join(tree, "src/common/sdk/nvidia/inc/class", h), PREFIX[c]) for c, h in CLS.items()}
+    allm = [e for e in ev if e["ev"] == "method"]
+    check(all(e["m"] in defined.get(e["cls"], {}) for e in allm), f"all {len(allm)} methods defined")
+    print(f"{len(fails)} failed" if fails else "all checks passed")
+    sys.exit(1 if fails else 0)
+
+
 def main():
     log, out, tree, smoke = sys.argv[1:5]
+    if "--graph" in sys.argv:
+        return main_graph(log, out, tree, sys.argv[sys.argv.index("--graph") + 1])
     if "--hop" in sys.argv:
         return main_hop(log, out, tree, int(sys.argv[sys.argv.index("--hop") + 1]))
     if "--module" in sys.argv:
