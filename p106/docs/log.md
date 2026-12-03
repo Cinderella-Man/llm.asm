@@ -234,3 +234,14 @@ through every card to the last, each card waiting on a semaphore in the hop buff
 **What did not work at first:** the fake GPU ran channels in card order, so no card ever had to wait and a hop with
 the wait removed passed; it now runs them last-made first. It also could not resume an acquire inside a multi-method
 header (fixed). The 610-struct control was rewritten to change only the channel fields.
+
+## 2026-12-03 01:51–01:58: which card each layer goes to
+
+**What:** `00-engine/kernels/sm61/gp10x_split.asm`, llama.cpp's layer split in NASM with the same float32 steps
+(the first piece of LA31, the loader). Details: [layer_split.md](layer_split.md).
+
+**Tests:** `tests/split/check_split.sh`: 20,002 cases byte-identical to llama.cpp's split code (compiled from its own
+lines); the v5 preset's split gives the rig logs' layer counts (6, 6, 6, 6, 5, 6, 5, 6, 3); a `lower_bound` variant is
+refused. **PASS.** Found on the way: the rig logs record Flash-Next's metadata keys and its tensor types (202 Q2_0,
+387 BF16, 388 F32, 91 Q3_K and nine more types), but not each tensor's type, so the per-tensor placement test waits
+for the files.
