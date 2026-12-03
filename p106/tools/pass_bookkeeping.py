@@ -120,6 +120,44 @@ def pass_inputs(tab, s, n):
     return out
 
 
+def mt19937(seed):
+    """std::mt19937 seeded with seed: -> a function giving its 32-bit outputs."""
+    st = [seed & 0xFFFFFFFF] + [0] * 623
+    for i in range(1, 624):
+        st[i] = (1812433253 * (st[i - 1] ^ (st[i - 1] >> 30)) + i) & 0xFFFFFFFF
+    idx = [624]
+
+    def nxt():
+        if idx[0] >= 624:
+            for i in range(624):
+                y = (st[i] & 0x80000000) | (st[(i + 1) % 624] & 0x7FFFFFFF)
+                st[i] = st[(i + 397) % 624] ^ (y >> 1) ^ (0x9908B0DF if y & 1 else 0)
+            idx[0] = 0
+        y = st[idx[0]]
+        idx[0] += 1
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9D2C5680
+        y ^= (y << 15) & 0xEFC60000
+        y ^= y >> 18
+        return y & 0xFFFFFFFF
+    return nxt
+
+
+def sampler_draws(seed, count):
+    """The uniform numbers Miner Llama's on-card sampler gets, one per sampled token (census r10: the first, for seed
+    42, 0.796543): float(std::uniform_real_distribution<double>(0, 1)(rng)) from one std::mt19937(seed), i.e.
+    libstdc++'s generate_canonical<double, 53>, two outputs g1 + g2 * 2^32 over 2^64 (gp10x_uniform in assembly)."""
+    nxt = mt19937(seed)
+    out = []
+    for _ in range(count):
+        g1, g2 = nxt(), nxt()
+        r = (float(g1) + float(g2) * 4294967296.0) / 18446744073709551616.0
+        if r >= 1.0:
+            r = float(np.nextafter(1.0, 0.0))
+        out.append(np.float32(r))
+    return out
+
+
 def main():
     up_dir = sys.argv[1]
     card = sys.argv[2] if len(sys.argv) > 2 else "0"

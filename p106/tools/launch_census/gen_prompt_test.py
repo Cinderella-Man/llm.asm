@@ -132,6 +132,46 @@ sub("""    mov     rbx, [cur_rec + CR_REG]
     add     rdi, 0xff                           ; whole 256-byte steps
 """)
 sub("    cmp     r12, [cur_rec + CR_NREG]\n    jae     .ops\n", "    cmp     r12, [cur_rec + CR_NREG]\n    jae     .setup_next\n")
+# a card's later records share its first record's host staging (two 16 MiB buffers a record would be 864 MiB in all)
+sub("""    inc     r15d                                ; 4: the buffers, filled with their "before" dumps
+    mov     edi, CHUNK
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [stage], rax
+    mov     edi, CHUNK
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [fbuf], rax
+""", """    inc     r15d                                ; 4: the buffers, filled with their "before" dumps
+    mov     rcx, [cur_rec + CR_SHARE]
+    test    rcx, rcx
+    js      .stage_own
+    lea     rdx, [pc_stage]                     ; the card's first record's staging and file buffer
+    mov     rax, [rdx + rcx * 8]
+    mov     [stage], rax
+    lea     rdx, [pc_fbuf]
+    mov     rax, [rdx + rcx * 8]
+    mov     [fbuf], rax
+    jmp     .stage_done
+.stage_own:
+    mov     edi, CHUNK
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [stage], rax
+    mov     edi, CHUNK
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    call    gpu_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [fbuf], rax
+.stage_done:
+""")
 sub("""    inc     r12d
     jmp     .ba
 

@@ -380,6 +380,17 @@ _start:
     jmp     .kn
 .bufs:
     inc     r15d                                ; 4: the buffers, filled with their "before" dumps
+    mov     rcx, [cur_rec + CR_SHARE]
+    test    rcx, rcx
+    js      .stage_own
+    lea     rdx, [pc_stage]                     ; the card's first record's staging and file buffer
+    mov     rax, [rdx + rcx * 8]
+    mov     [stage], rax
+    lea     rdx, [pc_fbuf]
+    mov     rax, [rdx + rcx * 8]
+    mov     [fbuf], rax
+    jmp     .stage_done
+.stage_own:
     mov     edi, CHUNK
     mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
     call    gpu_alloc
@@ -392,6 +403,7 @@ _start:
     test    rax, rax
     jz      .fail
     mov     [fbuf], rax
+.stage_done:
     mov     rdi, [cur_rec + CR_NOPS]
     inc     rdi
     shl     rdi, 12                             ; a slot a launch, and one more

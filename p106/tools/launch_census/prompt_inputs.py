@@ -4,7 +4,7 @@ port's own input code makes them (pass_inputs.py: embeddings and n-gram rows; pa
 rows, pool ranges, the pool tables' update), each checked byte for byte against what Miner Llama uploaded in the census
 run, written as files, with the include that tells the test where each goes and what the end state is.
 
-  prompt_inputs.py <run> <shard 1 head> <shard 3 head> <rows file> <inputs dir> <include>
+  prompt_inputs.py <run> <shard 1 head> <shard 3 head> <rows file> <inputs dir> <include> [<seed>: 42]
 
 <run>: a census run with every upload (UPLOAD_DIR=<run>/uploads), the prompt's token ids (prompt_tokens.json) and a
 three-window snapshot in <run>/snap (launch_log.c: windows 1, 2 and 3 the prompt's first, second and last pass), made
@@ -21,6 +21,7 @@ makes yet is copied from the census and reported.
 import bisect
 import json
 import os
+import struct
 import sys
 
 import numpy as np
@@ -33,6 +34,7 @@ import pass_inputs as pi  # noqa: E402
 
 def main():
     run, head1, head3, rows_file, in_dir, inc = sys.argv[1:7]
+    seed = int(sys.argv[7]) if len(sys.argv) > 7 else 42  # the request's sampling seed (run_census.sh SEED)
     snap = os.path.join(run, "snap")
     tokens = [t["id"] if isinstance(t, dict) else t for t in json.load(open(os.path.join(run, "prompt_tokens.json")))["tokens"]]
     n_prompt = len(tokens)
@@ -121,6 +123,9 @@ def main():
         g["embeddings"] = emb[4 * p:4 * p + 4].tobytes()
         g["n-gram rows"] = ple[4 * p:4 * p + 4].tobytes()
         g["state slot"] = b"\0" * 4
+        if p == n_pass - 1:                               # the last pass: card 8 samples its last row
+            g["the sampler's integer (3)"] = struct.pack("<i", 3)     # its role not yet read from the source
+            g["sampler's draw"] = pb.sampler_draws(seed, 1)[0].tobytes()
         gen[p] = g
     if order[first:first + n_pass] != [(4 * p, 4) for p in range(n_pass)]:
         raise SystemExit(f"the prompt's passes are not 4-token passes in order: {order[first:first + n_pass + 1]}")
