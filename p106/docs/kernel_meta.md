@@ -1,0 +1,65 @@
+# What a compiled kernel needs at launch
+
+**Result (2026-12-03):** `p106/tools/sm61/kernel_meta.py` reads, with no CUDA library, everything a launch of one of
+Miner Llama's compiled sm_61 kernels needs from its cubin, and every value matches NVIDIA's own tools for all 10,075
+kernels in the 206 cubins of Miner Llama v5: registers, barriers, shared memory, local memory and stack, the constant
+banks, the parameter layout and all 298,752 attribute records. Launching these kernels takes more than constant
+bank 0, which is all the launch layer binds today: 4,284 kernels also read **constant bank 2**, every cubin's code
+reads **constant bank 4**, a table of addresses of the module's **global lookup tables** (26,816 to 28,495 bytes per
+cubin) that the loader has to place on the card and relocate, and 80 entries of that table point at **`vprintf`**
+(printf in kernels' error paths), which the port must stub.
+
+## Method
+
+A cubin is an ELF file; the tool reads its sections and symbols directly:
+
+| Need | Where it is |
+|---|---|
+| registers | the `.text.<kernel>` section's `sh_info >> 24` |
+| named barriers | the same section's `sh_flags >> 20 & 0x1f` |
+| static shared memory | the size of `.nv.shared.<kernel>` |
+| constant bank 0 (driver area and parameters) | `.nv.constant0.<kernel>`; parameters from `EIATTR_PARAM_CBANK` (offset 0x140 on sm_61) and each `EIATTR_KPARAM_INFO` (ordinal, offset, size) in `.nv.info.<kernel>` |
+| the kernel's other constant banks | `.nv.constant2.<kernel>` (compiler constants, bytes fixed at compile time) |
+| the module's constant banks | `.nv.constant4` (and `.nv.constant3` for user `__constant__` data), filled by the relocations in `.rel.nv.constant4` |
+| global data | `.nv.global.init` (with its bytes) and `.nv.global` (zeroed) |
+| frame, stack, call-return (CRS) stack | per-function records in the module's `.nv.info` (`EIATTR_FRAME_SIZE`, `EIATTR_MIN_STACK_SIZE`, `EIATTR_CRS_STACK_SIZE`), keyed by the function's symbol |
+
+`.nv.info` sections are records of a format byte, an attribute byte and a 16-bit value or payload size; the
+attribute ids were named by checking each against cuobjdump (three first guesses were wrong and the check said so).
+
+## Tests
+
+`p106/tests/check_kernel_meta.sh` (`kernel_meta.py check`) compares, for every cubin and kernel:
+
+| Against | What | Result |
+|---|---|---|
+| `cuobjdump -res-usage` | registers, shared, local, stack, every constant bank's size per kernel; the module's global data and constant banks | equal for all 10,075 kernels and 206 modules |
+| `cuobjdump -elf` | every `.nv.info.<kernel>` record: attribute name, format, and the values of parameter records (ordinal, offset, size), the parameter bank and the 16-bit values | 298,752 records, 20 kinds, all equal |
+| `nvdisasm` | named barriers: 1 + the highest barrier a `BAR` instruction in the kernel names | equal for all; 4,193 kernels use barriers (one barrier in all but one module, whose kernel names its barrier by register: 16) |
+
+One reading needed care: cuobjdump's LOCAL is the frame beyond what the stack already holds (frame minus the minimum
+stack); with the frame alone, 3,870 kernels differed by exactly their 40-byte stack.
+
+## What Miner Llama's kernels need
+
+| Need | Range over the 10,075 kernels | For the port |
+|---|---|---|
+| registers | up to 255 | QMD `REGISTER_COUNT` from the table |
+| static shared memory | up to 47,936 bytes | under Pascal's 48 KiB a block |
+| parameters | up to 488 bytes; bank 0 up to 808 bytes | bank 0 as now: the 0x140 driver area, then the parameters |
+| constant bank 2 | 4,284 kernels, up to 348 bytes | a second constant buffer in the QMD, its bytes copied from the cubin once |
+| constant bank 4 | every module: 104 bytes in 118 of the 206, up to 1,320 | a third constant buffer: addresses (13 in the 104-byte ones) of the module's lookup tables (`kmask_iq2xs`, `ksigns_iq2xs`, `ksigns64`, the IQ2/IQ3/IQ1 grids, the `kvalues_*` tables), filled by relocation (6,829 64-bit relocations in all) |
+| constant bank 3 | one module, 8 bytes | the same way |
+| global data | 26,816 to 28,495 bytes a module, 25 distinct contents | placed once per card and shared by the modules whose bytes are equal |
+| `vprintf` | 80 relocations (32-bit), in 206 modules' error paths | a stub: these paths only run when a kernel aborts |
+| stack (calls into functions) | 3,870 kernels, 8 to 224 bytes a thread | the QMD's local-memory size covers it; the 1 MiB a SM that `nvrm_gp10x.asm` reserves covers 512 bytes a thread at 2,048 threads |
+| call-return stack | 4,837 kernels, 512 to 592 bytes | under the 2,048 bytes `gp10x_fill_qmd` sets |
+
+So the next launch-layer step is a module loader (global data per card, bank 4 relocated, banks 2 and 3 copied) and
+QMDs that bind banks 2, 3 and 4 beside bank 0 (QUEUES row LA26).
+
+```sh
+# in the p106 build image; the cubins are those sm61_import.md carves out of Miner Llama's binary
+python3 -I p106/tools/sm61/kernel_meta.py extract kernel_meta.json cubins/*.cubin
+CUBINS=cubins p106/tests/check_kernel_meta.sh
+```

@@ -178,7 +178,7 @@ read operands at different times (pair latencies, store data apart from addresse
 legal closer readers; every-reader learning with pairs overriding the producer's latency quadrupled held-out false
 alarms (10,731), fixed by letting a pair only lower a latency (2,640).
 
-## 2026-12-03 01:13–01:24: nine cards in one process
+## 2026-12-03 01:13–01:21: nine cards in one process
 
 **What:** `nvrm_gp10x.asm` now drives up to 12 cards in one process, as CUDA does: one client and one UVM address
 space opened by the first `gpu_init`, then per card its objects, channels and memory, a context per card
@@ -193,3 +193,16 @@ VA window; every card's device file taken from the last card opened) are refused
 **What did not work at first:** the fake driver never reused closed descriptor numbers and ran out at nine cards; the
 first form of the shared-window control passed, because CPU-mapped memory lives in the low window: the fake now
 checks UVM external ranges for overlap (all cards share one UVM address space), which a real driver refuses.
+
+## 2026-12-03 01:24–01:33: what each compiled kernel needs at launch
+
+**What:** `tools/sm61/kernel_meta.py` reads registers, barriers, shared and local memory, stacks, constant banks,
+parameters, global data and relocations from the cubins without CUDA. Details: [kernel_meta.md](kernel_meta.md).
+
+**Tests:** `tests/check_kernel_meta.sh`: all 10,075 kernels of the 206 cubins equal to `cuobjdump -res-usage`, all
+298,752 `.nv.info` records equal to `cuobjdump -elf`, barrier counts equal to the code's `BAR` instructions. **PASS.**
+
+**Found:** launches need constant banks 2 (4,284 kernels) and 4 (every module: addresses of the IQ grids and
+`kvalues_*` tables, filled by relocation), 27–28 KB of global data per module, and a `vprintf` stub; the launch layer
+binds only bank 0 so far (new row LA26). **What did not work at first:** three attribute ids guessed wrong (the check
+named them); stack records sit in the module's `.nv.info`, not the kernel's; cuobjdump's LOCAL excludes the stack.
