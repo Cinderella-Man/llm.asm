@@ -47,6 +47,10 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
         print(f"{int(m.group(2), 16)}\t{m.group(1)}\t{m.group(3)}")
 PY
 cp p106/rig/first_light.sh "$kit/"
+# QUEUES LA14 rides along: the host's own costs (run_host_costs.sh, as root, on its own)
+nasm -f elf64 -Werror -o "$tmp/host_costs.o" p106/bench/host_costs.asm
+ld -static -nostdlib -o "$kit/host_costs" "$tmp/host_costs.o"
+cp p106/bench/run_host_costs.sh "$kit/"
 git_rev=${KIT_REV:-unknown}
 echo "$git_rev, $N cards" > "$kit/KIT_VERSION"
 (cd "$out" && tar czf first_light.tar.gz first_light && md5sum first_light.tar.gz > first_light.tar.gz.md5)

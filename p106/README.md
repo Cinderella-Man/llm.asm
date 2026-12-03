@@ -28,6 +28,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Reading the Swift GGUF: shards, metadata, tensor table, the fork's types (`00-engine/kernels/sm61/gguf_p106.asm`) | done 2026-12-03 on gguf-py's files | [docs/gguf_reader.md](docs/gguf_reader.md) |
 | How a call's tokens are split into micro-batches (the v5 taper), as Miner Llama splits them (`00-engine/kernels/sm61/gp10x_taper.asm`) | done 2026-12-03 | [docs/ubatch_taper.md](docs/ubatch_taper.md) |
 | The sampler's random draws, bit for bit with Miner Llama's (`00-engine/kernels/sm61/gp10x_rng.asm`) | done 2026-12-03 | [docs/sampler_draws.md](docs/sampler_draws.md) |
+| The host's own costs on the Celeron, ready to run on the rig (LA14; `bench/host_costs.asm`) | built 2026-12-03 (rig numbers to come) | [docs/host_costs.md](docs/host_costs.md) |
 | The n-gram table rows each token reads (the host's share of layer 1) (`00-engine/kernels/sm61/gp10x_ple.asm`) | done 2026-12-03 | [docs/ngram_rows.md](docs/ngram_rows.md) |
 | Which card each layer goes to: llama.cpp's `-ts` split, bit for bit (`00-engine/kernels/sm61/gp10x_split.asm`) | done 2026-12-03 | [docs/layer_split.md](docs/layer_split.md) |
 | The hop between cards: CPU-relayed and CPU-free (a shared host buffer and a semaphore, `gpu_share`, `gp10x_push_copy`) | done 2026-12-03 on a fake driver with 9 and 3 cards | [docs/hops.md](docs/hops.md) |
@@ -72,8 +73,8 @@ reports what fails in plain terms.
 OGKM=... GGUFPY=... CUBINS=... LISTINGS=... p106/tests/check_all.sh
 ```
 
-Fourteen checks, about four minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
-the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, the micro-batch taper, the GGUF reader, every kernel's launch needs, the
+Fifteen checks, about ten minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
+the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, the micro-batch taper, the host-cost benchmark, the GGUF reader, every kernel's launch needs, the
 fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the
 first-light kit, and the hazard checker's baseline.
 

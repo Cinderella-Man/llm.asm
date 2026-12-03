@@ -355,9 +355,20 @@ The fake driver now exits with the program's own status when it saw nothing wron
 reported as not written because the fake GPU runs no kernels; `check_first_light.sh`: the dry run passes with it;
 `check_all.sh`: all fourteen checks pass, the hazard baseline included. **PASS.**
 
-## 2026-12-03 02:51–02:55: the smoke kernel's output, checked on a card
+## 2026-12-03 02:51–02:52: the smoke kernel's output, checked on a card
 
 **What:** `gp10x_driver_test` now also checks what the smoke kernel wrote (`out[tid] = tid * 3 + 7` for tid 0–63):
 on a card that proves the hand-assembled machine code, the parameters in constant bank 0 and the stack pointer; the
 kit's step 1 asks for it on a rig ("smoke output: ok"), the dry run only for the launch. **Tests:** `check_fakerm.sh`
 (the fake GPU leaves the output untouched: "not written", exit 0) and `check_first_light.sh` pass. **PASS.**
+
+## 2026-12-03 02:53–03:00: the host's own costs, ready for the rig (LA14)
+
+**What:** `p106/bench/host_costs.asm` (system call, futex wake, futex round trip between two threads, copy and read
+bandwidth at one and two threads, the TSC rate) and `run_host_costs.sh` (at the energy-performance preference as found
+and at `performance`, restored after), added to the first-light kit and to `check_all.sh`. Details:
+[host_costs.md](host_costs.md).
+
+**Tests:** `bench/check_host_costs.sh`: only the Celeron's instructions; every measure runs natively and under the rig's
+CPU model. **PASS.** **What did not work at first:** under qemu the round trip hung: qemu-user creates a thread only
+with `CLONE_SYSVSEM` in the clone flags (upstream's thread pool lacks it too).

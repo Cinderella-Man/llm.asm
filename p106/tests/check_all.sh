@@ -36,6 +36,7 @@ check split            ""                    p106/tests/split/check_split.sh
 check ple              ""                    p106/tests/ple/check_ple.sh
 check rng              ""                    p106/tests/rng/check_rng.sh
 check taper            ""                    p106/tests/taper/check_taper.sh
+check host_costs       ""                    p106/bench/check_host_costs.sh
 check gguf             "GGUFPY"              p106/tests/gguf/check_gguf.sh
 check kernel_meta      "CUBINS"              p106/tests/check_kernel_meta.sh
 check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-server.102.sm_61.cubin $CUBINS/llama-server.135.sm_61.cubin" \
