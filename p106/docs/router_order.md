@@ -60,13 +60,36 @@ So cublasSgemm computes each of the router's logits as:
 router's shape, 2,048 of 2,048 outputs equal cuBLAS's, for each of two inputs. With each product rounded before it is
 added instead of fused, 1,603 and 1,630 of 2,048 differ: the chains are FMAs.
 
-**Where it holds:** 4 tokens (Miner Llama's 4-token passes) and 1 token. From 5 tokens on cuBLAS takes another
-algorithm: 2,365 of 2,560 outputs differ at 5 tokens, and as many at 8, 16 and 64. A prompt fed in passes of more than
-4 tokens needs those orders too (to measure the same way).
+**Where it holds:** 1 to 4 tokens. From 5 tokens on cuBLAS takes other orders, measured below
+([More tokens](#more-tokens-la75)).
 
 **Found on the way:** the probe's first runs disagreed in 6 of 7,677 tests (impossible values, −2^40). A
 `cudaMemcpy` from pageable memory can return before its copy lands, and cuBLAS ran on a non-blocking stream that does
 not wait for it; the probes now copy on cuBLAS's stream and wait.
+
+## More tokens (LA75)
+
+The v5 preset feeds prompts in micro-batches of up to 256 tokens (`-ub 256`; the taper's pieces of 64 and the
+remainders between), verifies drafts in passes of up to 4, and the MTP draft reads prompts in micro-batches of 512
+(its router, `blk.48.ffn_gate_inp`, has the same F32 512 × 2,560 shape). So every count from 4 to 512 tokens reaches
+cuBLAS.
+
+**The orders, from the same pair tests** (rig 1, 7,677 pairs at each of 5, 8, 16, 64, 128, 256 and 512 tokens; the
+same in every row and every column at each count):
+
+| Order | Tokens | Each output's products added as |
+|---|---|---|
+| 0 | 1 to 4 | 16 classes by position mod 16; in each, every 256 positions a chain of 16, the chains added in turn; the class sums added in order |
+| 1 | 5 to 63 | 8 lanes, lane l the positions p with (p mod 32) / 4 = l (4 in a row every 32), one ascending chain of 320 each; then ((L0 + L1) + (L2 + L3)) + ((L4 + L5) + (L6 + L7)) |
+| 2 | 64 to 384 | 5 slices of 512 consecutive positions, one ascending chain each; the slices added in order |
+| 3 | 385 to 512 | one ascending chain over all 2,560 positions |
+
+A chain is the first product rounded and each next one fused (FMA), in every order.
+
+**Which count takes which order** (`router_sweep.cu`: at every count from 1 to 512, cuBLAS against the port's kernel in
+each of the four orders, on the card): every count matches exactly one order bit for bit in all its outputs, the
+boundaries at 4/5, 63/64 and 384/385; the same map, and every output the same, on a second random input. That is
+134,479,872 outputs (512 × n for each n, twice), none different.
 
 ## The port's router in that order
 
@@ -75,9 +98,16 @@ each class's chains with `__fmul_rn`, `__fmaf_rn` and `__fadd_rn` (the compiler 
 then the row's first thread adds the 16 class sums in order. On the card (`router_sgemm_test.cu`): **4,096 of 4,096
 outputs bit for bit cuBLAS's** (two random inputs of 4 tokens), and 512 of 512 at 1 token.
 
+Since LA75 it takes an `order` argument (0 to 3, the table above): order 0 as described, orders 1 to 3 one thread an
+output (row fastest), each chain and sum in the measured sequence. That is slow for large passes (each thread reads
+its row of weights on its own); a tiled version that keeps every output's sequence is LA78.
+
 In the replay, `layer_list.py --cublas-router` launches it where cuBLAS computed the router (the port's own cubin,
-`llmasm_router.sm_61.cubin`, imported like Miner Llama's), and where Miner Llama computed it itself (1 token) only
-drops the census's copy of the result, as that launch is in the list.
+`llmasm_router.sm_61.cubin`, imported like Miner Llama's), in the order for the pass's tokens (`CUBLAS_ORDERS`; the
+tokens are the top-k's row count), with the router's input taken from the shared-expert gate: its second operand, or
+from 9 tokens on its first (ggml then runs the transposed vector product, the gate's weights second). Where Miner Llama
+computed the router itself (1 to 3 tokens) the census's copy of the result is only dropped, as that launch is in the
+list.
 
 ## Results (rig 1, 2026-12-03)
 
@@ -96,8 +126,44 @@ copies in turn, and on cards 1 to 8 receives the hop into one of four slots in t
 with the second pass's list, so it always uses that pass's copy. The other copies then hold different earlier inputs
 (card 0: the embeddings' at +369,152 to +492,032, the n-gram rows' at +534,016 to +656,896, the pool-table updates'
 and the small inputs'; card 3: the hop's slots at +43,520 to +174,080 and the same small copies). No pass reads another
-pass's copy: every other byte, the caches and recurrent states included, and every result are Miner Llama's.
+pass's copy. On card 8 also a few words of the radix top-k's candidate list just before its results (+10,086,912 to
++10,087,112), whose order its atomic gather decides afresh each run, as the pass test found ([layer_replay.md](layer_replay.md));
+the results themselves are the same. Every other byte, the caches and recurrent states included, and every result are
+Miner Llama's.
 
-**Left:** cuBLAS's orders for passes of 5 tokens and more (a prompt fed in longer micro-batches, as the v5 preset
-does), measured the same way; the rotating copies, if a fully clean comparison is wanted (each pass's list with its
-own copy, as the census has them).
+**Left:** the rotating copies, if a fully clean comparison is wanted (each pass's list with its own copy, as the
+census has them). cuBLAS's orders for 5 tokens and more: done (LA75, above and below).
+
+## Real inputs of larger passes (LA75)
+
+A census of Miner Llama's own run that dumps only the router's input and its logits: `run_census.sh` with
+`SNAP_MAX=1` (no buffer dumped) and peeks before every `topk_moe` (cuBLAS's logits) and every 1-column
+`mul_mat_vec_f` (from 9 tokens on the shared-expert gate, whose first operand is the router's input), card 0, the
+window from the warm-up's first hop send on:
+- **r16:** the preset's micro-batching without the draft or context checkpoints (`-ub 256`, the taper's pieces of 64),
+  a 91-token prompt: passes of 64 and 27 tokens;
+- **r17b:** `-ub 512 --ubatch-taper off`, a 430-token prompt: one pass.
+
+`tools/cublas_probe/router_real_check.py` pairs each layer's input with cuBLAS's logits, cuts the layer's
+`ffn_gate_inp` out of shard 1 and runs `router_sgemm_test` on a card in the order the table gives:
+
+| Census | Pass | Order | Routers bit for bit Miner Llama's |
+|---|---|---|---|
+| r16 | 64 tokens | 2 | 6 of 6 (layers 0 to 5) |
+| r16 | 27 tokens | 1 | 6 of 6 |
+| r17b | 430 tokens | 3 | 6 of 6 |
+
+With the reply's 4-token passes (order 0, above), every order is checked on Miner Llama's own inputs.
+
+**The replay with the order-taking kernel** (the reply test rebuilt, census r15, binary md5
+`f635a7668194fe9672d7465cde4b688d`, 881 s): every buffer of all nine cards bit for bit Miner Llama's after the
+prompt's first two passes, all 24 tokens Miner Llama's, card 8's results bit for bit the previous run's in all 24
+draws; the same comparisons otherwise, but for the order of the top-k's candidate list on card 8.
+
+**Not yet a whole larger pass on the port:** from 5 tokens on Miner Llama also sends its BF16 products to cuBLAS (in
+the 64-token pass card 0 converts the activations 48 times, `convert_unary_cont_vec4`, where the 4-token pass runs
+`mul_mat_vec_bf16_pascal`), and hands the hop over through host memory. A replay of such a pass needs those products'
+orders too (LA77), measured the same way.
+
+**Found on the way:** census r17 aborted in the server's warm-up: its 4.7 MB peeks at every `mul_mat_vec_f` read
+past the end of an allocation ("invalid argument"); r17b peeks only the 1-column instance the large passes use.

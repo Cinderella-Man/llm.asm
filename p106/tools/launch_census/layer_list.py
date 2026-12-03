@@ -24,11 +24,13 @@ cuBLAS's logits.
 With --own-router as well, the router check is the router itself: its output goes into the buffer the peek would
 fill (the top-k's input), and the peek is left out, so no byte of the replay comes from cuBLAS (QUEUES LA56).
 
-With --cublas-router instead (the router's drift): where cuBLAS computed the router (a pass of 4 tokens: cublasSgemm),
-the port's router_sgemm_tn (kernels_src/router_sgemm.cu, cuBLAS's own summation order, bit for bit; its cubin
-llmasm_router.sm_61.cubin in the --cubins folder) writes the buffer the peek would fill; where Miner Llama computed it
-with its own mul_mat_vec_f (1 to 3 tokens: one block an expert, the launch just before the peek), the peek is only left
-out, as that launch is in the list.
+With --cublas-router instead (the router's drift): where cuBLAS computed the router (passes of 4 tokens and more:
+cublasSgemm), the port's router_sgemm_tn (kernels_src/router_sgemm.cu, cuBLAS's own summation order, bit for bit; its
+cubin llmasm_router.sm_61.cubin in the --cubins folder) writes the buffer the peek would fill, in the order cuBLAS
+takes for the pass's tokens (CUBLAS_ORDERS, measured up to 512 tokens; the tokens are the top-k's row count); where
+Miner Llama computed it with its own mul_mat_vec_f (1 to 3 tokens: one block an expert, the launch just before the
+peek), the peek is only left out, as that launch is in the list. The router's input is the shared-expert gate's: its
+second operand, or from 9 tokens on its first (ggml runs the transposed vector product, the gate's weights second).
 
 A 2-D copy (cudaMemcpy2DAsync) is replayed row by row with the pitches, width and height the logger recorded after
 its usual columns; a log from before the logger recorded them needs --copy2d, which gives them for every 2-D copy of
@@ -53,6 +55,16 @@ from census_table import norm  # noqa: E402
 from elf_text import sections  # noqa: E402
 
 USER_LO, USER_HI = 0x100000000, 0x800000000000
+# cublasSgemm's summation order for Flash-Next's router (512 x n x 2,560) by the tokens n, router_sgemm_tn's order
+# argument (cuBLAS 12.9.2 on a P106, measured by tools/cublas_probe/router_sweep.cu, docs/router_order.md)
+CUBLAS_ORDERS = ((4, 0), (63, 1), (384, 2), (512, 3))
+
+
+def cublas_order(n):
+    for top, order in CUBLAS_ORDERS:
+        if n <= top:
+            return order
+    return None
 
 
 def main():
@@ -295,8 +307,12 @@ def main():
             line, name, g, b, smem, blob, rel = nxt[2]
             rx = {w: (r, d) for w, r, d in rel}
             shexp = lay_names.get(rx.get(0, (0, -1))[1]) if rx.get(0, (0,))[0] == -1 else None
+            xsrc = 8                                    # the operand that holds the activations
+            if cub and not re.match(r"blk\.\d+\.ffn_gate_inp_shexp\.weight$", shexp or ""):
+                shexp = lay_names.get(rx.get(8, (0, -1))[1]) if rx.get(8, (0,))[0] == -1 else None
+                xsrc = 0                                # from 9 tokens on: the transposed vector product
             m = re.match(r"blk\.(\d+)\.ffn_gate_inp_shexp\.weight$", shexp or "")
-            if not m or 8 not in rx:
+            if not m or xsrc not in rx:
                 bad.append(f"peek at {t}: the mul_mat_vec_f after it is not a shared-expert gate ({shexp})")
                 continue
             router = f"blk.{m.group(1)}.ffn_gate_inp.weight"
@@ -310,14 +326,17 @@ def main():
                 if prev and "mul_mat_vec_f" in prev[2][1] and prel.get(0) == (-1, lay_offs[router]):
                     drop.add(k)                                 # Miner Llama's own router, in the list
                     continue
+                tk = next((o for o in ops[k + 1:] if o[1] == "launch" and "topk_moe" in o[2][1]), None)
+                ntok = struct.unpack("<i", tk[2][5][32:36])[0] if tk else 0    # the top-k's rows: the tokens
                 mc = re.search(r"mul_mat_vec_fIffLi(\d+)E", name)
-                if not mc:
-                    bad.append(f"peek at {t}: the tokens of {name[:60]} not read")
+                order = cublas_order(ntok)
+                if not tk or order is None or (xsrc == 8 and (not mc or int(mc.group(1)) != ntok)):
+                    bad.append(f"peek at {t}: {ntok} tokens, no measured cuBLAS order or the gate's differ")
                     continue
-                cblob = bytes(24) + struct.pack("<iii", ne1, int(mc.group(1)), ne0)   # W, x, C, m, n, k
-                nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (16, x[0], x[1])]
-                extra.append((t - 2, "launch", (line, "router_sgemm_tn", ((ne1 + 15) // 16, 1, 1), (256, 1, 1), 0,
-                                                cblob, nrel)))
+                cblob = bytes(24) + struct.pack("<iiii", ne1, ntok, ne0, order)   # W, x, C, m, n, k, order
+                nrel = [(0, -1, lay_offs[router]), (8, rx[xsrc][0], rx[xsrc][1]), (16, x[0], x[1])]
+                grid = (ne1 + 15) // 16 if order == 0 else (ne1 * ntok + 255) // 256
+                extra.append((t - 2, "launch", (line, "router_sgemm_tn", (grid, 1, 1), (256, 1, 1), 0, cblob, nrel)))
                 drop.add(k)
             elif own:
                 nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (104, x[0], x[1])]

@@ -1,6 +1,6 @@
 // router_sgemm_test.cu - kernels_src/router_sgemm.cu on a card, against cuBLAS (sgemm_probe.cu's output) and the CPU
 // emulation (sum_order_emul.c): the same inputs, the outputs compared bit for bit by sum_order_emul cmp.
-//   router_sgemm_test <W.bin> <x.bin> <m> <n> <k> <out.bin>
+//   router_sgemm_test <W.bin> <x.bin> <m> <n> <k> <out.bin> [<order>: 0]
 #include "../../kernels_src/router_sgemm.cu"
 
 #include <cuda_runtime.h>
@@ -42,7 +42,9 @@ int main(int argc, char ** argv) {
     CK(cudaMemcpy(dW, W.data(), W.size() * 4, cudaMemcpyHostToDevice));
     CK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
     CK(cudaDeviceSynchronize());
-    router_sgemm_tn<<<(m + 15) / 16, 256>>>(dW, dx, dC, m, n, k);
+    const int order = argc > 7 ? atoi(argv[7]) : 0;
+    const unsigned grid = order == 0 ? (unsigned) ((m + 15) / 16) : (unsigned) (((long) m * n + 255) / 256);
+    router_sgemm_tn<<<grid, 256>>>(dW, dx, dC, m, n, k, order);
     CK(cudaGetLastError());
     CK(cudaDeviceSynchronize());
     CK(cudaMemcpy(C.data(), dC, C.size() * 4, cudaMemcpyDeviceToHost));

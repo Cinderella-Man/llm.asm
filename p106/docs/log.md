@@ -1306,3 +1306,35 @@ copies, which the port's middle-pass list does not rotate (no pass reads another
 **Did not work first:** `cublas_spy.c` (a preloaded `dlsym` wrapping the driver entry points cuBLAS asks for) saw no
 launch; `cupti_launches.c` got no callback; the first probe runs disagreed in 6 of 7,677 tests, from a `cudaMemcpy`
 of pageable memory that cuBLAS's non-blocking stream did not wait for (the probes now copy on that stream).
+
+## 2026-12-03 20:20–21:05: the router at every token count up to 512 (LA75)
+
+**What:** the v5 preset's micro-batches (up to 256 tokens, the taper's pieces of 64, the draft's 512) reach cuBLAS at
+any count from 4 to 512, and LA74's order held only up to 4 ([router_order.md](router_order.md), "More tokens").
+`tools/cublas_probe/router_sweep.cu` compares cuBLAS with the port's kernel at every count, in each order;
+`sum_order_probe.cu` measured the other orders; `kernels_src/router_sgemm.cu` takes an order argument;
+`layer_list.py --cublas-router` picks it from the pass's tokens (the top-k's row count, `CUBLAS_ORDERS`) and takes the
+router's input from the shared-expert gate's first operand from 9 tokens on; `router_real_check.py` checks the kernel
+on Miner Llama's own router inputs.
+
+**The orders:** 1 to 4 tokens order 0 (LA74); 5 to 63 order 1 (8 lanes of 4 positions in a row every 32, a chain each,
+then a tree of the lanes); 64 to 384 order 2 (5 slices of 512, a chain each, added in turn); 385 to 512 order 3 (one
+chain). Every chain: the first product rounded, then FMAs.
+
+**Test 1, every count** (`router_sweep.cu` on rig 1, two random inputs): at each of the 512 counts exactly one order
+matches every output bit for bit, the same map on both inputs; 134,479,872 outputs, none different. **PASS.**
+
+**Test 2, Miner Llama's own inputs** (census r16: passes of 64 and 27 tokens; r17b: one of 430; card 0, peeks only):
+18 of 18 routers bit for bit Miner Llama's (orders 2, 1 and 3). **PASS.**
+
+**Test 3, the replay** (the reply test rebuilt with the order-taking kernel, census r15, md5
+`f635a7668194fe9672d7465cde4b688d`): every buffer of all nine cards bit for bit Miner Llama's after the prompt's
+first two passes, 24 of 24 tokens, card 8's results bit for bit LA74's run in all 24 draws. **PASS.**
+
+**Found:** from 5 tokens on Miner Llama also sends its BF16 products to cuBLAS (48 activation conversions a pass on
+card 0), so a whole larger pass on the port needs those orders too (LA77). LA74's entry missed one more difference
+after the later passes: on card 8 a few words of the radix top-k's candidate list, whose order changes from run to run
+(the pass test's finding); the results are the same.
+
+**Did not work first:** census r17 aborted in the warm-up (4.7 MB peeks at every `mul_mat_vec_f` read past an
+allocation); r17b peeks only the 1-column instance.
