@@ -30,5 +30,13 @@ template's parser, to the recorded content, reasoning and tool calls in all 334 
 pins the reply format the port's parser must read; the rebuilt raw text is mine, so the exact whitespace the model
 emits is for the rig's raw outputs to confirm.
 
+**What the agent check sends (the port's server must take exactly this):** every request of the two recorded
+sessions has `model`, `messages`, `tools`, `stream: true` with `stream_options: {"include_usage": true}`,
+`max_tokens: 32768` and the preset's own sampling (`temperature 1`, `top_p 0.95`, `top_k 20`, `min_p 0`), and no
+`seed`, so Miner Llama draws a random seed per request: a token-for-token comparison with the port needs a seed added
+to the requests on both sides. Messages: one system, user turns, assistant turns sent back with their
+`reasoning_content` and `tool_calls` (which the template renders into later prompts), and tool results with
+`tool_call_id`.
+
 **What it does not cover yet:** the server's handling of a request's `reasoning_effort`, media content and response
 formats (none in the agent check), and streaming (partial parses while the reply grows).
