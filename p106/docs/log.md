@@ -255,3 +255,12 @@ and size), `ggml_types.inc` from Miner Llama's gguf-py by `tools/gen_ggml_types.
 **Tests:** `tests/gguf/check_gguf.sh`: a three-shard Flash-Next-like model and a one-file model with every value type,
 both written by gguf-py, read identically to gguf-py's reader; a missing shard and a wrong `split.no` refused. **PASS.**
 **What did not work at first:** arrays of 64-bit values were refused as nested arrays.
+
+## 2026-12-03 02:01–02:06: the n-gram table rows each token reads
+
+**What:** `00-engine/kernels/sm61/gp10x_ple.asm`, the host's share of Flash-Next's n-gram step: the 16 row indices
+a token reads from the table on the SSD, from Miner Llama's `token_rows`. Details: [ngram_rows.md](ngram_rows.md).
+
+**Tests:** `tests/ple/check_ple.sh`: 200,000 tokens, 3,399,382 rows identical to Miner Llama's function compiled as it
+is; a version without the end-of-sequence cut is refused. **PASS.** **What did not work at first:** the test harness's
+input buffer was smaller than the records, so it stopped early (enlarged).
