@@ -899,3 +899,18 @@ suspect).
 **Tests:** `check_fakerm.sh` (the hop alone on 2 and 3 fake cards: 181 source copies outside the clock, 621 chunks a
 card, each read from the buffer the card before wrote; the negative control without card 0's new bytes refused with
 "a run's output differs") **PASS**; on rig 2 every run's bytes checked, **PASS**, no kernel-log error.
+
+## 2026-12-03 10:13–10:25: every weight pointer of the census named
+
+**What:** `p106/tools/gguf_tensors.py` reads a GGUF's tensor table from the start of each shard; the census's
+`census_tensors.py` rebuilds Miner Llama's weight layout per card (the model code's creation order, 128-byte steps,
+quantized rows padded to 512 values) and checks it against every pointer in the census's parameter blocks.
+
+**Found:** an exact fit on all nine cards: every pointer into a card's weight buffer is a tensor's first byte (1,222
+tensors; 156 pointers on card 0 … 54 on card 8), each quantized kernel's type its tensor's type. `output.weight` is
+read through a struct parameter, `blk.1.ple_conv1d.weight` not at all in this census. The other pointer regions mapped
+by their users (the memory pool, the compute buffer, the caches, the recurrent states). So the port can replay
+Miner Llama's parameter blocks with its own base per region, once its loader uses the same layout (LA50).
+
+**Tests:** the tool exits 1 when any pointer into a weight buffer misses a tensor's start, and 2 for a census without
+parameter blocks (the first census, `r1`); on the parameter census it exits 0.

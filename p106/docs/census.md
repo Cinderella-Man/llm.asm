@@ -52,5 +52,45 @@ checks on the card), the bf16 products their row counts (320, 10,240, 48) and st
 DeltaNet kernels theirs. That is what the port's launches must be filled with (LA32). The raw log (device addresses
 of that run) stays with the run's records.
 
+**Where every weight pointer points (10:15, from that run's parameter blocks):** Miner Llama gives each card one
+VRAM buffer for its weights and lays the tensors out in the order the model code creates them
+(`src/models/qwen4exp.cpp`, `load_arch_tensors`: per layer the two hyper-connection mixers, the token mixer, the
+per-layer embedding block, then the router, the three expert tensors and the shared expert; card 8 starts with the
+output layer's four tensors), each at ggml-cuda's 128-byte alignment, quantized tensors padded to whole 512-value
+rows. `census_tensors.py` rebuilds that layout from the GGUF's tensor table (`p106/tools/gguf_tensors.py`, which
+reads only the start of each shard), finds each card's buffer base in the parameter blocks and checks every pointer:
+
+| | |
+|---|---|
+| tensors placed | 1,222 on the nine cards (157, 152, 151, 152, 126, 151, 127, 151 and 55), the two embedding tables on the host |
+| pointers into a card's weight buffer at a tensor's first byte | all of them, on every card (156 on card 0 … 54 on card 8); none elsewhere |
+| each quantized kernel's type against its tensor's | the same everywhere (`mul_mat_q<23>` on IQ4_XS, `<12>` on Q4_K, `<42>` on Q2_0, …) |
+| read through a struct parameter | `output.weight` (the head's kernel takes an argument struct) |
+| not read in this census | `blk.1.ple_conv1d.weight` (open: the per-layer embedding's convolution reads it some other way) |
+
+So a launch's parameter block from the census can be replayed by the port with its own base per card in place of
+Miner Llama's, if the port's loader lays the tensors out the same way (LA50; today's loader keeps file order at
+256-byte steps, the same cards but other offsets). The layout is in
+[tables/flash_next_v5_layout.tsv](tables/flash_next_v5_layout.tsv) (card, offset, bytes allocated, tensor, type) and
+the file's tensor table in [tables/flash_next_v5_tensors.tsv](tables/flash_next_v5_tensors.tsv). The pointers outside
+the weight buffers (the compute buffer, the caches and recurrent states, the host's hop and input buffers) are next
+(LA51).
+
+**The other pointers, a first map (card 0, by the kernels and parameters that use them):**
+
+| region | values, uses | read or written by | what it is |
+|---|---|---|---|
+| 3.0 MiB at the start of a 32 GiB reservation per card (card 1's 32 GiB above card 0's) | 12, 922 | `quantize_mmq_q8_1` (`vy`), `mul_mat_q` (`y`), flash attention's `dst_meta`, `VKQ_meta` | ggml-cuda's virtual-memory pool: quantized activations and attention scratch, reused within a pass |
+| 127.3 MiB | 135, 7,166 | `k_bin_bcast`, `cpy_scalar_contiguous`, the norms, every activation | the compute buffer (ggml's graph allocator) |
+| two 16-byte words | 2, 12 | `ggml_cuda_keepalive_kernel` | the keep-alive kernel's word (v5's `GGML_CUDA_KEEPALIVE`) |
+| two buffers | 2, 40 | `k_set_rows` (`dst`), `lightning_indexer` (`K`, `R`), `top_k_mask` | the indexer's key cache (layer 3, the card's attention layer) |
+| two buffers | 1 + 1, 38 | `rope_multi` (`dst`) and `k_set_rows` into them, flash attention's `K_ptr`, `V_ptr` | the attention layer's K and V cache |
+| 51.8 MiB | 11, 242 | `gdn_conv_f32` (`cache`, `tails`), `gated_delta_net_cuda` (`state`), `fill_kernel` | the five Gated DeltaNet layers' convolution and recurrent states |
+
+Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
+second pool reservation for the draft's context. For the replay each region gets the port's own base, the same
+offsets; the values that change from pass to pass (positions, token counts, the cache's fill) come from comparing the
+passes' blocks (LA51).
+
 Left for LA03: the time each launch takes (with `GGML_CUDA_PROFILE` or events), the per-layer outputs for a fixed
 greedy prompt, and the agent check's numbers on the rig for the bar.

@@ -18,7 +18,10 @@ From llama.cpp's tensor classes (`src/llama-arch.cpp`, `LLM_TENSOR_INFOS`), chec
 | `output*` (`output`, `output_hc_norm`, `output_hc_up`, `output_hc_down`, `output_screen`) | output layer | the output layer's card (card 8) |
 | `token_embd`, `per_layer_token_embd` (the n-gram table) | input layer | the host, read from the mapped file (llama.cpp keeps the input layer there) |
 
-Each card gets one VRAM allocation holding its tensors at 256-byte steps, in file order.
+Each card gets one VRAM allocation holding its tensors at 256-byte steps, in file order. Miner Llama's own buffers
+hold the same tensors in the model code's creation order at 128-byte steps with quantized rows padded to 512 values
+(found in the census's parameter blocks, [census.md](census.md)); laying them out that way (LA50) lets the port replay
+Miner Llama's launches with one base address per card.
 
 ## Upload
 
