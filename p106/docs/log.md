@@ -750,3 +750,14 @@ builds them with `llama_grammar_advance_stack`. Write-up: [grammar.md](grammar.m
 **Tests:** `check_gbnf.sh` (`--stacks`): 6,010 texts, 1,081 accepted with all 2,307 first stacks the same set as the
 fork's, 4,929 refused by both; six planted mistakes in all caught. **PASS.** **What did not work at first:** the
 harness took `--stacks` for a file name (its flag check jumped past the new case).
+
+## 2026-12-03 06:48–07:01: the grammar takes text in assembly, identical to the fork's
+
+**What:** `gbnf_accept_str` in `gp10x_gbnf.asm`: the fork's UTF-8 decoding across pieces and its character matching,
+as `llama_grammar_accept_str`. Write-up: [grammar.md](grammar.md), "Taking text".
+
+**Tests:** `check_gbnf.sh --accept`: 5,010 grammar-and-text tests (texts in pieces, cut inside characters, invalid
+bytes), 815 taken with all 7,769 stacks and the split state equal, 4,194 refused by both, 1 left out (the fork's own
+code does not finish it); eight planted mistakes in all caught; 1,691 instructions, none the Celeron lacks. **PASS.**
+**What did not work at first:** the split-character path went untested until texts came in pieces; one grammar and
+text make the fork's code run for minutes (the port stops at a full table), so the driver gives the fork 20 s a test.

@@ -13,7 +13,7 @@
 ;
 ; gbnf_parse(rdi = the text, NUL-terminated; rsi = struct GBNF below) -> rax = 0, or 1 a syntax error, 2 a table
 ; full, 3 an undefined rule, 4 a limit passed (n_rules is then 0; G_ERRPOS the position). The caller gives the
-; tables and their capacities (struct GBNF, 224 bytes).
+; tables and their capacities (struct GBNF, 248 bytes).
 ; ============================================================================
 bits 64
 default rel
@@ -63,6 +63,10 @@ default rel
 %define G_STACKS        200     ; the grammar's stacks (the same form)
 %define G_STACKS_CAP    208
 %define G_N_STACKS      216
+%define G_OLD           224     ; the stacks before a character (the same form)
+%define G_OLD_CAP       232
+%define G_PVALUE        240     ; u32: a character split across pieces: its bits so far (llama_partial_utf8.value)
+%define G_PREMAIN       244     ; i32: its bytes still to come (n_remain; -1 after an invalid byte)
 
 section .rodata
 s_root:     db "root"
@@ -1594,6 +1598,7 @@ gbnf_stacks:
     xor     eax, eax
     mov     [r15 + G_N_SPOOL], rax
     mov     [r15 + G_N_STACKS], rax
+    mov     [r15 + G_PVALUE], rax               ; (and G_PREMAIN: no character split)
     mov     r12d, [r15 + G_ROOT]                ; the root rule's alternates
     xor     r13d, r13d                          ; offset in it
 .alt:
@@ -1837,4 +1842,280 @@ advance_stack:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; ============================================================================ accepting text
+; gbnf_accept_str(rdi = struct GBNF with stacks, rsi = text, NUL-terminated) -> rax = 0, or 7 if no stack is left (the
+; fork throws), 2 a table full, 6 a stack left on a non-terminal. As llama_grammar_accept_str: the text decoded as
+; llama_grammar_decode_utf8 does it (continuing a character split across pieces; an invalid byte anywhere means no
+; character of this text is taken, and the split state becomes "invalid"), then each character taken in turn
+; (llama_grammar_accept: every stack whose top character element matches it loses that element, keeps the element
+; after it, and is advanced; stacks topped by a token element are dropped).
+global gbnf_accept_str
+
+section .rodata
+utf8_len:   db 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4
+
+section .bss
+alignb 8
+ac_cps:     resq 1                              ; where the decoded characters are (the scratch area)
+ac_ncp:     resq 1
+
+section .text
+gbnf_accept_str:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [err_rsp], rsp
+    mov     r15, rdi
+    call    decode_utf8_piece                   ; rsi = text -> characters in the scratch area
+    xor     r12d, r12d
+.c:
+    cmp     r12, [ac_ncp]
+    jae     .done
+    mov     rax, [ac_cps]
+    mov     ebx, [rax + r12 * 4]
+    call    accept_chr_all
+    inc     r12
+    jmp     .c
+.done:
+    xor     eax, eax
+    cmp     qword [r15 + G_N_STACKS], 0
+    jne     gbnf_ret
+    mov     eax, 7
+    jmp     gbnf_ret
+
+; rsi = text -> [ac_cps] / [ac_ncp] the characters to take, G_PVALUE / G_PREMAIN the split state after it
+decode_utf8_piece:
+    mov     rdi, [r15 + G_SCRATCH]
+    mov     [ac_cps], rdi
+    xor     r8d, r8d                            ; characters
+    mov     r9d, [r15 + G_PVALUE]               ; value
+    mov     r10d, [r15 + G_PREMAIN]             ; n_remain
+    mov     r11d, r10d                          ; as it came in
+.cont:                                          ; the rest of a split character
+    movzx   eax, byte [rsi]
+    test    eax, eax
+    jz      .contd
+    test    r10d, r10d
+    jle     .contd
+    mov     ecx, eax
+    shr     ecx, 6
+    cmp     ecx, 2
+    jne     .invalid
+    shl     r9d, 6
+    and     eax, 0x3f
+    add     r9d, eax
+    inc     rsi
+    dec     r10d
+    jmp     .cont
+.contd:
+    test    r11d, r11d
+    jle     .main
+    test    r10d, r10d
+    jnz     .main
+    call    .put
+.main:
+    movzx   eax, byte [rsi]
+    test    eax, eax
+    jz      .end
+    mov     ecx, eax
+    shr     ecx, 4
+    lea     rdx, [utf8_len]
+    movzx   r10d, byte [rdx + rcx]
+    dec     r10d                                ; n_remain
+    js      .invalid
+    mov     ecx, 7
+    sub     ecx, r10d
+    mov     edx, 1
+    shl     edx, cl
+    dec     edx
+    and     eax, edx
+    mov     r9d, eax
+    inc     rsi
+.more:
+    movzx   eax, byte [rsi]
+    test    eax, eax
+    jz      .md
+    test    r10d, r10d
+    jle     .md
+    shl     r9d, 6
+    and     eax, 0x3f
+    add     r9d, eax
+    inc     rsi
+    dec     r10d
+    jmp     .more
+.md:
+    test    r10d, r10d
+    jnz     .main
+    call    .put
+    jmp     .main
+.end:
+    mov     [ac_ncp], r8
+    mov     [r15 + G_PVALUE], r9d
+    mov     [r15 + G_PREMAIN], r10d
+    ret
+.invalid:                                       ; nothing of this text is taken
+    mov     qword [ac_ncp], 0
+    mov     dword [r15 + G_PVALUE], 0
+    mov     dword [r15 + G_PREMAIN], -1
+    ret
+.put:
+    mov     rax, r8
+    shl     rax, 2
+    add     rax, 4
+    mov     rcx, [r15 + G_SCRATCH_CAP]
+    shl     rcx, 3
+    cmp     rax, rcx
+    ja      capacity_error
+    mov     rax, [ac_cps]
+    mov     [rax + r8 * 4], r9d
+    inc     r8
+    ret
+
+; ebx = a character -> the grammar's stacks after it (llama_grammar_accept)
+accept_chr_all:
+    mov     rcx, [r15 + G_N_STACKS]             ; the stacks so far to the old list; the new list starts empty
+    cmp     rcx, [r15 + G_OLD_CAP]
+    ja      capacity_error
+    push    rcx
+    mov     rsi, [r15 + G_STACKS]
+    mov     rdi, [r15 + G_OLD]
+    rep     movsq
+    pop     rbp                                 ; how many
+    mov     qword [r15 + G_N_STACKS], 0
+    xor     r13d, r13d
+.s:
+    cmp     r13, rbp
+    jae     .r
+    mov     rax, [r15 + G_OLD]
+    mov     r14d, [rax + r13 * 8]               ; first entry
+    mov     ecx, [rax + r13 * 8 + 4]            ; length
+    test    ecx, ecx
+    jz      .n                                  ; an empty stack takes no character
+    lea     rdx, [r14 + rcx - 1]
+    mov     rax, [r15 + G_SPOOL]
+    mov     rdx, [rax + rdx * 8]                ; the top (rule | offset << 32)
+    push    rcx
+    push    rdx
+    mov     edi, edx
+    shr     rdx, 32
+    call    elem_at
+    pop     rdx
+    pop     rcx
+    cmp     eax, T_TOK
+    je      .n
+    cmp     eax, T_TOK_NOT
+    je      .n
+    call    match_char                          ; rdx = the top, ebx = the character -> eax = match, rdx = after
+    test    eax, eax
+    jz      .n
+    mov     r8, [r15 + G_N_SPOOL]               ; the new stack: without the top, then the element after it
+    push    r8
+    push    rdx
+    xor     r9d, r9d
+.cp:
+    lea     eax, [rcx - 1]
+    cmp     r9d, eax
+    jae     .cpd
+    mov     rax, [r15 + G_SPOOL]
+    lea     r10, [r14 + r9]
+    mov     rax, [rax + r10 * 8]
+    push    rcx
+    call    spool_push
+    pop     rcx
+    inc     r9d
+    jmp     .cp
+.cpd:
+    pop     rdx
+    mov     edi, edx
+    mov     r10, rdx
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .noafter
+    mov     rax, r10
+    call    spool_push
+.noafter:
+    pop     rax                                 ; its first entry
+    mov     rdx, [r15 + G_N_SPOOL]
+    sub     rdx, rax
+    call    advance_stack
+.n:
+    inc     r13
+    jmp     .s
+.r:
+    ret
+
+; rdx = a character element (rule | offset << 32), ebx = a character -> eax = 1 if it matches, rdx = the element after
+; the class (llama_grammar_match_char); keeps rcx, rbx
+match_char:
+    push    rcx
+    mov     r8, rdx
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    xor     r11d, r11d                          ; positive: CHAR or CHAR_ANY
+    cmp     eax, T_CHAR
+    je      .pos
+    cmp     eax, T_ANY
+    jne     .neg
+.pos:
+    mov     r11d, 1
+.neg:
+    xor     r10d, r10d                          ; found
+.l:
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at                             ; this element
+    mov     r9, rax
+    inc     edx
+    call    elem_at                             ; the next
+    cmp     eax, T_RNG
+    jne     .notrng
+    mov     rcx, r9
+    shr     rcx, 32                             ; low end
+    shr     rax, 32                             ; high end
+    cmp     ebx, ecx
+    jb      .adv2
+    cmp     ebx, eax
+    ja      .adv2
+    mov     r10d, 1
+.adv2:
+    mov     rax, 2
+    jmp     .adv
+.notrng:
+    cmp     r9d, T_ANY
+    jne     .exact
+    mov     r10d, 1
+    mov     rax, 1
+    jmp     .adv
+.exact:
+    mov     rcx, r9
+    shr     rcx, 32
+    cmp     ebx, ecx
+    jne     .adv1
+    mov     r10d, 1
+.adv1:
+    mov     rax, 1
+.adv:
+    shl     rax, 32
+    add     r8, rax
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_CHAR_ALT
+    je      .l
+    xor     eax, eax
+    cmp     r10d, r11d
+    sete    al
+    mov     rdx, r8
+    pop     rcx
     ret

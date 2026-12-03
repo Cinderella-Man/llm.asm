@@ -117,8 +117,27 @@ same elements; the set of stacks, not their order, decides what the grammar acce
 same as the fork's (its own `llama_grammar_advance_stack` on its own rules), 4,929 refused by both; a planted mistake
 (a stack losing the element after a reference) is caught. **PASS** (06:47).
 
-Next for the engine: the matcher (advance the stacks by a code point with partial UTF-8 across tokens, token
-elements by id, the one-token check, the full-row mask), against the fork's own code the same way.
+## Taking text (2026-12-03)
+
+`gbnf_accept_str` (same file) is the character half of the matcher, as the fork's `llama_grammar_accept_str`: the text
+decoded as `llama_grammar_decode_utf8` does it (a character split across pieces is continued from the saved state; an
+invalid byte anywhere means no character of that piece is taken and the state becomes "invalid"; continuation bytes
+inside a new character are not checked, as in the fork), then each character taken by every stack
+(`llama_grammar_accept` / `llama_grammar_match_char`: ranges, alternatives, negated classes, `.`; a stack topped by a
+token element is dropped), each result advanced as above; no stack left is a refusal.
+
+**Test:** `check_gbnf.sh --accept`: each test is a grammar and a text cut into up to four pieces at random bytes (so
+cuts fall inside multi-byte characters), made of the grammar's own literals, other characters, multi-byte characters
+cut short and invalid bytes; the fork's `llama_grammar_accept_str` takes the pieces in turn on its own rules and
+stacks. 5,010 tests: 815 with the text taken and all 7,769 resulting stacks and the split-character state equal,
+4,194 refused by both; one test is left out because the fork's own code does not finish it within 2 GiB and 20 s.
+Two planted mistakes are caught (a range's low end left out; a split character finished one byte early), eight in
+all. **PASS** (07:01). **What did not work at first:** with one piece per test the split-character path was never
+used, so the second mistake passed until texts were cut into pieces.
+
+Next for the engine: the token half (a token element matched by id, "opaque" tokens that the fork keeps from being
+matched as text, end-of-generation tokens), the one-token check and the full-row mask (`llama_grammar_reject_candidates`
+with partial characters), against the fork's own code the same way; then the sampler's use of it.
 
 **Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens

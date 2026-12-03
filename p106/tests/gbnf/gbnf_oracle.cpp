@@ -1,12 +1,15 @@
 // gbnf_oracle.cpp - Miner Llama's grammar parser (src/llama-grammar.cpp at the v5 build's commit, compiled as it is)
 // on GBNF texts: per text, "ok <n rules> root <id>" and each rule's elements ("<id>: t:v t:v ..."), or "error". The
 // reference for the port's parser (00-engine/kernels/sm61/gp10x_gbnf.asm, LA27).
-//   gbnf_oracle [--init | --stacks] <file>...  (no vocabulary: token references only by id, <[...]>)
+//   gbnf_oracle [--init | --stacks | --accept] <file>...  (no vocabulary: token references only by id, <[...]>)
 // --init: the rules after the fork's start-up up to its first stacks (llama_grammar_init_impl's own steps: the root
 // symbol required, the rules copied, llama_grammar_left_factor, llama_grammar_detect_left_recursion), or "error" when
 // it refuses the grammar. The fork's source is included whole so that its static functions are called as they are.
 // --stacks: also the first stacks, as llama_grammar_init_impl builds them (llama_grammar_advance_stack from each of
 // root's alternates), one line each: "s rule:offset ..." from the bottom.
+// --accept: the file is a grammar, a line "%%%%" and a text in pieces cut at byte 1, each taken by the fork's
+// llama_grammar_accept_str in turn:
+// "ok <stacks> partial <value> <n_remain>" and the stacks, or "reject" when it throws (no stack left).
 #include "llama-grammar.cpp"
 
 #include <cstdio>
@@ -17,7 +20,8 @@ void llama_log_internal(ggml_log_level, const char *, ...) {}   // the library's
 
 int main(int argc, char ** argv) {
     int a = 1;
-    const bool stacks_too = argc > 1 && std::string(argv[1]) == "--stacks";
+    const bool accept = argc > 1 && std::string(argv[1]) == "--accept";
+    const bool stacks_too = accept || (argc > 1 && std::string(argv[1]) == "--stacks");
     const bool init = stacks_too || (argc > 1 && std::string(argv[1]) == "--init");
     if (init) {
         a++;
@@ -26,7 +30,14 @@ int main(int argc, char ** argv) {
         std::ifstream f(argv[a], std::ios::binary);
         std::stringstream ss;
         ss << f.rdbuf();
-        const std::string src = ss.str();
+        std::string src = ss.str(), input;
+        if (accept) {
+            const size_t cut = src.find("\n%%%%\n");
+            if (cut != std::string::npos) {
+                input = src.substr(cut + 6);
+                src = src.substr(0, cut);
+            }
+        }
         llama_grammar_parser p(nullptr);
         FILE * err = stderr;
         stderr = fopen("/dev/null", "w");            // the parser prints its errors and the whole text there
@@ -71,16 +82,13 @@ int main(int argc, char ** argv) {
             }
             rules = &vec_rules;
         }
-        printf("ok %zu root %ld\n", rules->size(), it == p.symbol_ids.end() ? -1L : (long) it->second);
-        for (size_t i = 0; i < rules->size(); i++) {
-            printf("%zu:", i);
-            for (const auto & e : (*rules)[i]) {
-                printf(" %d:%u", (int) e.type, e.value);
-            }
-            printf("\n");
+        std::shared_ptr<const llama_grammar_rules> shared;
+        if (stacks_too) {                               // moved, as init_impl moves them: the stacks point into them
+            shared = std::make_shared<const llama_grammar_rules>(std::move(vec_rules));
+            rules = shared.get();
         }
+        llama_grammar_stacks stacks;
         if (stacks_too) {
-            llama_grammar_stacks stacks;
             const llama_grammar_element * pos = (*rules)[it->second].data();
             do {
                 llama_grammar_stack stack;
@@ -97,6 +105,36 @@ int main(int argc, char ** argv) {
                     break;
                 }
             } while (true);
+        }
+        if (accept) {
+            llama_grammar g { nullptr, shared, stacks, {}, false, false, "", {}, {}, {}, {} };
+            try {                                       // pieces cut at \x01, taken one after another
+                size_t at = 0;
+                while (true) {
+                    const size_t cut = input.find('\x01', at);
+                    llama_grammar_accept_str(g, input.substr(at, cut == std::string::npos ? std::string::npos : cut - at));
+                    if (cut == std::string::npos) {
+                        break;
+                    }
+                    at = cut + 1;
+                }
+            } catch (const std::exception &) {
+                printf("reject\n");
+                continue;
+            }
+            stacks = g.stacks;
+            printf("ok %zu partial %u %d\n", stacks.size(), g.partial_utf8.value, g.partial_utf8.n_remain);
+        } else {
+            printf("ok %zu root %ld\n", rules->size(), it == p.symbol_ids.end() ? -1L : (long) it->second);
+        }
+        for (size_t i = 0; i < rules->size() && !accept; i++) {
+            printf("%zu:", i);
+            for (const auto & e : (*rules)[i]) {
+                printf(" %d:%u", (int) e.type, e.value);
+            }
+            printf("\n");
+        }
+        if (stacks_too) {
             for (const auto & st : stacks) {
                 printf("s");
                 for (const auto * e : st) {

@@ -2,7 +2,8 @@
 # The port's GBNF parser and grammar start-up (00-engine/kernels/sm61/gp10x_gbnf.asm) against the fork's own
 # (src/llama-grammar.cpp, compiled as it is: gbnf_oracle.cpp) on the agent check's grammar, llama.cpp's sample grammars,
 # random grammars and random edits: the rules as parsed, after the start-up (left factoring, the left-recursion check)
-# and the first stacks; controls: six deliberate mistakes in the port must each be caught. In the build image:
+# the first stacks, and texts taken by the grammar (UTF-8 across pieces, characters matched); controls: eight
+# deliberate mistakes in the port must each be caught. In the build image:
 #   LLAMA_TREE=<the fork's sources with src/llama-grammar.cpp> p106/tests/gbnf/check_gbnf.sh
 set -u
 root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -20,6 +21,7 @@ files="p106/tests/grammar/flash_next_agent_tools.gbnf $d/samples/*.gbnf"
 python3 -I $d/gbnf_test.py "$tmp/harness" "$tmp/oracle" 6000 1 $files || fail=1
 python3 -I $d/gbnf_test.py --init "$tmp/harness" "$tmp/oracle" 6000 3 $files || fail=1
 python3 -I $d/gbnf_test.py --stacks "$tmp/harness" "$tmp/oracle" 6000 5 $files || fail=1
+python3 -I $d/gbnf_test.py --accept "$tmp/harness" "$tmp/oracle" 3000 7 $files || fail=1
 control() { # <name> <perl substitution> [--init]
     perl -0pe "$2" 00-engine/kernels/sm61/gp10x_gbnf.asm > "$tmp/mut.asm"
     cmp -s "$tmp/mut.asm" 00-engine/kernels/sm61/gp10x_gbnf.asm && { echo "FAIL  control '$1' changed nothing"; fail=1; return; }
@@ -36,5 +38,7 @@ control "a group's repetition count from 0 symbols" 's/cmovnz  eax, r9d/nop/'
 control "left factoring follows references in its own new rules" 's/cmp     r12, \[lf_norig\]                     ; generated rules do not follow references\n    jae     \.unres/nop/' --init
 control "left recursion through a rule that may be empty not seen" 's/(    jne     \.kn\n\.stop:)/    jmp     .stop\n$1/' --init
 control "a stack loses the element after a rule reference" 's/(    cmp     eax, T_ALT\n    jbe     \.noafter)/    jmp     .noafter\n$1/' --stacks
+control "a character range's low end left out" 's/    cmp     ebx, ecx\n    jb      \.adv2/    cmp     ebx, ecx\n    jbe     .adv2/' --accept
+control "a character split across pieces finished without its last byte" 's/(\.contd:\n    test    r11d, r11d\n    jle     \.main\n    test    r10d, r10d\n    jnz     \.main)/.contd:\n    test    r11d, r11d\n    jle     .main\n    cmp     r10d, 1\n    ja      .main/' --accept
 rm -rf "$tmp"
 [ $fail = 0 ] && echo "gbnf: PASS" || { echo "gbnf: FAIL"; exit 1; }

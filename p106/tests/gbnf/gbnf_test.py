@@ -5,11 +5,14 @@ character, names, nested groups, *, +, ?, {m}, {m,}, {m,n} near and past the lim
 negation, comments, CR/LF line ends, undefined names), and random edits of the given files (characters deleted,
 inserted, swapped), which reach the refusals. Same lines for every text, or the first difference is printed.
 
-  gbnf_test.py [--init] <harness> <oracle> <n random> <seed> <grammar file>...
---init: after the start-up (the rules left-factored, left recursion refused).
+  gbnf_test.py [--init | --stacks | --accept] <harness> <oracle> <n random> <seed> <grammar file>...
+--init: after the start-up (the rules left-factored, left recursion refused); --stacks: and the first stacks;
+--accept: and the stacks after taking a text made of the grammar's own literals, other characters, multi-byte
+characters cut short and invalid bytes (or the refusal when no stack is left).
 """
 import os
 import random
+import re
 import resource
 import subprocess
 import sys
@@ -178,9 +181,32 @@ def cap_memory():
     resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))  # a runaway fails here, not on the host
 
 
-def run(prog, files):
+def make_input(r, gtext):
+    lits = []
+    for m in re.findall(r'"((?:[^"\\]|\\.)*)"', gtext):
+        lits.append(re.sub(r"\\(.)", lambda e: {"n": "\n", "t": "\t", "r": "\r"}.get(e.group(1), e.group(1)), m))
+    out = bytearray()
+    for _ in range(r.randint(0, 9)):
+        k = r.random()
+        if k < 0.6 and lits:
+            out += r.choice(lits).encode("utf-8", "replace")
+        elif k < 0.85:
+            out += r.choice(CHARS + ["\n", "<", "{", "\"", "0", "7"]).encode("utf-8")
+        elif k < 0.95:
+            out += bytes([r.choice([0x80, 0xbf, 0xc3, 0xe4, 0xf0, 0xff, 0xa9])])
+        else:
+            out += "é中😀".encode("utf-8")[:r.randint(1, 8)]
+    if out and r.random() < 0.15:
+        out = out[:-1]
+    for _ in range(r.randint(0, 3)):            # cut into pieces (byte 1), often inside a multi-byte character
+        i = r.randint(0, len(out))
+        out[i:i] = b"\x01"
+    return bytes(out)
+
+
+def run(prog, files, limit=120):
     try:
-        out = subprocess.run([prog] + MODE + files, capture_output=True, timeout=120, preexec_fn=cap_memory)
+        out = subprocess.run([prog] + MODE + files, capture_output=True, timeout=limit, preexec_fn=cap_memory)
     except subprocess.TimeoutExpired:
         return "timeout"
     return out.stdout.decode("utf-8", "replace")
@@ -190,18 +216,20 @@ def run_each(prog, files):
     """One run per file when a batch came back short: a file the program dies on gives the block ["died"]."""
     blocks = []
     for f in files:
-        b = split(run(prog, [f]))
-        blocks.append(b[0] if len(b) == 1 else ["died"])
+        b = split(run(prog, [f], 20))
+        blocks.append(b[0] if len(b) == 1 and not b[0][0].startswith("junk") else ["died"])
     return blocks
 
 
 def split(text):
     blocks, cur = [], None
     for line in text.splitlines():
-        if line.startswith(("ok ", "error", "capacity")):
+        if line.startswith(("ok ", "error", "capacity", "reject")):
             if cur is not None:
                 blocks.append(cur)
             cur = [line]
+        elif cur is None:
+            cur = ["junk: " + line[:80]]
         else:
             cur.append(line)
     if cur is not None:
@@ -212,7 +240,7 @@ def split(text):
 
 def main():
     args = sys.argv[1:]
-    if args and args[0] in ("--init", "--stacks"):
+    if args and args[0] in ("--init", "--stacks", "--accept"):
         MODE.append(args[0])
         args = args[1:]
     harness, oracle, n, seed = args[0], args[1], int(args[2]), int(args[3])
@@ -228,6 +256,14 @@ def main():
         else:
             texts.append(grammar(r).encode("utf-8"))
             names.append(f"random {i}")
+    if MODE == ["--accept"]:                    # a text for every grammar (the given ones get several)
+        extra = []
+        for k in range(len(given)):
+            for _ in range(200):
+                extra.append((texts[k], names[k]))
+        texts = [t + b"\n%%%%\n" + make_input(r, t.decode("utf-8", "replace")) for t in texts] + \
+                [t + b"\n%%%%\n" + make_input(r, t.decode("utf-8", "replace")) for t, _ in extra]
+        names = names + [nm + " (another text)" for _, nm in extra]
     with tempfile.TemporaryDirectory() as d:
         paths = []
         for i, t in enumerate(texts):
@@ -282,13 +318,19 @@ def main():
                 else:
                     err += 1
     what = {"--init": "started up (left-factored, left recursion refused)",
-            "--stacks": "started up with their first stacks"}.get(MODE[0] if MODE else "", "parsed")
-    print(f"ok    {len(texts)} grammar texts {what} the same: {ok} accepted ({rules} rules, every element equal), "
+            "--stacks": "started up with their first stacks",
+            "--accept": "and texts taken by the grammar"}.get(MODE[0] if MODE else "", "parsed")
+    detail = f"({rules} rules, every element equal)" if MODE != ["--accept"] else "(the text taken, stacks left)"
+    print(f"ok    {len(texts)} grammar texts {what} the same: {ok} accepted {detail}, "
           f"{err} refused by both ({len(given)} given files, {n} random and edited)")
     if MODE and MODE[0] == "--stacks":
         print(f"      {stacks} first stacks, the same set for every grammar")
+    if MODE and MODE[0] == "--accept":
+        print(f"      'accepted' = the text was taken with stacks left ({stacks} stacks after it, the same set, and the same "
+              f"split-character state); 'refused' includes texts that left no stack")
     if died:
-        print(f"      left out: {len(died)} texts the fork's own code could not finish within 2 GiB (texts {died[:5]})")
+        print(f"      left out: {len(died)} texts the fork's own code could not finish within 2 GiB and 20 s "
+              f"(texts {died[:5]})")
     if MODE == ["--init"]:
         print(f"      of those, {factored} left-factored (rules added) and {refused_at_start} parsed but refused at start-up "
               f"(left recursion or rules chained too deep)")

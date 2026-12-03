@@ -3,12 +3,13 @@
 ; per file "ok <n rules> root <id>" and "<id>: type:value ..." per rule, or "error" ("capacity" when a table of this
 ; harness is full, which the fork would not refuse).
 ;   gbnf_harness [--init | --stacks] <file>...   (--init: after gbnf_init, the start-up; --stacks: and the first
-;   stacks, one line each: "s rule:offset ...", bottom first)
+;   stacks, one line each: "s rule:offset ...", bottom first; --accept: the file is a grammar, a line "%%%%" and a
+;   text in pieces cut at byte 1; the stacks after taking them one after another ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
 ; ============================================================================
 bits 64
 default rel
 
-extern gbnf_parse, gbnf_init, gbnf_stacks
+extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str
 
 %define CAP_ELEMS   (4 << 20)
 %define CAP_RULES   (1 << 20)
@@ -25,10 +26,12 @@ s_ok:       db "ok ", 0
 s_root:     db " root ", 0
 s_error:    db "error", 10, 0
 s_cap:      db "capacity", 10, 0
+s_partial:  db " partial ", 0
+s_reject:   db "reject", 10, 0
 
 section .bss
 alignb 16
-g:          resb 224
+g:          resb 248
 elems:      resq CAP_ELEMS
 rules:      resq CAP_RULES
 syms:       resb 16 * CAP_SYMS
@@ -39,6 +42,8 @@ spool:      resq CAP_SPOOL
 todo:       resq CAP_SDESC
 seen:       resq CAP_SDESC
 stacks:     resq CAP_SDESC
+old:        resq CAP_SDESC
+input:      resq 1
 text:       resb CAP_TEXT + 1
 obuf:       resb 65536
 olen:       resq 1
@@ -147,6 +152,9 @@ _start:
     lea     rax, [stacks]
     mov     [rbx + 200], rax
     mov     qword [rbx + 208], CAP_SDESC
+    lea     rax, [old]
+    mov     [rbx + 224], rax
+    mov     qword [rbx + 232], CAP_SDESC
     mov     r12, [rsp]                          ; argc
     lea     r13, [rsp + 8]                      ; argv
     and     rsp, -16
@@ -164,8 +172,14 @@ _start:
     jmp     .file
 .st:
     cmp     dword [rax], '--st'
-    jne     .file
+    jne     .ac
     mov     byte [doinit], 2
+    inc     r14
+    jmp     .file
+.ac:
+    cmp     dword [rax], '--ac'
+    jne     .file
+    mov     byte [doinit], 3
     inc     r14
 .file:
     cmp     r14, r12
@@ -197,6 +211,28 @@ _start:
     mov     eax, 3
     mov     edi, ebp
     syscall
+    lea     rax, [text]                         ; --accept: the text after "\n%%%%\n"
+    lea     rdx, [rax + r15]
+    mov     [input], rdx                        ; (none: the empty string at the end)
+    cmp     byte [doinit], 3
+    jne     .split_done
+.split:
+    cmp     rax, rdx
+    jae     .split_done
+    cmp     byte [rax], 10
+    jne     .split_n
+    cmp     dword [rax + 1], '%%%%'
+    jne     .split_n
+    cmp     byte [rax + 5], 10
+    jne     .split_n
+    mov     byte [rax], 0
+    add     rax, 6
+    mov     [input], rax
+    jmp     .split_done
+.split_n:
+    inc     rax
+    jmp     .split
+.split_done:
     lea     rdi, [text]
     lea     rsi, [g]
     call    gbnf_parse
@@ -219,13 +255,76 @@ _start:
     mov     eax, [rootid]
     mov     [g + 128], eax
     cmp     byte [doinit], 2
-    jne     .print
+    jb      .print
     lea     rdi, [g]
     call    gbnf_stacks
     cmp     eax, 2
     je      .cap
     test    eax, eax
     jnz     .err
+    cmp     byte [doinit], 3
+    jne     .print
+.piece:                                         ; pieces cut at byte 1, one after another
+    mov     rax, [input]
+.pc:
+    cmp     byte [rax], 0
+    je      .plast
+    cmp     byte [rax], 1
+    je      .pcut
+    inc     rax
+    jmp     .pc
+.pcut:
+    mov     byte [rax], 0
+    inc     rax
+    push    rax
+    lea     rdi, [g]
+    mov     rsi, [input]
+    mov     [input], rax
+    call    gbnf_accept_str
+    pop     rdx
+    cmp     eax, 2
+    je      .cap
+    cmp     eax, 7
+    je      .rej
+    test    eax, eax
+    jnz     .err
+    jmp     .piece
+.plast:
+    lea     rdi, [g]
+    mov     rsi, [input]
+    call    gbnf_accept_str
+    cmp     eax, 2
+    je      .cap
+    cmp     eax, 7
+    je      .rej
+    test    eax, eax
+    jnz     .err
+    lea     rdi, [s_ok]                         ; ok <stacks> partial <value> <n_remain>
+    call    out_str
+    mov     rax, [g + 216]
+    call    out_u64
+    lea     rdi, [s_partial]
+    call    out_str
+    mov     eax, [g + 240]
+    call    out_u64
+    mov     al, ' '
+    call    out_ch
+    mov     eax, [g + 244]
+    test    eax, eax
+    jns     .pr
+    mov     al, '-'
+    call    out_ch
+    mov     eax, [g + 244]
+    neg     eax
+.pr:
+    call    out_u64
+    mov     al, 10
+    call    out_ch
+    jmp     .stk
+.rej:
+    lea     rdi, [s_reject]
+    call    out_str
+    jmp     .next
 .print:
     lea     rdi, [s_ok]
     call    out_str
@@ -278,7 +377,7 @@ _start:
     jmp     .rule
 .stk:                                           ; the stacks, one line each
     cmp     byte [doinit], 2
-    jne     .next2
+    jb      .next2
     xor     ebx, ebx
 .sl:
     cmp     rbx, [g + 216]
