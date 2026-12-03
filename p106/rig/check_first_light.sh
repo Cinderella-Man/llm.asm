@@ -33,6 +33,9 @@ if [ -n "${GGUFPY:-}" ]; then
     grep -q "all verified" "$tmp/m.txt" && grep -q "== 0 step(s) failed" "$tmp/m.txt" \
         && echo "ok    $(grep -m1 "all verified" "$tmp/m.txt" | sed 's/^ *//')" \
         || { echo "FAIL  the model step"; tail -n 20 "$tmp/m.txt"; fail=1; }
+    grep -q "ok: warm: " "$tmp/m.txt" \
+        && echo "ok    the table step ran on it ($(grep -m1 "ok: warm: " "$tmp/m.txt" | sed 's/^ *ok: //'))" \
+        || { echo "FAIL  the table step"; fail=1; }
 fi
 cp "$tmp/first_light.tar.gz" "$tmp/first_light.tar.gz.md5" "${KIT_OUT:-/tmp}/" 2>/dev/null
 rm -rf "$tmp"

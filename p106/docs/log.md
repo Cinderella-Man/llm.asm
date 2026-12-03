@@ -509,3 +509,14 @@ block's thread-instructions per clock per SM); in the first-light kit. Details:
 **Tests:** `bench/check_timing.sh` with `check_ttiming.py`: every chain read back as intended; the hazard and
 dual-issue checkers find nothing; the fixed-latency kernels made one dependent chain draw 1,785 findings (the
 control); 10 launches on the fake driver. **PASS.**
+
+## 2026-12-03 04:48–04:51: the kit's model step checked with the table bench
+
+**What:** the loader check's synthetic model (`tests/load/load_test.py`) now carries small, consistent
+`qwen4exp.ple.*` hash constants (16 heads, every row inside its 64-row table), so the first-light kit's model step
+(`MODEL=...`) runs both the load and `table_reads` on it in `rig/check_first_light.sh`, which now names both.
+
+**Tests:** `check_first_light.sh` with `GGUFPY`: the model loaded on 9 fake cards and read back, the table step ran;
+`check_load.sh` still passes with its controls. **PASS.** **What did not work at first:** adding `table_reads` to the
+model step would have failed the suite's kit check, since the synthetic model had no hash constants; and the runner
+prints only each step's matching line, which my first grep did not expect.

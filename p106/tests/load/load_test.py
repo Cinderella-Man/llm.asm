@@ -33,6 +33,17 @@ def add(w, rng, name, qtype, ne):
 def build(path, rng):
     w = gguf.GGUFWriter(path, "qwen4exp", split_max_tensors=60)
     w.add_uint32("qwen4exp.block_count", 48)
+    # the n-gram table's hash constants (Flash-Next's shape, small heads: every row inside the 64-row table), so the
+    # kit's table_reads step can run on this model too
+    w.add_uint32("qwen4exp.ple.ngram_size", 3)
+    w.add_uint32("qwen4exp.ple.heads_per_ngram", 8)
+    w.add_uint32("qwen4exp.ple.eos_token_id", 248044)
+    w.add_key_value("qwen4exp.ple.layer_multipliers", [rng.getrandbits(64) for _ in range(3)],
+                    gguf.GGUFValueType.ARRAY, sub_type=gguf.GGUFValueType.UINT64)
+    w.add_key_value("qwen4exp.ple.head_offsets", [4 * h for h in range(16)],
+                    gguf.GGUFValueType.ARRAY, sub_type=gguf.GGUFValueType.UINT64)
+    w.add_key_value("qwen4exp.ple.head_vocab_sizes", [3] * 16,
+                    gguf.GGUFValueType.ARRAY, sub_type=gguf.GGUFValueType.UINT64)
     add(w, rng, "token_embd.weight", Q.Q3_K, [2560, 32])
     add(w, rng, "per_layer_token_embd.weight", Q.IQ4_NL, [160, 64])
     for il in range(48):
