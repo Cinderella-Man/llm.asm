@@ -84,5 +84,5 @@ lists, the rotating input copies and the state carried between passes all work.
 
 **Left:** the drift, so the port's numbers follow Miner Llama's more closely (a router product that sums in cuBLAS's
 order, or Miner Llama sending the router to the same kernel the port uses); the input code in the test itself (the
-inputs come from files the desk tools wrote, `gp10x_inputs.asm` makes the same bytes); the reply's next tokens (the
-1-token passes and their list).
+inputs come from files the desk tools wrote, `gp10x_inputs.asm` makes the same bytes). The reply's next tokens are
+done: [reply.md](reply.md), all 24 of the request's tokens as Miner Llama's, the reply's inputs made at run time.

@@ -1237,3 +1237,40 @@ the token drawn is 760 "The", Miner Llama's; the two candidates left by top-p th
 **Did not work first:** r11's windows on cards 1 to 8 a pass early; r12's third window on card 0 at pass 8 (two
 4-token repeats a pass on card 0), which drew 25018 from a flat distribution until `prompt_inputs.py` learned to
 refuse a window outside its pass.
+
+## 2026-12-03 18:08–19:40: the whole reply on the port, 24 tokens as Miner Llama's (LA58)
+
+**What:** after the prompt's 16 passes, the reply's 1-token passes in a loop on the nine cards, each fed the token card
+8 drew in the pass before, until the request's 24 tokens ([reply.md](reply.md)):
+- `launch_log.c` takes up to six snapshot windows a card; census r15 has five: the prompt's first, second and last
+  pass and the reply's first and third 1-token pass (all 23 reply passes run the same launches, census r13);
+- the reply's inputs are made at run time by the port's input code in assembly from the tokens it draws: the token's
+  embedding and n-gram rows read from shards 1 and 3 and dequantized, positions, cache rows, pool ranges and the pool
+  tables' update (`gp10x_pass_small`), the sampler's draw (`gp10x_uniform`); `prompt_inputs.py --reply` names each
+  upload's kind and checks it in all 23 reply passes against Miner Llama's uploads;
+- `gp10x_reply_test` (`gen_reply_test.py`, `rig/build_reply.sh`): five lists a card, the prompt as the prompt test
+  runs it, then the reply loop; it writes each card's inputs of each reply pass to `reply_in/` (`reply_check.py`)
+  and prints each token beside Miner Llama's (`reply_table.py`: the draws, candidates and margins).
+
+**Test 1, the reply's input table** (`prompt_inputs.py --reply`, census r15): every upload of every reply pass is one
+the port makes, each byte for byte Miner Llama's in all 23 passes for Miner Llama's tokens (the embedding and n-gram
+rows on card 0, the positions, cache rows, pool ranges and pool tables' update on all nine cards, the draw on card 8),
+or the same 4 bytes in every pass (zeros). This also confirms Miner Llama's reply ids, taken from its tokenizer on the
+reply's text. **PASS.**
+
+**Test 2, the reply** (rig 1, the port's own router, binary md5 `76cfa818470f6f882f2a59e74501ef3c`, 883 s):
+**all 24 tokens Miner Llama's**, "The user wants a short Python function that adds two numbers. This is simple. I'll
+provide a concise function and a". A second run (md5 `44a329112fe9e308b0ad8dcb8b430b60`, the token's line printed
+after card 8's results; 891 s): the same 24 tokens, card 8's results bit for bit the first run's in all 24 draws.
+**PASS.**
+
+**Test 3, the port's run-time inputs** (`reply_check.py`): 207 of 207 card-passes byte for byte Miner Llama's
+uploads. **PASS.**
+
+**Found:** the drawn token's logit is 0.2845 below Miner Llama's after the reply's first pass and 0.2280 below after
+its third (the router's last-bit drift), but no draw fell within the drift of a boundary between candidates: the
+closest was 0.0029 away (token 13, the port's 0.9414 for " This" against the draw 0.938553).
+
+**Did not work first:** census r14 stopped at `run_census.sh`'s 600-second limit on the request (five windows of
+dumps), in the reply's first pass, now `REQ_TIMEOUT`; the test's token line printed inside card 8's first result line
+(run 1; fixed for run 2); `check_isa.py` read labels `.k1` to `.k6` as AVX-512 mask registers.

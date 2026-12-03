@@ -38,7 +38,7 @@ def main():
     n_prompt = len(json.load(open(os.path.join(run, "prompt_tokens.json")))["tokens"])
     port, ml = [], []
     for ln in open(out, encoding="utf-8", errors="replace"):
-        m = re.match(r"reply token (\d+): the port (\d+), Miner Llama (\d+)", ln)
+        m = re.search(r"reply token (\d+): the port (\d+), Miner Llama (\d+)", ln)
         if m:
             port.append(int(m.group(2)))
             ml.append(int(m.group(3)))

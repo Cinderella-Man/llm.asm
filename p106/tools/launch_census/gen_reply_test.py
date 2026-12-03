@@ -322,18 +322,16 @@ sub(""".card_results:
     mov     qword [res_i], 0
     mov     rbx, [cur_rec + CR_RESULTS]         ; the card's results to the host: region, delta, bytes
 """)
-sub("""    mov     rsi, rax
-    mov     rdi, [stage]
-    mov     rdx, [rbx + 16]
-    call    gpu_dma_copy
-    xor     r13d, r13d
-.res_w:
-""", """    mov     rsi, rax
-    mov     rdi, [stage]
-    mov     rdx, [rbx + 16]
-    call    gpu_dma_copy
-    cmp     qword [res_i], 0                    ; card 8's first result, 4 bytes: the token drawn
-    jne     .res_tok_done
+sub(""".res_end:
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    add     rbx, 24
+    jmp     .res
+""", """.res_end:
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    cmp     qword [res_i], 0                    ; card 8's first result, 4 bytes (still in the staging buffer):
+    jne     .res_tok_done                       ; the token drawn
     cmp     qword [rbx + 16], 4
     jne     .res_tok_done
     cmp     qword [cur_k], N_CARDS - 1
@@ -341,8 +339,8 @@ sub("""    mov     rsi, rax
     call    reply_token
 .res_tok_done:
     inc     qword [res_i]
-    xor     r13d, r13d
-.res_w:
+    add     rbx, 24
+    jmp     .res
 """)
 # the passes: the prompt's, then the reply's
 sub(""".pass_next:

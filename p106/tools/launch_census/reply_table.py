@@ -3,7 +3,8 @@
 candidates top-p left with their logits and probabilities), the sampler's draw (the k-th of the request's
 std::mt19937, pass_bookkeeping.sampler_draws) and Miner Llama's token at the same place, spelled with the model's
 vocabulary. Shows where the port's reply parts from Miner Llama's and why: the draw falls in another candidate's
-share of the cumulative probability.
+share of the cumulative probability. The margin: how far the draw is from the nearest boundary between candidates
+that would change the token (none with one candidate).
 
   reply_table.py <the test's output> <first GGUF shard or its first bytes> [<seed>: 42]
 
@@ -29,19 +30,26 @@ def main():
     out, head = sys.argv[1], sys.argv[2]
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else 42
     res, toks = [], []
-    for ln in open(out, encoding="utf-8", errors="replace"):
-        m = re.match(r"card 8's result to the host, (\d+) bytes: (.*)", ln)
-        if m:
-            res.append((int(m.group(1)), [int(x, 16) for x in m.group(2).split()]))
-        m = re.match(r"reply token (\d+): the port (\d+), Miner Llama (\d+)", ln)
+    want = 0                                    # words still to come for the last result (the test prints the
+    for ln in open(out, encoding="utf-8", errors="replace"):   # token's line inside the first result's)
+        m = re.search(r"reply token (\d+): the port (\d+), Miner Llama (\d+)", ln)
         if m:
             toks.append((int(m.group(2)), int(m.group(3))))
+        m = re.match(r"card 8's result to the host, (\d+) bytes: (.*)", ln)
+        if m:
+            res.append((int(m.group(1)), []))
+            want = int(m.group(1)) // 4
+            ln = m.group(2)
+        if want:
+            words = [int(x, 16) for x in re.findall(r"0x[0-9a-f]+", ln)][:want]
+            res[-1][1].extend(words)
+            want -= len(words)
     voc = vocab(head)
     sp = lambda t: voc[t].replace("Ġ", " ").replace("Ċ", "\\n") if 0 <= t < len(voc) else f"<{t}>"
     draws = pb.sampler_draws(seed, len(toks))
     groups = [res[i:i + 4] for i in range(0, len(res), 4)]
-    print("| # | Draw | The port's candidates (probability) | The port's token | Miner Llama's | |")
-    print("|---|---|---|---|---|---|")
+    print("| # | Draw | The port's candidates (probability) | The port's token | Margin | Miner Llama's | |")
+    print("|---|---|---|---|---|---|---|")
     for n, (g, (port, ml)) in enumerate(zip(groups, toks), 1):
         if [b for b, _ in g] != [4, 80, 80, 80]:
             raise SystemExit(f"reply token {n}: card 8's results are {[b for b, _ in g]} bytes, not 4, 80, 80, 80")
@@ -52,7 +60,13 @@ def main():
         cands = [(ids[i], probs[i], lg[i]) for i in range(20) if lg[i] != float("-inf")]
         c = ", ".join(f"{i} \"{sp(i)}\" {p:.4f}" for i, p, _ in cands)
         mark = "same" if port == ml else "**differs**"
-        print(f"| {n} | {float(draws[n - 1]):.6f} | {c} | {port} \"{sp(port)}\" | {ml} \"{sp(ml)}\" | {mark} |")
+        cum, edges = 0.0, []
+        for _, p, _ in cands[:-1]:
+            cum += p
+            edges.append(cum)                               # the boundaries between candidates
+        d = float(draws[n - 1])
+        margin = f"{min(abs(d - e) for e in edges):.4f}" if edges else "none"
+        print(f"| {n} | {d:.6f} | {c} | {port} \"{sp(port)}\" | {margin} | {ml} \"{sp(ml)}\" | {mark} |")
         if tok != port:
             raise SystemExit(f"reply token {n}: card 8's first result {tok}, the test's line says {port}")
     agree = next((i for i, (a, b) in enumerate(toks) if a != b), len(toks))

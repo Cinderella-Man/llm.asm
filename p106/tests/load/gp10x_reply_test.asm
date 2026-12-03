@@ -1266,15 +1266,6 @@ _start:
     mov     rdi, [stage]
     mov     rdx, [rbx + 16]
     call    gpu_dma_copy
-    cmp     qword [res_i], 0                    ; card 8's first result, 4 bytes: the token drawn
-    jne     .res_tok_done
-    cmp     qword [rbx + 16], 4
-    jne     .res_tok_done
-    cmp     qword [cur_k], N_CARDS - 1
-    jne     .res_tok_done
-    call    reply_token
-.res_tok_done:
-    inc     qword [res_i]
     xor     r13d, r13d
 .res_w:
     lea     rax, [r13 * 4 + 4]
@@ -1290,6 +1281,15 @@ _start:
 .res_end:
     lea     rdi, [s_nl]
     call    sys_write_str
+    cmp     qword [res_i], 0                    ; card 8's first result, 4 bytes (still in the staging buffer):
+    jne     .res_tok_done                       ; the token drawn
+    cmp     qword [rbx + 16], 4
+    jne     .res_tok_done
+    cmp     qword [cur_k], N_CARDS - 1
+    jne     .res_tok_done
+    call    reply_token
+.res_tok_done:
+    inc     qword [res_i]
     add     rbx, 24
     jmp     .res
 .card_next:
