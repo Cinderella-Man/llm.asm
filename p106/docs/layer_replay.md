@@ -136,8 +136,9 @@ Miner Llama's reply in that run begins "The user wants a short Python function t
 - Cards 0 to 7: every buffer byte for byte Miner Llama's.
 - All eight hops: byte for byte Miner Llama's.
 - Card 8: 19 of its 20 buffers the same. One differs in 22 words, in two runs of 64 bytes: the radix top-k's candidate
-  list (16 token ids and their logits), whose order the kernel's atomic gather decides. Miner Llama's words there are
-  the same candidates; the port's first one is the 7th of Miner Llama's.
+  list (16 token ids and their logits). Miner Llama's words there are 16 candidate ids and their logits, and the
+  port's first id (0x2624) is Miner Llama's second: most likely the same candidates in another order, which the
+  kernel's atomic gather decides (still to be confirmed word by word).
 - Card 8's results to the host, which Miner Llama's server reads back, are the same: the top 20 candidates, their
   logits and probabilities, and the token drawn. **The token is 760, "The"**, drawn from two candidates left by top-p:
   "We" (0.692) and "The" (0.308). Miner Llama's reply begins with that token.

@@ -1175,8 +1175,8 @@ before and comparing them with Miner Llama's hop. `gguf_vocab.py` spells token i
 
 **Found:**
 - Cards 0 to 7 and all eight hops: byte for byte Miner Llama's.
-- Card 8: the same except 22 words of the radix top-k's candidate list, written in an order its atomic gather
-  decides.
+- Card 8: the same except 22 words of the radix top-k's candidate list; its first differing id is Miner Llama's
+  second, most likely the order its atomic gather decides (to be confirmed word by word).
 - The results Miner Llama's server reads back are the same, including the token drawn: 760, "The", the first word of
   Miner Llama's reply.
 
