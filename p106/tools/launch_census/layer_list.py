@@ -89,13 +89,37 @@ def main():
         raise SystemExit("the before and after dumps are not the same buffers")
     regs = sorted((addr, n) for addr, (n, _) in before.items())
     starts = [r[0] for r in regs]
-    # the card's weights: its largest allocation over the snapshot's limit
-    wbase, wsize = 0, 0
+    # the card's weights: of its allocations over the snapshot's limit (not dumped: the model's weights, on card 8 also
+    # the MTP draft's), the one the window's pointer parameters fall in most
+    bigs = []
     for ln in open(alog, encoding="utf-8"):
         f = ln.rstrip("\n").split("\t")
         if len(f) >= 6 and f[2] in ("cudaMalloc", "cuMemAlloc") and f[5] == "0" and int(f[1]) == card \
-                and int(f[4]) > maxb and int(f[4]) > wsize:
-            wbase, wsize = int(f[3], 16), int(f[4])
+                and int(f[4]) > maxb:
+            bigs.append((int(f[3], 16), int(f[4])))
+    kern0 = {}
+    for ln in open(table, encoding="utf-8", errors="replace"):
+        f = ln.rstrip("\n").split("\t")
+        if len(f) >= 4:
+            kern0.setdefault(norm(f[1]), fields(f[3]))
+    hits = collections.Counter()
+    for i, ln in enumerate(open(log, encoding="utf-8", errors="replace"), 1):
+        if i < first:
+            continue
+        if i > last:
+            break
+        f = ln.rstrip("\n").split("\t")
+        if len(f) < 9 or int(f[1]) != card:
+            continue
+        raw = bytes.fromhex(f[8])
+        for fname, ty, o, sz in kern0.get(norm(f[3]), []):
+            if "*" in ty and sz == 8 and o + 8 <= len(raw):
+                v = struct.unpack("<Q", raw[o:o + 8])[0]
+                for b, n in bigs:
+                    if b <= v < b + n:
+                        hits[(b, n)] += 1
+    wbase, wsize = max(hits, key=hits.get) if hits else (max(bigs, key=lambda x: x[1]) if bigs else (0, 0))
+    others = [(b, n) for b, n in bigs if (b, n) != (wbase, wsize) and hits[(b, n)]]
 
     def where(v):
         j = bisect.bisect_right(starts, v) - 1
@@ -392,6 +416,8 @@ def main():
           f"{len(kerns)} kernels from {len(mods)} cubins: {' '.join(mods)}")
     for k in skipped:
         print("  left out:", k)
+    for b, n in others:
+        bad.append(f"{hits[(b, n)]} pointers into a second big buffer ({n / 2 ** 20:.1f} MiB at {b:#x}), not loaded")
     for b in bad:
         print("  problem:", b)
     sys.exit(1 if bad else 0)
