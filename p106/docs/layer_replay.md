@@ -98,6 +98,25 @@ So the port can compute the router itself. Its expert weights will then differ f
 so a pass is no longer byte-identical after the first router; the experts chosen stay the same unless two of them are
 almost tied.
 
+## Cards 1, 2 and 3 (14:28–14:31, rig 1)
+
+**Census run r7** snapshotted three cards in one run.
+- Each window starts one launch after the card's hop receive of the first 4-token verify pass (`SNAP_SKIP=1`).
+- Each ends before the card's last launch of the pass, Miner Llama's clock keep-alive. That kernel spins on its own
+  stream while a card waits; the dumps are ordered on the pass's own stream, so it does not hold them up.
+- The dumps went to the rig's model disk, 4.7 GB.
+
+**The replays:** each card's replay loads only that card's weights. Every buffer came out byte for byte as Miner
+Llama's:
+
+| Card | Launches | Other operations | Buffers |
+|---|---|---|---|
+| 1 | 321 | 11 | 901.3 MiB |
+| 2 | 301 | 9 | 599.6 MiB |
+| 3 | 325 | 11 | 901.3 MiB |
+
+The weights loaded in 32.6, 32.8 and 32.9 s; each run took 52 to 60 s.
+
 ## What it shows, and what is next
 
 - Every kernel of the layer is deterministic and runs on the port exactly as under CUDA: 42 kernel instances. 16 of

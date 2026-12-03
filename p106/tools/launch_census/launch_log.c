@@ -112,7 +112,8 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
 
 // ---- the layer snapshot (SNAP_DIR) ----
 // Several cards in one run: SNAP_DEVS="1,2,3" with SNAP_FIRSTS="<spec>;<spec>;<spec>" and SNAP_LENS="321,301,325" (or
-// one SNAP_DEV / SNAP_FIRST / SNAP_LEN for all); SNAP_SKIP and SNAP_PEEK apply to every card. The dumps are ordered on
+// one SNAP_DEV / SNAP_FIRST / SNAP_LEN for all), SNAP_SKIPS="0,1,1" (or one SNAP_SKIP); SNAP_PEEK applies to every
+// card. The dumps are ordered on
 // the launch's own stream (cudaMemcpyAsync there, then that stream synchronized), so a kernel spinning on another
 // stream (Miner Llama's clock keep-alive) does not hold them up.
 struct buf { uint64_t a, n; int dev; };
@@ -204,7 +205,7 @@ static void snap_init(void) {
     const char * devs = (e = getenv("SNAP_DEVS")) ? e : ((e = getenv("SNAP_DEV")) ? e : "0");
     const char * firsts = (e = getenv("SNAP_FIRSTS")) ? e : getenv("SNAP_FIRST");
     const char * lens = (e = getenv("SNAP_LENS")) ? e : ((e = getenv("SNAP_LEN")) ? e : "1");
-    int skip = (e = getenv("SNAP_SKIP")) ? atoi(e) : 0;
+    const char * skips = (e = getenv("SNAP_SKIPS")) ? e : ((e = getenv("SNAP_SKIP")) ? e : "0");
     if ((e = getenv("SNAP_MAX"))) {
         snap_max = strtoull(e, NULL, 0);
     }
@@ -228,7 +229,8 @@ static void snap_init(void) {
             continue;
         }
         d->len = (nth_item(lens, ',', k, len, sizeof(len)) || nth_item(lens, ',', 0, len, sizeof(len))) ? atoi(len) : 1;
-        d->skip = skip;
+        char sk[32];
+        d->skip = (nth_item(skips, ',', k, sk, sizeof(sk)) || nth_item(skips, ',', 0, sk, sizeof(sk))) ? atoi(sk) : 0;
         d->left = -1;
         d->wait = -1;
         d->on = 1;

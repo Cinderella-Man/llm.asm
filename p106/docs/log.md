@@ -1156,3 +1156,13 @@ records 2-D copies' pitches). `layer_list.py --tensors` adds a router check befo
 
 **Tests:** on rig 1 the replay **PASS** (every buffer the same); no kernel-log error; the census run's server answered
 normally.
+
+## 2026-12-03 14:13–14:31: cards 1, 2 and 3 byte for byte too
+
+**What:** the snapshot takes several cards in one run, its dumps ordered on the pass's own stream (Miner Llama's
+clock keep-alive kernel spins on another), with a per-card trigger, length and skip; census run r7 snapshotted cards 1
+to 3. The layer replay inits and loads the window's own card.
+
+**Found:** every buffer of cards 1 (321 launches), 2 (301) and 3 (325) the same as Miner Llama's.
+
+**Tests:** on rig 1 three replays **PASS**; no kernel-log error.
