@@ -160,3 +160,20 @@ by the Pascal class headers, the QMD decoded by NVIDIA's macros as asked. Six ne
 
 **What did not work at first:** the checker's method list missed `clc1c0.h`'s methods (defined without parentheses);
 two control ids were guessed wrong in the checker (the fake itself takes them from NVIDIA's headers).
+
+## 2026-12-02 23:47 – 2026-12-03 01:16: the sm_61 hazard checker (the driver layer was done in between)
+
+**What:** `tools/sm61/sched.py` learns Pascal's scheduling rules from Miner Llama v5's compiler-scheduled sm_61 code
+(latencies per producer form and reader class, which opcodes are variable-latency, how much later each reader class
+reads its operands) and checks control words: fixed-latency distances, write and read barriers (counting, with
+`DEPBAR.LE`), in-order memory queues, timed variable-latency results, exclusive predicates. Committed rules:
+`tools/sm61/model/sched_rules.json.gz`. Details: [sm61_hazards.md](sm61_hazards.md).
+
+**Tests:** negative controls (one stall cycle removed, one barrier wait removed, one read-barrier wait removed on
+schedules the checker passed): 3,000 of 3,000 caught in each. False alarms on compiler output: 910 in 9,939,852
+instructions with all-code rules; 2,640 in 5,212,878 held-out instructions with half-code rules.
+
+**What did not work at first:** a barrier set twice before a wait looked like a hazard (barriers count); readers
+read operands at different times (pair latencies, store data apart from addresses); first-reader-only learning missed
+legal closer readers; every-reader learning with pairs overriding the producer's latency quadrupled held-out false
+alarms (10,731), fixed by letting a pair only lower a latency (2,640).
