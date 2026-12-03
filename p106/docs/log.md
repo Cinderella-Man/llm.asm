@@ -796,3 +796,21 @@ agree; one grammar (`item{2000}` taken as tokens) fills the port's fixed stack p
 whole parent (stacks thousands deep grow memory quadratically), where the fork's growable memory finishes: the driver
 now counts such tests apart, and the engine needs shared stacks (QUEUES LA36). **What did not work at first:** the
 token generator tripped over edited ranges such as `<[1-2-3]>`.
+
+## 2026-12-03 08:00–08:25: Flash-Next's own vocabulary and template: the tokenizer token for token, the prompts as the rig's
+
+**What:** with the quant machine open to this project, Flash-Next's own files there (no download): its
+vocabulary and chat template read from the first shard (`p106/tools/gguf_header.py`, the metadata alone as a
+vocabulary-only GGUF), Miner Llama's v5 `libllama` built CPU-only for a reference tokenizer
+(`p106/tests/bpe/tok_oracle.cpp`). Write-up: [pretokenizer.md](pretokenizer.md) and
+[prompt_oracle.md](prompt_oracle.md).
+
+**Found:** the 334 recorded agent-check requests rendered with Flash-Next's own template give 1,956,697 tokens, token
+for token the same in the port and in Miner Llama, and each request's count equals the real server's recorded count.
+The special tokens inferred last night were right for the tool calls (248058, 248059) and the thinking tags; the real
+list types the fill-in-the-middle tokens control and has 7 more (audio, speech); the tool-call grammar is unchanged.
+
+**Tests:** `tests/bpe/check_flashnext_tok.sh` (in the suite when given the vocabulary, prompts and reference ids):
+**PASS**, the control vocabulary differs on all 334; `check_grammar_oracle.sh` with the real special tokens and the
+real template: **PASS**. **What did not work at first:** the copied metadata kept the shard's `split.*` keys, so the
+loader looked for the other two files; they are now dropped from the copy.

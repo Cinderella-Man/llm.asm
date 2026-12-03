@@ -15,6 +15,13 @@ that request's parser (the format and PEG parser the template gives), and prints
 <request.json>...` prints what the chat layer hands the sampler (the tool-call grammar, laziness, triggers, preserved
 tokens): [grammar.md](grammar.md). No model is loaded and nothing is tokenized; the template comes from a file.
 
+**Flash-Next's own template (2026-12-03):** read from the release file's first shard (8,952 bytes). All 334 recorded
+requests render with it; their system prompt begins with the reasoning-effort line ("Reasoning effort is set to
+xhigh. …"), none equals the stock template's, and 277 of 333 consecutive prompts extend the earlier one up to its
+generation prompt, as with the stock one. Tokenized, every prompt has exactly the token count the real server recorded
+for that request ([pretokenizer.md](pretokenizer.md), "With Flash-Next's own vocabulary"). The template file is the
+model's, so it stays out of this repository; `CHAT_TEMPLATE` points the checks at it.
+
 **Which template:** Flash-Next's template is its GGUF's `tokenizer.chat_template`, not llama.cpp's stock Qwen3.5 one:
 the rig's server logs show a system prompt that begins with a reasoning-effort line and past replies with an empty
 think block. So the file must come from the first Swift shard (row LA44's step on the rig).

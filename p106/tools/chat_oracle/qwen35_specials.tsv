@@ -1,6 +1,6 @@
-# Flash-Next's control (3) and user-defined (4) tokens as the chat layer reads them: Qwen3's 26 added tokens in
-# their order from id 248044. <tool_call> 248058 and </tool_call> 248059 are confirmed by the grammar Miner Llama v5's
-# server logged (C1080 in `llms-on-crypto-mining-rigs`); the other ids are inferred from that order until the first shard is read (LA44).
+# Flash-Next's control (3) and user-defined (4) tokens as the chat layer reads them (common_peg_tokens), read from the
+# tokenizer of its GGUF (the maker's Swift GSQ-RCO Q2_0 and the release file pmix-q2-fast have the same tokenizer:
+# 248,320 tokens, 247,587 merges; p106/tools/gguf_header.py). Replaces the table inferred from Qwen3's order (2026-12-03).
 248044	3	<|endoftext|>
 248045	3	<|im_start|>
 248046	3	<|im_end|>
@@ -17,13 +17,20 @@
 248057	3	<|video_pad|>
 248058	4	<tool_call>
 248059	4	</tool_call>
-248060	4	<|fim_prefix|>
-248061	4	<|fim_middle|>
-248062	4	<|fim_suffix|>
-248063	4	<|fim_pad|>
-248064	4	<|repo_name|>
-248065	4	<|file_sep|>
+248060	3	<|fim_prefix|>
+248061	3	<|fim_middle|>
+248062	3	<|fim_suffix|>
+248063	3	<|fim_pad|>
+248064	3	<|repo_name|>
+248065	3	<|file_sep|>
 248066	4	<tool_response>
 248067	4	</tool_response>
 248068	4	<think>
 248069	4	</think>
+248070	3	<|audio_start|>
+248071	3	<|audio_end|>
+248072	3	<tts_pad>
+248073	3	<tts_text_bos>
+248074	3	<tts_text_eod>
+248075	3	<tts_text_bos_single>
+248076	3	<|audio_pad|>

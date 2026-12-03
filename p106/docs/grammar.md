@@ -23,8 +23,10 @@ itself logged on a rig, byte for byte (registry row C1080 of the public `llms-on
   tokens. The chat layer writes these when the vocabulary has `<tool_call>` and `</tool_call>` as single special
   tokens (it reads the vocabulary's control and user-defined tokens, `common_peg_tokens`); without them it spells
   the tags as text (65 rules of character automata). So the oracle takes the special tokens: `--specials
-  p106/tools/chat_oracle/qwen35_specials.tsv` (Qwen3's 26 added tokens from id 248044; the two tool-call ids are
-  confirmed by the server's grammar, the rest wait for the first Swift shard, LA44).
+  p106/tools/chat_oracle/qwen35_specials.tsv`, Flash-Next's 33 control and user-defined tokens read from its GGUF
+  (first inferred from Qwen3's order; the real list, read 08:07, confirmed the two tool-call ids, typed the
+  fill-in-the-middle tokens control and added 7 audio and speech tokens; the grammar is the same with either, and
+  with the stock or Flash-Next's own template).
 - **A call:** `<tool_call>`, a newline, one of `<function=read>`, `bash`, `edit`, `write` with their
   `<parameter=…>` blocks (required ones first, in the schema's order; numbers as JSON numbers; `edit`'s `edits` as
   a JSON array of `{"oldText": …, "newText": …}`; strings up to `\n</parameter>`, the `until-32` automaton, which also

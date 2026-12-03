@@ -91,6 +91,21 @@ rest; its chat path encodes message text without that step. **The port must toke
 | 20,000 prompt-like texts (generated text, Qwen3.5's 26 added tokens, near misses such as `<|im_end`, `<<think>>`, `< think>`, `<div>`, a 300-byte span without `>`, tool-call blocks) on the test vocabulary with Qwen3.5's added tokens: `encode_raw` against a transcription of llama.cpp's tokenize (partition, the fork's `qwen35` split, the merge loop) | all the same (56,388 special tokens cut out) |
 | for the record: the older test file's typing, its 290 `[PAD<n>]` fillers user-defined | 1,772 of 2,000 differ: `encode_raw` only finds `<…>` tokens; the fork's converter now types such fillers UNUSED, which llama.cpp skips too |
 
+## With Flash-Next's own vocabulary (2026-12-03, `p106/tests/bpe/check_flashnext_tok.sh`)
+
+Flash-Next's vocabulary, read from the first shard of its GGUF (`p106/tools/gguf_header.py` copies a shard's metadata
+into a vocabulary-only GGUF without its tensors): 248,320 tokens, 247,587 merges, pre-split `qwen35`, 33 special
+tokens (27 control, 6 user-defined: `<tool_call>` 248058, `</tool_call>` 248059, `<tool_response>`, `</tool_response>`,
+`<think>` 248068, `</think>` 248069), 243 unused fillers, BOS 248044 `<|endoftext|>`, EOS 248046 `<|im_end|>`. The
+maker's Swift GSQ-RCO Q2_0 and the release file (Swift Qwen3.8-Flash-Next Pascal Q2 GGUF) carry the same tokenizer,
+array for array.
+
+**Result:** the 334 recorded agent-check requests, rendered with Flash-Next's own chat template, tokenize to
+1,956,697 tokens, **token for token** what Miner Llama's own `libllama` (the v5 build, `tok_oracle.cpp`) gives. And
+for every one of the 334 requests the token count equals what the real server recorded for that request
+(`cache_n + prompt_n` in the two runs' proxy logs): the rendering and the tokenizer agree with the rig end to end.
+Control: the Qwen2 test vocabulary with Qwen3.5's added tokens gives different ids on all 334.
+
 ## Tokens back to text
 
 The server turns each generated token back into bytes before it streams them and looks for `<think>` and `<tool_call>`
