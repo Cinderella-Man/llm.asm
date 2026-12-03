@@ -382,3 +382,16 @@ kit and `check_all.sh`. Details: [instruction_timing.md](instruction_timing.md).
 **Tests:** `bench/check_timing.sh`: `nvdisasm` reads all 45 kernels as intended; the program launches all 45 on the fake
 driver (not run there). **PASS.** The learned IADD → IADD distance is 2 cycles, the others 6: for the card to settle.
 **What did not work at first:** the check sliced the kernels 1,024 bytes apart instead of 768.
+
+## 2026-12-03 03:12–03:18: the timing kernels cover 14 instructions (LA23)
+
+**What:** `gen_timing.py` now writes 210 kernels: counting chains for IADD, FFMA, XMAD, IDP.4A, ISCADD and FADD.FTZ,
+and identity steps paired with IADD for MOV, PRMT, SEL, IMNMX, LOP.OR, LOP3, BFE and SHL (the IADD counts only when
+the identity step's stall covered its latency). It writes the instruction names beside the kernels, and
+`sm61_timing.asm` reads them from there. Details: [instruction_timing.md](instruction_timing.md).
+
+**Tests:** `bench/check_timing.sh` checks both shapes through `nvdisasm` (every step at its stall, every paired IADD at
+15) and launches all 210 on the fake driver. **PASS.** **What did not work at first:** five operand choices fell
+outside the learned encoder's guards (unpredicated FADD, BFE of 32 bits, IMNMX with a large immediate, LOP3 LUT 0xF0,
+SHF.R.W by 0) and the assembler refused them; four were replaced by forms the encoder saw (FADD.FTZ, BFE of 31 bits,
+IMNMX of two registers, LUT 0x5E), SHF.R.W was dropped until it has a form of its own.

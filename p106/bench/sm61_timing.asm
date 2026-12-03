@@ -1,5 +1,7 @@
 ; ============================================================================
-; sm61_timing.asm - QUEUES LA23 on a card: the latency of IADD, FFMA and XMAD on the P106, measured by correctness.
+; sm61_timing.asm - QUEUES LA23 on a card: fixed-latency instructions' latencies on the P106, measured by correctness
+; (counting chains: IADD, FFMA, XMAD, IDP.4A, ISCADD, FADD.FTZ; identity steps paired with IADD: MOV, PRMT, SEL,
+; IMNMX, LOP, LOP3, BFE, SHL).
 ; Runs the timing kernels (p106/tools/sm61/gen_timing.py; linked in as timing_kernels/timing_table) one thread each
 ; on card 0: a chain of 48 dependent instructions at stall s gives the right result only when s >= the latency.
 ; Prints per instruction the results by stall and the smallest stall that is right ("<op> latency <n> cycles"), and
@@ -15,10 +17,9 @@ default rel
 extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64, g_gpu_cur, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
 extern gp10x_fill_qmd, gp10x_fill_cbuf0, gp10x_push_launch, gp10x_push_sem_release
-extern timing_kernels, timing_table, timing_count
+extern timing_kernels, timing_table, timing_count, timing_ops, timing_names
 
 section .rodata
-op_names:   db "IADD", 0, "FFMA", 0, "XMAD", 0
 s_lat:      db " latency ", 0
 s_cyc:      db " cycles; clock for the 48 at that stall: ", 0
 s_none:     db " no stall gave the right result", 10, 0
@@ -140,10 +141,12 @@ _start:
     ; per instruction (3), per stall (15): the result against the expected one
     xor     r12d, r12d                          ; instruction
 .op:
-    cmp     r12d, 3
+    cmp     r12, [timing_ops]
     jae     .done
-    lea     rdi, [op_names + r12 * 4]
-    add     rdi, r12                            ; names are 5 bytes apart
+    mov     rdi, r12
+    shl     rdi, 4
+    lea     rax, [timing_names]
+    add     rdi, rax                            ; 16 bytes a name
     call    sys_write_str
     mov     r14d, -1                            ; the first right stall's kernel
     xor     r13d, r13d                          ; stall - 1

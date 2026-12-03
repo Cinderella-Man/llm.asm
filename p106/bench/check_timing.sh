@@ -14,13 +14,16 @@ import subprocess, sys, re, os
 sys.path.insert(0, "p106/tools/sm61")
 import sass61
 raw = open(sys.argv[1], "rb").read()
-n = 45
+sys.path.insert(0, "p106/tools/sm61")
+import gen_timing
+ops = gen_timing.OPS
+n = 15 * len(ops)
 bad = 0
 for k in range(n):
     code = raw[k * 768: (k + 1) * 768]                  # 21 bundles (672 bytes), at 256-byte steps: 768 apart
     open("/tmp/k.bin", "wb").write(code[:672])
     txt = subprocess.run(["nvdisasm", "-b", "SM61", "-hex", "/tmp/k.bin"], capture_output=True, text=True).stdout
-    op = ["IADD", "FFMA", "XMAD"][k // 15]
+    name, oid, setup, step, want, pair = ops[k // 15]
     s = k % 15 + 1
     ins = re.findall(r"/\*[0-9a-f]{4}\*/\s+([A-Z][A-Z0-9_.]*)", txt)
     words = [int(w, 16) for w in re.findall(r"/\* (0x[0-9a-f]{16}) \*/", txt)]
@@ -28,12 +31,20 @@ for k in range(n):
     for b in range(0, len(words), 4):
         f, _ = sass61.ctrl_split(words[b])
         stalls += [sass61.ctrl_decode(x)["stall"] for x in f]
-    chain = [i for i, m in enumerate(ins) if m.split(".")[0] == op]
-    ok = len(chain) == 48 and all(stalls[i] == s for i in chain) and "EXIT" in ins
+    base = name.split(".")[0]
+    clocks = [i for i, m in enumerate(ins) if m.startswith("CS2R")]
+    lo, hi = (clocks[0], clocks[1]) if len(clocks) == 2 else (0, 0)    # the chain lies between the two clock reads
+    mine = [i for i, m in enumerate(ins) if lo < i < hi and m.split(".")[0] == base and (pair is None or base != "IADD")]
+    if pair is None:
+        ok = len(mine) == 48 and all(stalls[i] == s for i in mine)
+    else:
+        adds = [i for i, m in enumerate(ins) if lo < i < hi and m.split(".")[0] == "IADD"]
+        ok = len(mine) == 24 and len(adds) == 24 and all(stalls[i] == s for i in mine) and all(stalls[i] == 15 for i in adds)
+    ok = ok and "EXIT" in ins
     bad += not ok
     if not ok and bad < 4:
-        print("kernel", k, op, s, "chain", len(chain), "stalls", sorted(set(stalls[i] for i in chain)))
-print(f"nvdisasm reads all {n} kernels as intended: {'yes' if not bad else 'NO (%d differ)' % bad}")
+        print("kernel", k, name, s, "found", len(mine), sorted(set(ins)))
+print(f"nvdisasm reads all {n} kernels as intended ({len(ops)} instructions x 15 stalls): {'yes' if not bad else 'NO (%d differ)' % bad}")
 sys.exit(1 if bad else 0)
 PY
 python3 -I - <<'PY'
@@ -41,7 +52,8 @@ import gzip, json, sys
 sys.path.insert(0, "p106/tools/sm61")
 import sched
 rules = sched.load_rules("p106/tools/sm61/model/sched_rules.json.gz")
-for op, text in [("IADD", "IADD R0, R0, R1"), ("FFMA", "FFMA R0, R0, R1, R2"), ("XMAD", "XMAD R0, R0, R1, R2")]:
+for op, text in [("IADD", "IADD R0, R0, R1"), ("FFMA", "FFMA R0, R0, R1, R2"), ("XMAD", "XMAD R0, R0, R1, R2"),
+                 ("IDP", "IDP.4A.S8.S8 R0, R1, R2, R0"), ("ISCADD", "ISCADD R0, R0, R1, 0x0"), ("FADD.FTZ", "FADD.FTZ R0, R0, R1")]:
     print(f"the hazard checker's learned distance, {op} -> {op}: {sched.latency(rules, text, op)} cycles "
           f"(the least ptxas used; the card's own latency is what LA23 measures)")
 PY
@@ -60,7 +72,8 @@ set +e
 set -e
 cat "$tmp/t.txt"
 n=$(grep -c '"ev":"launch"' "$tmp/t.jsonl")
-[ "$rc" = 3 ] && [ "$n" = 45 ] && grep -q "nothing written" "$tmp/t.txt" \
-    && echo "timing: PASS (45 kernels launched on the fake driver, none run, as expected)" \
+want=$(python3 -I -c "import sys; sys.path.insert(0, 'p106/tools/sm61'); import gen_timing; print(15 * len(gen_timing.OPS))")
+[ "$rc" = 3 ] && [ "$n" = "$want" ] && grep -q "nothing written" "$tmp/t.txt" \
+    && echo "timing: PASS ($n kernels launched on the fake driver, none run, as expected)" \
     || { echo "timing: FAIL (exit $rc, $n launches)"; exit 1; }
 rm -rf "$tmp"
