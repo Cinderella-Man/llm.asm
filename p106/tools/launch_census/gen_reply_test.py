@@ -127,6 +127,7 @@ sub("hopbuf:     resb HOPBUF\n",
     "ple_raw:    resb PLE_NROWS * PLE_ROW + 64\n"
     "alignb 16\n"
     "ple_f:      resd PLE_NROWS * PLE_BLOCKS * 32\n"
+    "shift_cur:  resq 1                              ; LA76: this pass and card's copy and slot ranges, or 0\n"
     "rin_len:    resq 1\n"
     "rin_buf:    resb 65536                          ; a card's reply inputs, as uploaded, for reply_in/\n")
 
@@ -238,10 +239,67 @@ sub("""    call    load_card
     xor     r12d, r12d
 .pin:
 """, """    call    load_card
+    mov     qword [shift_cur], 0                ; LA76: a prompt pass's input copies and hop slot, as the census had them
+    mov     rax, [pass_k]
+    cmp     rax, N_PASS
+    jae     .shift_set
+    imul    rax, rax, N_CARDS
+    add     rax, [cur_k]
+    lea     rcx, [shift_tabs]
+    mov     rax, [rcx + rax * 8]
+    mov     [shift_cur], rax
+.shift_set:
     xor     r12d, r12d
     cmp     qword [pass_k], N_PASS
     jae     .rpin
 .pin:
+""")
+# LA76: every address the list names (inputs, launch pointers, copies, fills, the hop in) through reg_addr, moved from
+# the list's input copy or hop slot to this pass's
+sub("""reg_addr:
+    cmp     edi, -1
+    je      .w
+    cmp     edi, -2
+    je      .s
+    mov     rax, [cur_regva]
+    mov     rax, [rax + rdi * 8]
+    add     rax, rsi
+    ret
+""", """reg_addr:
+    cmp     edi, -1
+    je      .w
+    cmp     edi, -2
+    je      .s
+    push    rcx
+    push    rdx
+    mov     rcx, [shift_cur]                    ; LA76: an address in the list's input copy or hop slot moved to this
+    test    rcx, rcx                            ; pass's (shift_tabs: count, then region, from, to, shift)
+    jz      .noshift
+    mov     rdx, [rcx]
+    add     rcx, 8
+.shift:
+    test    rdx, rdx
+    jz      .noshift
+    movsxd  rax, edi
+    cmp     rax, [rcx]
+    jne     .shift_next
+    cmp     rsi, [rcx + 8]
+    jl      .shift_next
+    cmp     rsi, [rcx + 16]
+    jge     .shift_next
+    add     rsi, [rcx + 24]
+    jmp     .noshift
+.shift_next:
+    add     rcx, 32
+    dec     rdx
+    jmp     .shift
+.noshift:
+    pop     rdx
+    pop     rcx
+    mov     rax, [cur_regva]
+    mov     rax, [rax + rdi * 8]
+    add     rax, rsi
+    ret
 """)
 sub("""    inc     r12d
     jmp     .pin

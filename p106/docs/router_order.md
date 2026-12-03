@@ -132,7 +132,7 @@ the results themselves are the same. Every other byte, the caches and recurrent 
 Miner Llama's.
 
 **Left:** the rotating copies, if a fully clean comparison is wanted (each pass's list with its own copy, as the
-census has them). cuBLAS's orders for 5 tokens and more: done (LA75, above and below).
+census has them): done (LA76, below). cuBLAS's orders for 5 tokens and more: done (LA75, below).
 
 ## Real inputs of larger passes (LA75)
 
@@ -167,3 +167,26 @@ orders too (LA77), measured the same way.
 
 **Found on the way:** census r17 aborted in the server's warm-up: its 4.7 MB peeks at every `mul_mat_vec_f` read
 past the end of an allocation ("invalid argument"); r17b peeks only the 1-column instance the large passes use.
+
+## The rotating input copies (LA76)
+
+**What rotates** (census r15): in the prompt's 4-token passes each card's uploads go into one of four copies in turn
+(pass 0 the first, pass 1 the second, pass 2 the third, pass 3 the fourth, pass 4 the first again; the copies are
+40,960 bytes apart for the embeddings and the n-gram rows, 128 for the small inputs, 1,967,744 for the pool-table
+update), and on cards 1 to 8 the hop is received into one of four slots in turn (43,520 bytes apart; the send's source
+is fixed). The reply's 1-token passes use one copy and one slot throughout.
+
+**The fix:** `prompt_inputs.py --reply` writes per prompt pass and card the ranges of the list's copies and slot and
+how far that pass's lie from them (census r15: 730 ranges in all; none for the passes that run their own list);
+`gp10x_reply_test`'s `reg_addr`, through which every address of a list goes (the inputs, every launch's pointers, the
+copies and fills, the hop's bytes), moves an address in one of those ranges by the pass's shift.
+
+**Result** (rig 1, census r15, `--cublas-router`, binary md5 `7720cce684a929d449cfbab442208599`, 894 s): after
+every compared pass (the prompt's first, second and last, the reply's first and third) every buffer of cards 0 to 7,
+and every hop, byte for byte Miner Llama's; all 24 tokens Miner Llama's. On card 8 only 16, 30 and 16 words of the
+radix top-k's candidate list differ (+10,086,912 to +10,087,112, the same token ids in another order): its atomic
+gather orders them afresh in every run, Miner Llama's own included, so no replay can match them; the results drawn from
+it are the same.
+
+**Did not work first:** the first run stopped at the first pass (a file not found): the inputs had been written to a
+new folder the include names relative to the snapshot, and only r15's were on the rig (the same bytes; copied).

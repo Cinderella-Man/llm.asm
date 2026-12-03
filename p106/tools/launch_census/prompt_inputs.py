@@ -93,11 +93,17 @@ def main():
     for ln in open(os.path.join(run, "uploads", "index.tsv")):
         f = ln.rstrip("\n").split("\t")
         ups.setdefault(int(f[2]), []).append((int(f[1]), int(f[3], 16), int(f[4]), f[5]))
-    times, line_t = {}, [0]
+    times, line_t, recvs = {}, [0], {}
     for ln in open(os.path.join(run, "launches.tsv"), encoding="utf-8", errors="replace"):
         f = ln.split("\t", 2)
         times.setdefault(int(f[1]), []).append(int(f[0]))
         line_t.append(int(f[0]))                          # the time of each launch log line (from 1)
+        if reply and "k_hop_mb_recv" in f[2]:             # the hop's receive: its slot (hop_mb_args, at 40) and bytes
+            g = f[2].rstrip("\n").split("\t")
+            raw = bytes.fromhex(g[6]) if len(g) > 6 else b""
+            if len(raw) >= 56:
+                recvs.setdefault(int(f[1]), []).append((int(f[0]), struct.unpack("<Q", raw[40:48])[0],
+                                                         struct.unpack("<Q", raw[48:56])[0]))
     for k in times:
         times[k].sort()
 
@@ -210,6 +216,7 @@ def main():
               "    dd " + ", ".join(str(x) for x in list(voc) + [0] * (64 - len(voc))),
               "align 8"]
     report = {}
+    shifted = {}
     for k in sorted(regs):
         starts = [a for a, _ in regs[k]]
         # the card's upload groups: no launch of the card between two uploads of a group
@@ -241,6 +248,38 @@ def main():
                         pr[pp[0] - n_prompt] = grp
         if reply and sorted(pr) != list(range(n_reply)):
             raise SystemExit(f"card {k}: upload groups for reply passes {sorted(pr)}, not 0 to {n_reply - 1}")
+        # LA76: the server's rotating input copies and hop slots. Miner Llama uploads a prompt pass's inputs into one
+        # of four copies in turn and receives its hop into one of four slots; the test runs a pass with its list's
+        # (the first's, the second's or the last's), so per pass and card the ranges of the list's copies and slot
+        # and how far this pass's lie from them (reg_addr in gp10x_reply_test moves every address in a range).
+        # The reply's passes do not rotate (census r15).
+        if reply:
+            def region_of(a):
+                j = bisect.bisect_right(starts, a) - 1
+                return j if j >= 0 and a < regs[k][j][0] + regs[k][j][1] else None
+            rv = sorted(recvs.get(k, []))
+            i0 = sum(1 for r in rv if r[0] < line_t[wline[(k, 0)]]) - 1    # the first pass's receive: window 1's
+            for p in range(n_pass):
+                q = 0 if p == 0 else (1 if p < n_pass - 1 else n_pass - 1)
+                ents = []
+                for uq, up in zip(pg[q], pg[p]):
+                    j = region_of(uq[1])
+                    if uq[2] != up[2] or j is None or region_of(up[1]) != j:
+                        raise SystemExit(f"card {k}: pass {p}'s upload at {up[1]:#x} is not a copy of pass {q}'s")
+                    if up[1] != uq[1]:
+                        lo = uq[1] - regs[k][j][0]
+                        ents.append((j, lo, lo + uq[2], up[1] - uq[1]))
+                if rv and i0 >= 0 and len(rv) >= i0 + n_pass:
+                    (_, aq, nq), (_, ap, _) = rv[i0 + q], rv[i0 + p]
+                    j = region_of(aq)
+                    if j is None or region_of(ap) != j:
+                        raise SystemExit(f"card {k}: pass {p}'s hop slot {ap:#x} is not in the list's slot's buffer")
+                    if ap != aq:
+                        lo = aq - regs[k][j][0]
+                        ents.append((j, lo, lo + nq, ap - aq))
+                L.append(f"sh_p{p}_c{k}:                            ; LA76: count, then region, from, to, shift")
+                L.append(f"    dq {len(ents)}" + "".join(f", {a}, {b}, {c}, {d}" for a, b, c, d in ents))
+                shifted[(p, k)] = len(ents)
         for w, p_w in ((3, 0), (4, 2)) if reply else ():
             t = line_t[wline[(k, w)]]
             if not max(u[0] for u in pr[p_w]) < t < min(u[0] for u in pr[p_w + 1]):
@@ -324,9 +363,17 @@ def main():
                 if kind == K_CONST:
                     L.append(f"{sym}_k{e}: db " + ", ".join(str(x) for x in b))
             L.append("align 8")
+    if reply:
+        L.append("align 8")
+        L.append("shift_tabs:                             ; LA76: per prompt pass and card, its ranges (sh_p<p>_c<k>)")
+        for p in range(n_pass):
+            L.append("    dq " + ", ".join(f"sh_p{p}_c{k}" for k in sorted(regs)))
     with open(inc, "w", encoding="utf-8") as fo:
         fo.write("\n".join(L) + "\n")
     print(f"{n_prompt} prompt tokens, {n_pass} passes of 4" + (f"; {n_reply} reply passes of 1" if reply else ""))
+    if reply:
+        print(f"LA76: {sum(shifted.values())} copy and slot ranges moved in the prompt's passes; per card in pass 2: "
+              + ", ".join(str(shifted.get((2, k), 0)) for k in sorted(regs)))
     for (k, kind), ps in sorted(report.items(), key=lambda x: (x[0][0], str(x[0][1]))):
         ok = "the port's bytes = Miner Llama's" if not kind.startswith("from the census") else "NOT made by the port"
         if kind.startswith("reply, constant"):

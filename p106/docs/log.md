@@ -1338,3 +1338,18 @@ after the later passes: on card 8 a few words of the radix top-k's candidate lis
 
 **Did not work first:** census r17 aborted in the warm-up (4.7 MB peeks at every `mul_mat_vec_f` read past an
 allocation); r17b peeks only the 1-column instance.
+
+## 2026-12-03 21:05–21:40: the replay's input copies rotated as Miner Llama rotates them (LA76)
+
+**What:** Miner Llama uploads each 4-token prompt pass's inputs into one of four copies in turn and receives its hop
+into one of four slots; the reply test ran every middle pass with the second pass's list, so the other copies held
+other earlier inputs and the compare showed them. `prompt_inputs.py --reply` now writes per prompt pass and card the
+ranges of the list's copies and slot and the pass's shift (730 ranges in census r15); `gen_reply_test.py`'s
+`reg_addr` moves every address in a range ([router_order.md](router_order.md), "The rotating input copies").
+
+**Test** (rig 1, census r15, md5 `7720cce684a929d449cfbab442208599`, 894 s): after every compared pass every buffer of
+cards 0 to 7 and every hop byte for byte Miner Llama's, 24 of 24 tokens; on card 8 only 16, 30 and 16 words of the
+radix top-k's candidate list differ, an order Miner Llama's own runs do not repeat. **PASS** (but for that list).
+
+**Did not work first:** the first run's inputs were named in a folder only hermesBox had (the same bytes as r15's,
+copied to the rig).

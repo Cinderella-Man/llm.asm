@@ -330,6 +330,7 @@ emb_f:      resd EMB_BLOCKS * 256
 ple_raw:    resb PLE_NROWS * PLE_ROW + 64
 alignb 16
 ple_f:      resd PLE_NROWS * PLE_BLOCKS * 32
+shift_cur:  resq 1                              ; LA76: this pass and card's copy and slot ranges, or 0
 rin_len:    resq 1
 rin_buf:    resb 65536                          ; a card's reply inputs, as uploaded, for reply_in/
 path:       resb 1024
@@ -622,6 +623,16 @@ _start:
     add     rax, [cur_k]
     mov     [cur_r], rax
     call    load_card
+    mov     qword [shift_cur], 0                ; LA76: a prompt pass's input copies and hop slot, as the census had them
+    mov     rax, [pass_k]
+    cmp     rax, N_PASS
+    jae     .shift_set
+    imul    rax, rax, N_CARDS
+    add     rax, [cur_k]
+    lea     rcx, [shift_tabs]
+    mov     rax, [rcx + rax * 8]
+    mov     [shift_cur], rax
+.shift_set:
     xor     r12d, r12d
     cmp     qword [pass_k], N_PASS
     jae     .rpin
@@ -1807,6 +1818,32 @@ reg_addr:
     je      .w
     cmp     edi, -2
     je      .s
+    push    rcx
+    push    rdx
+    mov     rcx, [shift_cur]                    ; LA76: an address in the list's input copy or hop slot moved to this
+    test    rcx, rcx                            ; pass's (shift_tabs: count, then region, from, to, shift)
+    jz      .noshift
+    mov     rdx, [rcx]
+    add     rcx, 8
+.shift:
+    test    rdx, rdx
+    jz      .noshift
+    movsxd  rax, edi
+    cmp     rax, [rcx]
+    jne     .shift_next
+    cmp     rsi, [rcx + 8]
+    jl      .shift_next
+    cmp     rsi, [rcx + 16]
+    jge     .shift_next
+    add     rsi, [rcx + 24]
+    jmp     .noshift
+.shift_next:
+    add     rcx, 32
+    dec     rdx
+    jmp     .shift
+.noshift:
+    pop     rdx
+    pop     rcx
     mov     rax, [cur_regva]
     mov     rax, [rax + rdi * 8]
     add     rax, rsi
