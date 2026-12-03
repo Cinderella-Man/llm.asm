@@ -435,3 +435,15 @@ the hazard checker finds nothing; with the waits removed it finds 878 hazards (t
 driver. The kit's dry run passes with the new step. **PASS.** **What did not work at first:** my read-back looked for
 the final wait on the clock read while the kernel put it on the NOP before it (moved to the clock read), and stripping
 a predicate with `lstrip` also ate POPC's P.
+
+## 2026-12-03 03:51–04:11: dual issue in the hazard checker (LA24)
+
+**What:** `tools/sm61/dual.py` and `model/dual_rules.json`: which instruction pairs ptxas issues together (stall 0 with
+the yield bit), learned from Miner Llama v5's code, and a check for hand-written kernels (stall 0 unmarked, three in
+one issue, a pair ptxas never formed, a second that reads the first's result). Details:
+[sm61_hazards.md](sm61_hazards.md), "Dual issue".
+
+**Tests:** `tests/check_dual.sh`: held-out false alarms 46 in 5,212,878 instructions; four controls caught 3,000 of
+3,000 each; the committed rules pass all 9,939,852 instructions. **PASS.** **What did not work at first:** requiring the
+exact (first, second) pairs seen gave 6,197 held-out false alarms; any learned first beside any learned second gives
+46 and still catches every control. The check script first misread a two-word control name.

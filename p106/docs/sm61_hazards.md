@@ -101,3 +101,36 @@ python3 -I p106/tools/sm61/sched.py mutate rules.json listings out.json       # 
 The committed rules (`p106/tools/sm61/model/sched_rules.json.gz`) are learned from all 206 cubins. Measured
 latencies from a P106 (QUEUES row LA23) will replace learned ones where they differ: a learned minimum is what ptxas
 did, not necessarily what the hardware needs.
+
+## Dual issue (2026-12-03, `p106/tools/sm61/dual.py`)
+
+**Result:** the dual-issue rules learned from Miner Llama v5's code pass all of it (9,939,852 instructions, 0
+findings); learned on half the modules they raise 46 false alarms in the other half's 5,212,878 instructions, and catch
+12,000 of 12,000 broken pairs of four kinds.
+
+**What ptxas does.** A stall count of 0 with the yield bit set marks a pair that issues in one cycle; nvdisasm draws
+braces around exactly those (142,511 of 142,511 in the first 60 modules). In all 1,139,356 pairs of Miner Llama's code:
+the first is an arithmetic or logic operation (46 opcodes: FFMA, IADD, IDP, XMAD, LOP3, ISETP, MOV, HMUL2 ...), the
+second a memory, shuffle, conversion, special-function, barrier or control operation (24 units: shared, global and
+local memory, LDC, SHFL, MUFU, POPC, FLO, F2F, F2I, I2F, I2I, S2R, B2R, BAR, MEMBAR, DEPBAR, BRA, BRK, PBK, SSY, SYNC,
+RET, EXIT); a pair starts in any of a bundle's three slots, so it can span two bundles; the second never reads what the
+first writes and is never itself stall 0; stall 0 without the yield bit occurs only on NOPs. F2F and I2F appear on both
+sides.
+
+**The check** (`dual.py check <rules> <listings>`) flags: stall 0 without the mark (not a NOP); a pair with nothing
+after it; three in one issue; a pair whose first opcode or second unit ptxas never put in a pair; a second that reads
+the first's result. Pairs are allowed as any learned first with any learned second: requiring the exact pairs seen
+raised 6,197 held-out false alarms (a pair like ISET + POPC that the other half never showed), while the hardware's
+rule, as far as this code shows it, is one operation for the arithmetic pipes beside one for the others.
+
+| Test (`p106/tests/check_dual.sh`, in `check_all.sh`) | Result |
+|---|---|
+| learned on the even modules, checked on the odd (held out) | 46 false alarms in 5,212,878 instructions (all an HMUL2 first, which the even half never paired) |
+| control: the second of a pair made stall 0 too | caught 3,000 of 3,000 |
+| control: a pair's yield bit cleared | caught 3,000 of 3,000 |
+| control: the second rewritten to read the first's result | caught 3,000 of 3,000 |
+| control: two arithmetic operations made a pair | caught 3,000 of 3,000 |
+| the committed rules (`model/dual_rules.json`, from all modules) on all the code | 0 findings |
+
+Register-bank conflicts and the throughput of each pipe are not checked; they cost time, not correctness, and LA23's
+rig run and LA51's profiles are where they show.

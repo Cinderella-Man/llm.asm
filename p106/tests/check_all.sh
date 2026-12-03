@@ -48,5 +48,6 @@ check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-se
 check loader           "OGKM GGUFPY"         p106/tests/load/check_load.sh
 check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
 check hazards          "LISTINGS"            hazards
+check dual             "LISTINGS"            p106/tests/check_dual.sh
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]
