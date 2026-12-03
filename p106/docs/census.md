@@ -69,8 +69,8 @@ reads only the start of each shard), finds each card's buffer base in the parame
 | not read in this census | `blk.1.ple_conv1d.weight` (open: the per-layer embedding's convolution reads it some other way) |
 
 So a launch's parameter block from the census can be replayed by the port with its own base per card in place of
-Miner Llama's, if the port's loader lays the tensors out the same way (LA50; today's loader keeps file order at
-256-byte steps, the same cards but other offsets). The layout is in
+Miner Llama's, now that the port's loader lays the tensors out the same way (LA50: on rig 2 at 10:32 every one of the
+1,222 tensors landed at the census layout's card and offset, [loader.md](loader.md)). The layout is in
 [tables/flash_next_v5_layout.tsv](tables/flash_next_v5_layout.tsv) (card, offset, bytes allocated, tensor, type) and
 the file's tensor table in [tables/flash_next_v5_tensors.tsv](tables/flash_next_v5_tensors.tsv). The pointers outside
 the weight buffers (the compute buffer, the caches and recurrent states, the host's hop and input buffers) are next

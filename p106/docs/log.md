@@ -930,3 +930,17 @@ weights, laid out like the target's: its head, block 48, its nextn tensors).
 
 **Tests:** the replay tool exits 1 if any pointer parameter falls outside every region (0 on both passes); the draft
 layout puts all 17 of its pointers at a tensor's first byte.
+
+## 2026-12-03 10:20–10:33: the loader in Miner Llama's layout (LA50)
+
+**What:** `gp10x_load.asm` sorts each card's tensors into the model code's creation order (a table of the per-layer
+names), places them at 128-byte steps with ggml-cuda's row padding after quantized tensors, and zeroes each padding by
+a copy from a block of zeros; the load test prints offsets and the upload's time.
+
+**Found:** on rig 2 the preset's file lands with every one of its 1,222 card tensors at the census layout's card and
+offset, every byte read back equal (7:39.88).
+
+**Tests:** `check_load.sh` on nine fake cards (197 tensors written out of creation order, 48 padded: offsets equal to
+`census_tensors.layout`, each padding written by its own copy) **PASS**, six negative controls refused; on rig 2 the
+offsets compared with `tables/flash_next_v5_layout.tsv` line by line, 1,222 of 1,222 equal, **PASS**, no kernel-log
+error.

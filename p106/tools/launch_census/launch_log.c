@@ -4,8 +4,11 @@
 // kernel's name as the runtime knows it, grid, block, dynamic shared memory, the stream, and with LAUNCH_PARAMS=1 the
 // parameter block itself in hex (each parameter's bytes at its offset, from cuFuncGetParamInfo). It only writes the
 // record and calls the real function, so what runs is unchanged (with CUDA graphs off every launch goes through these
-// calls).
-//   LD_PRELOAD=liblaunchlog.so LAUNCH_LOG=<file.tsv> llama-server ...
+// calls). With ALLOC_LOG=<file.tsv> it also records every allocation the runtime and ggml-cuda make (cudaMalloc,
+// cudaMallocManaged, cudaMallocHost, cudaHostAlloc, cudaHostRegister, cudaFree, the driver's cuMemAlloc,
+// cuMemAddressReserve, cuMemCreate and cuMemMap of ggml-cuda's virtual-memory pool): nanoseconds, the card, the
+// call, the address, the bytes, the result, so each region of the census's pointers gets its true base and size (LA51).
+//   LD_PRELOAD=liblaunchlog.so LAUNCH_LOG=<file.tsv> [ALLOC_LOG=<allocs.tsv>] llama-server ...
 #define _GNU_SOURCE
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -91,10 +94,120 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
     pthread_mutex_unlock(&mu);
 }
 
+static FILE * aout;
+static int want_alloc = -1;
+
+static void alloc_record(const char * call, uint64_t addr, uint64_t bytes, int result) {
+    static cudaError_t (*get_device)(int *);
+    if (want_alloc < 0) {
+        const char * p = getenv("ALLOC_LOG");
+        want_alloc = p != NULL;
+        if (p) {
+            aout = fopen(p, "w");
+        }
+    }
+    if (!want_alloc || !aout) {
+        return;
+    }
+    if (!get_device) {
+        get_device = dlsym(RTLD_NEXT, "cudaGetDevice");
+    }
+    int dev = -1;
+    if (get_device) {
+        get_device(&dev);
+    }
+    pthread_mutex_lock(&mu);
+    if (!t0) {
+        t0 = now();
+    }
+    fprintf(aout, "%llu\t%d\t%s\t%#llx\t%llu\t%d\n", (unsigned long long) (now() - t0), dev, call,
+            (unsigned long long) addr, (unsigned long long) bytes, result);
+    fflush(aout);
+    pthread_mutex_unlock(&mu);
+}
+
+#define REAL(name, ret, args) static ret (*real) args; if (!real) real = (ret (*) args) dlsym(RTLD_NEXT, name)
+
+cudaError_t cudaMalloc(void ** p, size_t n) {
+    REAL("cudaMalloc", cudaError_t, (void **, size_t));
+    cudaError_t r = real(p, n);
+    alloc_record("cudaMalloc", r == cudaSuccess ? (uint64_t) (uintptr_t) *p : 0, n, r);
+    return r;
+}
+
+cudaError_t cudaMallocManaged(void ** p, size_t n, unsigned flags) {
+    REAL("cudaMallocManaged", cudaError_t, (void **, size_t, unsigned));
+    cudaError_t r = real(p, n, flags);
+    alloc_record("cudaMallocManaged", r == cudaSuccess ? (uint64_t) (uintptr_t) *p : 0, n, r);
+    return r;
+}
+
+cudaError_t cudaMallocHost(void ** p, size_t n) {
+    REAL("cudaMallocHost", cudaError_t, (void **, size_t));
+    cudaError_t r = real(p, n);
+    alloc_record("cudaMallocHost", r == cudaSuccess ? (uint64_t) (uintptr_t) *p : 0, n, r);
+    return r;
+}
+
+cudaError_t cudaHostAlloc(void ** p, size_t n, unsigned flags) {
+    REAL("cudaHostAlloc", cudaError_t, (void **, size_t, unsigned));
+    cudaError_t r = real(p, n, flags);
+    alloc_record("cudaHostAlloc", r == cudaSuccess ? (uint64_t) (uintptr_t) *p : 0, n, r);
+    return r;
+}
+
+cudaError_t cudaHostRegister(void * p, size_t n, unsigned flags) {
+    REAL("cudaHostRegister", cudaError_t, (void *, size_t, unsigned));
+    cudaError_t r = real(p, n, flags);
+    alloc_record("cudaHostRegister", (uint64_t) (uintptr_t) p, n, r);
+    return r;
+}
+
+cudaError_t cudaFree(void * p) {
+    REAL("cudaFree", cudaError_t, (void *));
+    cudaError_t r = real(p);
+    if (p) {
+        alloc_record("cudaFree", (uint64_t) (uintptr_t) p, 0, r);
+    }
+    return r;
+}
+
+CUresult cuMemAlloc_v2(CUdeviceptr * p, size_t n) {
+    REAL("cuMemAlloc_v2", CUresult, (CUdeviceptr *, size_t));
+    CUresult r = real(p, n);
+    alloc_record("cuMemAlloc", r == CUDA_SUCCESS ? (uint64_t) *p : 0, n, r);
+    return r;
+}
+
+CUresult cuMemAddressReserve(CUdeviceptr * p, size_t n, size_t align, CUdeviceptr addr, unsigned long long flags) {
+    REAL("cuMemAddressReserve", CUresult, (CUdeviceptr *, size_t, size_t, CUdeviceptr, unsigned long long));
+    CUresult r = real(p, n, align, addr, flags);
+    alloc_record("cuMemAddressReserve", r == CUDA_SUCCESS ? (uint64_t) *p : 0, n, r);
+    return r;
+}
+
+CUresult cuMemCreate(CUmemGenericAllocationHandle * h, size_t n, const CUmemAllocationProp * prop, unsigned long long f) {
+    REAL("cuMemCreate", CUresult, (CUmemGenericAllocationHandle *, size_t, const CUmemAllocationProp *,
+                                     unsigned long long));
+    CUresult r = real(h, n, prop, f);
+    alloc_record("cuMemCreate", 0, n, r);
+    return r;
+}
+
+CUresult cuMemMap(CUdeviceptr p, size_t n, size_t offset, CUmemGenericAllocationHandle h, unsigned long long f) {
+    REAL("cuMemMap", CUresult, (CUdeviceptr, size_t, size_t, CUmemGenericAllocationHandle, unsigned long long));
+    CUresult r = real(p, n, offset, h, f);
+    alloc_record("cuMemMap", (uint64_t) p, n, r);
+    return r;
+}
+
 __attribute__((destructor)) static void done(void) {
     pthread_mutex_lock(&mu);
     if (out) {
         fflush(out);
+    }
+    if (aout) {
+        fflush(aout);
     }
     pthread_mutex_unlock(&mu);
 }

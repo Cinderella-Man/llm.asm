@@ -47,6 +47,11 @@ tensors not sorted (file order), no padding, the padding left unwritten, 256-byt
 The kit's load step prints each tensor's offset and the upload's time (`upload <ms> ms`, before the read-back; `-n`
 skips the read-back).
 
+**On the rig (2026-12-03 10:24–10:32, rig 2, kit `356eb16c`):** the preset's file (the maker's Swift GSQ-RCO Q2_0)
+with the new layout: all 1,222 tensors on the cards at exactly the card and offset of the census's layout
+(`tables/flash_next_v5_layout.tsv`, compared line by line), every byte read back equal, in 7:39.88 (460 s), 408.90 s of
+user time, peak resident 3,134,704 kB. So the port's weights sit where Miner Llama's do, offset for offset.
+
 | Check | Result |
 |---|---|
 | a three-shard model written by Miner Llama's gguf-py: 48 layers of Flash-Next-named tensors (F32, Q2_0 of 0.7 to 2.2 MB, so read in chunks, BF16), the two input-layer tensors, three output-layer tensors | loaded on nine fake cards; 149 tensors, 91,916,160 bytes |
