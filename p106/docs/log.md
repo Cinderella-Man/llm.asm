@@ -265,7 +265,7 @@ a token reads from the table on the SSD, from Miner Llama's `token_rows`. Detail
 is; a version without the end-of-sequence cut is refused. **PASS.** **What did not work at first:** the test harness's
 input buffer was smaller than the records, so it stopped early (enlarged).
 
-## 2026-12-03 02:03–02:14: the first-light kit
+## 2026-12-03 02:03–02:08: the first-light kit
 
 **What:** `p106/rig/`: `build_first_light.sh` (the test programs for nine cards, two module tests, NVIDIA's status
 names, one tarball), `first_light.sh` (runs them under a time limit and says what failed: the `gpu_init` step and the
@@ -280,3 +280,14 @@ its channel as a hang after `gpu_init` step 35. **PASS.** `check_fakerm.sh` and 
 **What did not work at first:** the tests print the two hex values with no space between them, which the first
 parser missed; Ubuntu's default awk has no `strtonum` (the status table now holds decimal codes); the Ampere control
 needed a stub for the new progress switch.
+
+## 2026-12-03 02:10–02:19: putting the tensors on the cards
+
+**What:** `00-engine/kernels/sm61/gp10x_load.asm`: each tensor placed by llama.cpp's classes (layer n's card, the output
+layer's card, or the host for the input layer), one VRAM allocation per card, bytes streamed from the mapped shards
+through a double-buffered staging area by each card's copy engine. Details: [loader.md](loader.md).
+
+**Tests:** `tests/load/check_load.sh` on nine fake cards: a three-shard, 149-tensor model (91.9 MB) loads with every
+tensor where llama.cpp puts it and every byte read back identical; refilling a staging half early (136 tensors
+differ) and the output tensors on card 0 are refused. **PASS.** **What did not work at first:** the test program kept
+values below the stack pointer across calls (caught before the first run); an address scale of 16 does not exist.

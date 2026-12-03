@@ -24,6 +24,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Hazard checker for hand-scheduled sm_61 code, rules learned from the compiler's (`tools/sm61/sched.py`) | done 2026-12-03 | [docs/sm61_hazards.md](docs/sm61_hazards.md) |
 | Every compiled kernel's launch needs (registers, barriers, memory, constant banks, parameters, globals), read from the cubins (`tools/sm61/kernel_meta.py`) | done 2026-12-03 | [docs/kernel_meta.md](docs/kernel_meta.md) |
 | Module loader: compiled kernels as module images, loaded per card with global data and relocated banks; launches with banks 0, 2, 3, 4 (`tools/sm61/gen_module.py`, `00-engine/kernels/sm61/gp10x_module.asm`) | done 2026-12-03 on a fake driver | [docs/module_loader.md](docs/module_loader.md) |
+| Putting the tensors on the cards: placement by layer, streamed upload through double-buffered staging (`00-engine/kernels/sm61/gp10x_load.asm`) | done 2026-12-03 on a fake driver with 9 cards | [docs/loader.md](docs/loader.md) |
 | Reading the Swift GGUF: shards, metadata, tensor table, the fork's types (`00-engine/kernels/sm61/gguf_p106.asm`) | done 2026-12-03 on gguf-py's files | [docs/gguf_reader.md](docs/gguf_reader.md) |
 | The n-gram table rows each token reads (the host's share of layer 1) (`00-engine/kernels/sm61/gp10x_ple.asm`) | done 2026-12-03 | [docs/ngram_rows.md](docs/ngram_rows.md) |
 | Which card each layer goes to: llama.cpp's `-ts` split, bit for bit (`00-engine/kernels/sm61/gp10x_split.asm`) | done 2026-12-03 | [docs/layer_split.md](docs/layer_split.md) |

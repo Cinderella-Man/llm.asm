@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# The model loader (gp10x_load.asm with gguf_p106.asm, gp10x_split.asm) on nine fake cards. In the build image:
+#   OGKM=<open-gpu-kernel-modules 580.178.04> GGUFPY=<Miner Llama gguf-py> p106/tests/load/check_load.sh
+set -eu
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+cd "$root"
+tmp=$(mktemp -d)
+inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/"
+for f in nvrm_gp10x gp10x_launch gp10x_split gguf_p106 gp10x_load; do
+    nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
+done
+nasm -f elf64 -Werror $inc -o "$tmp/test.o" p106/tests/load/gp10x_load_test.asm
+ld -static -nostdlib -o "$tmp/gp10x_load_test" "$tmp/test.o" "$tmp"/nvrm_gp10x.o "$tmp"/gp10x_launch.o "$tmp"/gp10x_split.o \
+    "$tmp"/gguf_p106.o "$tmp"/gp10x_load.o
+cflags=(-O1 -w -include "$OGKM/src/common/sdk/nvidia/inc/cpuopsys.h")
+for d in src/common/sdk/nvidia/inc kernel-open/common/inc kernel-open/nvidia-uvm src/nvidia/arch/nvalloc/unix/include src/common/inc; do
+    cflags+=(-I "$OGKM/$d")
+done
+gcc "${cflags[@]}" -I p106/tests/headers -o "$tmp/fakerm" p106/tests/fakerm/fakerm.c
+python3 -I scripts/check_isa.py --profile kbl "$tmp/gp10x_load.o" | head -n 1
+python3 -I p106/tests/load/load_test.py "$GGUFPY" "$tmp/fakerm" "$tmp/gp10x_load_test" "$tmp/model"
+# negative controls: each must make the test fail
+neg() {     # neg <name> <perl substitution on gp10x_load.asm>
+    perl -0pe "$2" 00-engine/kernels/sm61/gp10x_load.asm > "$tmp/mut.asm"
+    cmp -s "$tmp/mut.asm" 00-engine/kernels/sm61/gp10x_load.asm && { echo "negative control $1: nothing changed"; exit 1; }
+    nasm -f elf64 -Werror $inc -o "$tmp/gp10x_load.o" "$tmp/mut.asm"
+    ld -static -nostdlib -o "$tmp/neg" "$tmp/test.o" "$tmp"/nvrm_gp10x.o "$tmp"/gp10x_launch.o "$tmp"/gp10x_split.o \
+        "$tmp"/gguf_p106.o "$tmp"/gp10x_load.o
+    rm -rf "$tmp/model"
+    if python3 -I p106/tests/load/load_test.py "$GGUFPY" "$tmp/fakerm" "$tmp/neg" "$tmp/model" > "$tmp/neg.txt"; then
+        echo "negative control $1: ACCEPTED - the test cannot tell"; exit 1
+    fi
+    echo "negative control $1: refused: $(grep "tensors on another card" "$tmp/neg.txt" | cut -c1-120)"
+}
+neg "(a staging half refilled before its copy is done)" 's/(    lea     rdi, \[rdi \+ rax \* 2 \+ 0x800\]    ; the semaphore\n)    call    gpu_wait_u64\n(\.free:)/$1$2/'
+neg "(output tensors on card 0)" 's/    mov     eax, \[rcx \+ rsi \* 4\]            ; the output layer.s card/    mov     eax, [rcx]/'
+rm -rf "$tmp"
