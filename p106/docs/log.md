@@ -1017,3 +1017,12 @@ and the kit builds it for launches 2, 5, 10 and 22.
 launches.
 
 **Tests:** on rig 2 the three new builds **PASS** twice each, launch 2 again; no kernel-log error.
+
+## 2026-12-03 11:05–11:08: the sigmoid and the scale replayed
+
+**What:** the unary replay test with k from the block and the op chosen at build time (`-DOP_SIGMOID`, `-DOP_SCALE`).
+
+**Found:** launch 15 (the sigmoid) within 1e-5 of the CPU; launch 3 (`scale_f32`) bit for bit. Ten kernel instances
+of the verify pass replayed.
+
+**Tests:** on rig 2 both **PASS** twice; no kernel-log error.

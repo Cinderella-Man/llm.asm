@@ -194,3 +194,10 @@ are contiguous), so the same test replays launches 5 (`<8, 4, 4>`, `blk.0.hc_att
 10 (`<128, 2, 4>`, `blk.0.ssm_alpha`, 48 rows of 2,560) and 22 (`<128, 1, 4>`, `blk.0.hc_attn_inject`, 4 rows of
 10,240): every sum within 1e-5 of the CPU's, in both of two runs each. That makes eight of the verify pass's 87 kernel
 instances replayed from the census, covering 796 of its 2,690 launches (113 of card 0's 342).
+
+**The sigmoid and the scale (11:06–11:07, rig 2, kits `ebed04d1` and `5273b1f0`):** the unary test takes k from the
+block and its op at build time: launch 15, `unary_op_kernel<&op_sigmoid, float>`, every value within 1e-5 of
+1 / (1 + expf(-x)); launch 3, `scale_f32` (in the census 0.25 x + 0 over 1,280 values, in place), every value bit for
+bit the CPU's float; both in two runs each, and the kit's own scale test (its own parameters) passing in the same
+minute. Ten of the pass's 87 kernel instances replayed now, covering 1,005 of its 2,690 launches (140 of card
+0's 342).

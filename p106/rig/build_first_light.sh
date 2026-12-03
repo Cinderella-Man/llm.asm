@@ -108,6 +108,21 @@ nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rstest.o" p106/tests/fakerm/gp10x
 nasm -f elf64 -Werror $inc -o "$tmp/gp10x_expf.o" 00-engine/kernels/sm61/gp10x_expf.asm
 ld -static -nostdlib -o "$kit/gp10x_replay_silu_test" "$tmp/rstest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
+# and launch 15, the sigmoid, with the same test
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 15 \
+    --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_sigmoid_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -DOP_SIGMOID -DREPLAY_INC='"replay_sigmoid_block.inc"' -o "$tmp/rsg.o" \
+    p106/tests/fakerm/gp10x_replay_silu_test.asm
+ld -static -nostdlib -o "$kit/gp10x_replay_sigmoid_test" "$tmp/rsg.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
+# and launch 3, scale_f32 (llama-server.34), bit for bit
+c=llama-server.34
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 3 \
+    --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_scale_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -DOP_SCALE -DREPLAY_INC='"replay_scale_block.inc"' -o "$tmp/rsc.o" \
+    p106/tests/fakerm/gp10x_replay_silu_test.asm
+ld -static -nostdlib -o "$kit/gp10x_replay_scale_test" "$tmp/rsc.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
 # and launches 11 and 13, the broadcast add and multiply (k_bin_bcast, llama-server.107), checked bit for bit
 c=llama-server.107
 python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \

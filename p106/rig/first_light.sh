@@ -136,6 +136,10 @@ if [ -n "${FAKERM:-}" ]; then
     done
     OK_RC=3 run "a launch replayed from the census: the SiLU (dry run: launched, output not checked)" \
         "was not written" ./gp10x_replay_silu_test
+    OK_RC=3 run "a launch replayed from the census: the sigmoid (dry run: launched, output not checked)" \
+        "was not written" ./gp10x_replay_sigmoid_test
+    OK_RC=3 run "a launch replayed from the census: scale_f32 (dry run: launched, output not checked)" \
+        "was not written" ./gp10x_replay_scale_test
     for op in add mul; do
         OK_RC=3 run "a launch replayed from the census: the broadcast $op (dry run: launched, output not checked)" \
             "was not written" ./gp10x_replay_${op}_test
@@ -157,6 +161,10 @@ else
     done
     run "a launch replayed from the census: the SiLU with Miner Llama's own parameter block, against the CPU" \
         "replay ok" ./gp10x_replay_silu_test
+    run "a launch replayed from the census: the sigmoid with Miner Llama's own parameter block, against the CPU" \
+        "replay ok" ./gp10x_replay_sigmoid_test
+    run "a launch replayed from the census: scale_f32 with Miner Llama's own parameter block, bit for bit" \
+        "replay ok" ./gp10x_replay_scale_test
     for op in add mul; do
         run "a launch replayed from the census: the broadcast $op with Miner Llama's own parameter block, bit for bit" \
             "replay ok" ./gp10x_replay_${op}_test

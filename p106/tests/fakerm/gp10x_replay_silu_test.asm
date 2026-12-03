@@ -3,7 +3,9 @@
 ; unary_op_kernel<&op_silu, float> (llama-server.51) with the census's 20-byte parameter block (k = 1,280 values; in
 ; the census x and dst are the same buffer, the op done in place), only x (offset 0) and dst (8) moved to this test's
 ; two buffers. Inputs uniform in [-8, 8). The CPU: y = x / (1 + expf(-x)), expf as glibc computes it (gp10x_expf), the
-; rest in double; each output within 1e-5 of it, relative.
+; rest in double; each output within 1e-5 of it, relative. -DOP_SIGMOID with launch 15's include
+; (-DREPLAY_INC='"<include>"') replays the sigmoid the same way: 1 / (1 + expf(-x)); -DOP_SCALE with launch 3's,
+; scale_f32 (in the census 0.25 x + 0 over 1,280 values, in place), every value bit for bit the CPU's float.
 ; Exit 0 and "replay ok ..." on a card; exit 3 and "... not written" when nothing ran (the fake GPU); 1 otherwise.
 ; -DREPLAY_BREAK: the CPU computes x * sigmoid(-x) instead (a negative control: must report a difference).
 ; ============================================================================
@@ -12,7 +14,10 @@ default rel
 
 %include "gp10x_launch.inc"
 %include "nvrm_gp10x.inc"
-%include "replay_silu_block.inc"
+%ifndef REPLAY_INC
+%define REPLAY_INC "replay_silu_block.inc"
+%endif
+%include REPLAY_INC
 
 %if RB_NREL != 2 || RB_REL0_OFF != 0 || RB_REL1_OFF != 8
 %error "replay_silu_block.inc is not the unary launch this test checks (x at 0, dst at 8)"
@@ -25,7 +30,11 @@ extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
 extern test_module
 extern gp10x_expf
 
-%define N           1280                        ; the census's k
+%ifdef OP_SCALE
+%define N           RB_W32_24                   ; scale_f32's k
+%else
+%define N           RB_W32_16                   ; the census's k
+%endif
 %define NW          16                          ; (an unused third buffer)
 %define MARK        0x7fc0a5a5
 %define MK_BANK0    48
@@ -36,7 +45,13 @@ extern gp10x_expf
 
 section .rodata
 s_fail:     db "replay test failed at step ", 0
-s_ok:       db "replay ok: unary_op_kernel<op_silu> with the census's parameter block, 1280 values within 1e-5 of the CPU", 10, 0
+%ifdef OP_SCALE
+s_ok:       db "replay ok: scale_f32 with the census's parameter block, every value bit for bit as the CPU's", 10, 0
+%elifdef OP_SIGMOID
+s_ok:       db "replay ok: unary_op_kernel<op_sigmoid> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
+%else
+s_ok:       db "replay ok: unary_op_kernel<op_silu> with the census's parameter block, every value within 1e-5 of the CPU", 10, 0
+%endif
 s_unrun:    db "replay launched; its output was not written (no card ran it)", 10, 0
 s_bad:      db "replay output differs from the CPU's at float ", 0
 s_got:      db ": got ", 0
@@ -234,6 +249,16 @@ _start:
     inc     r14d
     jmp     .vnext
 .cmp:
+%ifdef OP_SCALE
+    movss   xmm0, [rsi + r9 * 4]                ; scale * x + bias, in float, the census's scale and bias
+    mulss   xmm0, [rb_block + 16]
+    addss   xmm0, [rb_block + 20]
+    movd    eax, xmm0
+    cvtss2sd xmm0, xmm0                         ; (for the report)
+    cmp     eax, [r13 + r9 * 4]
+    jne     .wrong_v
+    jmp     .vnext
+%endif
     mov     eax, [rsi + r9 * 4]
 %ifndef REPLAY_BREAK
     xor     eax, 0x80000000                     ; -x
@@ -243,7 +268,11 @@ _start:
     mov     rsi, [hx]
     cvtss2sd xmm0, xmm0
     addsd   xmm0, [d_one]
-    cvtss2sd xmm1, [rsi + r9 * 4]
+%ifdef OP_SIGMOID
+    movsd   xmm1, [d_one]                       ; 1 / (1 + expf(-x))
+%else
+    cvtss2sd xmm1, [rsi + r9 * 4]               ; x / (1 + expf(-x))
+%endif
     divsd   xmm1, xmm0                          ; the CPU's value
     movapd  xmm0, xmm1
     cvtss2sd xmm4, [r13 + r9 * 4]
