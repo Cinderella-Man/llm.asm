@@ -59,6 +59,16 @@ always ready in time. Running channels last-made first made that control fail as
 an acquire inside a four-method header (as `SEMAPHOREA`–`D` are sent) must be resumed where it stopped, which the fake
 now does.
 
+## The hop's time (2026-12-03, ready for the rig)
+
+`gp10x_hop_test` also times the chain once the checked run has passed: 20 runs at Flash-Next's decode hop size
+(10,880 bytes: 4 streams × 2,560 values in Q8_0) and 20 at 64 KiB, each run's output cleared before and compared after,
+outside the clock. Per size it prints the mean and least time a run (N − 1 hops, every card copying into its VRAM and
+out to its hop buffer, and the host submitting N push buffers) and the mean a hop:
+`hop timing, 10880 bytes through 9 cards: mean … us a run, least … us; mean … us a hop`. On the fake driver the times
+mean nothing (every method is traced); the fake-driver suite checks the 41 runs' copies (two a card each, each card
+reading the buffer the card before wrote). On the rig this is the first number for LA33r, against the v5 mailbox.
+
 ## Open (for the rig)
 
 - The 580 driver accepting the system-memory duplicate across two P106s and UVM mapping it for the second GPU

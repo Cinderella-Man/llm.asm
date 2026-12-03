@@ -565,3 +565,14 @@ with the request's own parser from the fork's chat layer. Details: [prompt_oracl
 recorded fields; the prompts of the 334 requests are unchanged by the rebuild. **PASS.** **What did not work at
 first:** the recorder keeps the reply message itself (not the API's `choices`) and tool calls flat (`name`,
 `arguments`); my first smoke script expected the API's shape and found nothing.
+
+## 2026-12-03 05:08–05:12: the hop's time, ready for the rig (LA33r)
+
+**What:** `tests/fakerm/gp10x_hop_test.asm` builds its commands in a routine taking the semaphore value and the size,
+and after the checked run times 20 runs at Flash-Next's decode hop size (10,880 bytes) and 20 at 64 KiB, each run's
+output cleared before and compared after; it prints the mean and least time a run and the mean a hop. In the kit's
+step 3. Details: [hops.md](hops.md), "The hop's time".
+
+**Tests:** the fake-driver suite (9 and 3 cards): every run's bytes arrive, two copies a card in each of the 41 runs,
+each card reading the buffer the card before wrote; the hop's four controls still refused. **PASS.** **What did not
+work at first:** the suite expected exactly two copies a card; with the timed runs there are 82.

@@ -4,7 +4,10 @@
 ; with card i+1 (gpu_share). Card i copies its result into H_i and releases H_i's semaphore; card i+1's copy channel
 ; acquires that semaphore before it reads H_i. All nine cards' work is submitted before any of it runs, the last card
 ; first, so only the semaphores can order it. The CPU then waits for the last card's semaphore and compares the bytes.
-; Prints "hop ok through N cards" and exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS, or on a rig.
+; Prints "hop ok through N cards", then times the chain (QUEUES LA33r): 20 runs at Flash-Next's decode hop size
+; (10,880 bytes: the Q8_0 residual of 4 x 2,560 values) and 20 at 64 KiB, each run checked; per size the mean and least
+; time a run (N-1 hops, every card copying in and out, the host's submission of N push buffers included) and the mean
+; a hop. Exits 0. Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS, or on a rig.
 ; ============================================================================
 bits 64
 default rel
@@ -33,6 +36,13 @@ s_share:    db "gpu_share failed on card ", 0
 s_bad:      db "hop mismatch", 10, 0
 s_ok:       db "hop ok through ", 0
 s_cards:    db " cards", 10, 0
+s_tim:      db "hop timing, ", 0
+s_tim2:     db " bytes through ", 0
+s_tim3:     db " cards: mean ", 0
+s_tim4:     db " us a run, least ", 0
+s_tim5:     db " us; mean ", 0
+s_tim6:     db " us a hop (20 runs, each checked)", 10, 0
+s_tbad:     db "hop timing: a run's output differs", 10, 0
 s_nl:       db 10, 0
 
 section .bss
@@ -43,6 +53,10 @@ p_pb:       resq N_CARDS
 p_pbn:      resq N_CARDS                ; dwords in each card's push buffer
 p_src:      resq 1
 p_out:      resq 1
+t_sum:      resq 1
+t_min:      resq 1
+t_ts:       resq 2
+t_val:      resq 1
 
 section .text
 global _start
@@ -131,81 +145,13 @@ _start:
     jz      .alloc_fail
     mov     [p_out], rax
 
-    ; ---- every card's commands, written before anything is submitted
-    xor     r12d, r12d
-.cmds:
+    ; ---- every card's commands, written before anything is submitted; then the chain runs once
     lea     rcx, [p_pb]
-    mov     r13, [rcx + r12 * 8]                ; push buffer; its last 0x100 bytes hold the final semaphore
-    mov     rdi, r13
-    test    r12d, r12d
-    jnz     .from_prev
-    mov     rdx, [p_src]                        ; card 0: its own source
-    jmp     .in
-.from_prev:
-    lea     rcx, [p_h]
-    mov     rsi, [rcx + r12 * 8 - 8]
-    add     rsi, H_SEM
-    mov     edx, 1
-    call    gp10x_push_sem_acquire_geq          ; wait for card i-1's release, in this channel
-    mov     rdi, rax
-    lea     rcx, [p_h]
-    mov     rdx, [rcx + r12 * 8 - 8]            ; card i-1's hop buffer, seen at the same address
-.in:
-    lea     rcx, [p_vram]
-    mov     rsi, [rcx + r12 * 8]
-    mov     ecx, NBYTES
-    call    gp10x_push_copy                     ; into this card's VRAM
-    mov     rdi, rax
-    lea     rcx, [p_vram]
-    mov     rdx, [rcx + r12 * 8]
-    lea     eax, [r12 + 1]
-    cmp     eax, N_CARDS
-    je      .to_out
-    lea     rcx, [p_h]
-    mov     rsi, [rcx + r12 * 8]
-    mov     ecx, NBYTES
-    call    gp10x_push_copy                     ; out to this card's hop buffer
-    mov     rdi, rax
-    lea     rcx, [p_h]
-    mov     rsi, [rcx + r12 * 8]
-    add     rsi, H_SEM
-    jmp     .release
-.to_out:
-    mov     rsi, [p_out]
-    mov     ecx, NBYTES
-    call    gp10x_push_copy                     ; the last card: to its output
-    mov     rdi, rax
-    lea     rsi, [r13 + 0xf00]                  ; the final semaphore
-    mov     qword [rsi], 0
-.release:
-    mov     edx, 1
-    call    gp10x_push_sem_release
-    sub     rax, r13
-    shr     rax, 2
-    lea     rcx, [p_pbn]
-    mov     [rcx + r12 * 8], rax
-    inc     r12d
-    cmp     r12d, N_CARDS
-    jb      .cmds
-
-    ; ---- submit, the last card first
-    mov     r12d, N_CARDS - 1
-.submit:
-    mov     edi, r12d
-    call    gpu_select
-    lea     rcx, [p_pb]
-    mov     rdi, [rcx + r12 * 8]
-    lea     rcx, [p_pbn]
-    mov     rsi, [rcx + r12 * 8]
-    call    gpu_submit_copy
-    dec     r12d
-    jns     .submit
-
-    lea     rcx, [p_pb]
-    mov     rdi, [rcx + (N_CARDS - 1) * 8]
-    add     rdi, 0xf00
-    mov     esi, 1
-    call    gpu_wait_u64
+    mov     rax, [rcx + (N_CARDS - 1) * 8]
+    mov     qword [rax + 0xf00], 0              ; the final semaphore
+    mov     r14d, 1                             ; this run's semaphore value
+    mov     r15d, NBYTES                        ; the bytes handed on
+    call    hop_run
     mov     rsi, [p_src]
     mov     rdi, [p_out]
     mov     ecx, NBYTES / 8
@@ -217,8 +163,20 @@ _start:
     call    sys_print_u64
     lea     rdi, [s_cards]
     call    sys_write_str
+    mov     dword [t_val], 1
+    mov     edi, 10880
+    call    hop_timing
+    test    eax, eax
+    jnz     .tbad
+    mov     edi, NBYTES
+    call    hop_timing
+    test    eax, eax
+    jnz     .tbad
     xor     edi, edi
     jmp     .exit
+.tbad:
+    lea     rdi, [s_tbad]
+    jmp     .fail
 
 .init_fail:
     mov     rbx, rax
@@ -258,3 +216,179 @@ _start:
 .exit:
     mov     eax, 60
     syscall
+
+hop_run:
+    push    rbx
+    push    r12
+    push    r13
+    xor     r12d, r12d
+.cmds:
+    lea     rcx, [p_pb]
+    mov     r13, [rcx + r12 * 8]                ; push buffer; its last 0x100 bytes hold the final semaphore
+    mov     rdi, r13
+    test    r12d, r12d
+    jnz     .from_prev
+    mov     rdx, [p_src]                        ; card 0: its own source
+    jmp     .in
+.from_prev:
+    lea     rcx, [p_h]
+    mov     rsi, [rcx + r12 * 8 - 8]
+    add     rsi, H_SEM
+    mov     edx, r14d
+    call    gp10x_push_sem_acquire_geq          ; wait for card i-1's release, in this channel
+    mov     rdi, rax
+    lea     rcx, [p_h]
+    mov     rdx, [rcx + r12 * 8 - 8]            ; card i-1's hop buffer, seen at the same address
+.in:
+    lea     rcx, [p_vram]
+    mov     rsi, [rcx + r12 * 8]
+    mov     ecx, r15d
+    call    gp10x_push_copy                     ; into this card's VRAM
+    mov     rdi, rax
+    lea     rcx, [p_vram]
+    mov     rdx, [rcx + r12 * 8]
+    lea     eax, [r12 + 1]
+    cmp     eax, N_CARDS
+    je      .to_out
+    lea     rcx, [p_h]
+    mov     rsi, [rcx + r12 * 8]
+    mov     ecx, r15d
+    call    gp10x_push_copy                     ; out to this card's hop buffer
+    mov     rdi, rax
+    lea     rcx, [p_h]
+    mov     rsi, [rcx + r12 * 8]
+    add     rsi, H_SEM
+    jmp     .release
+.to_out:
+    mov     rsi, [p_out]
+    mov     ecx, r15d
+    call    gp10x_push_copy                     ; the last card: to its output
+    mov     rdi, rax
+    lea     rsi, [r13 + 0xf00]                  ; the final semaphore
+.release:
+    mov     edx, r14d
+    call    gp10x_push_sem_release
+    sub     rax, r13
+    shr     rax, 2
+    lea     rcx, [p_pbn]
+    mov     [rcx + r12 * 8], rax
+    inc     r12d
+    cmp     r12d, N_CARDS
+    jb      .cmds
+
+    ; ---- submit, the last card first
+    mov     r12d, N_CARDS - 1
+.submit:
+    mov     edi, r12d
+    call    gpu_select
+    lea     rcx, [p_pb]
+    mov     rdi, [rcx + r12 * 8]
+    lea     rcx, [p_pbn]
+    mov     rsi, [rcx + r12 * 8]
+    call    gpu_submit_copy
+    dec     r12d
+    jns     .submit
+
+    lea     rcx, [p_pb]
+    mov     rdi, [rcx + (N_CARDS - 1) * 8]
+    add     rdi, 0xf00
+    mov     esi, r14d
+    call    gpu_wait_u64
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+now_us:                                         ; -> rax = CLOCK_MONOTONIC in microseconds
+    mov     eax, 228
+    mov     edi, 1
+    lea     rsi, [t_ts]
+    syscall
+    mov     rax, [t_ts]
+    imul    rax, rax, 1000000
+    mov     rcx, rax
+    mov     rax, [t_ts + 8]
+    xor     edx, edx
+    mov     r8d, 1000
+    div     r8
+    add     rax, rcx
+    ret
+
+; 20 timed runs of edi bytes; each run's output cleared first and compared after (outside the clock) -> eax = 0, or 1
+hop_timing:
+    push    rbx
+    push    rbp
+    push    r12
+    mov     ebp, edi                            ; bytes
+    mov     qword [t_sum], 0
+    mov     qword [t_min], -1
+    xor     ebx, ebx
+.run:
+    cmp     ebx, 20
+    jae     .report
+    mov     rdi, [p_out]
+    xor     eax, eax
+    mov     ecx, ebp
+    rep     stosb
+    sfence
+    inc     dword [t_val]
+    mov     r14d, [t_val]
+    mov     r15d, ebp
+    call    now_us
+    mov     r12, rax
+    call    hop_run
+    call    now_us
+    sub     rax, r12
+    add     [t_sum], rax
+    cmp     rax, [t_min]
+    jae     .nomin
+    mov     [t_min], rax
+.nomin:
+    mov     rsi, [p_src]
+    mov     rdi, [p_out]
+    mov     ecx, ebp
+    repe    cmpsb
+    jne     .bad
+    inc     ebx
+    jmp     .run
+.report:
+    lea     rdi, [s_tim]
+    call    sys_write_str
+    mov     edi, ebp
+    call    sys_print_u64
+    lea     rdi, [s_tim2]
+    call    sys_write_str
+    mov     edi, N_CARDS
+    call    sys_print_u64
+    lea     rdi, [s_tim3]
+    call    sys_write_str
+    mov     rax, [t_sum]
+    xor     edx, edx
+    mov     ecx, 20
+    div     rcx
+    mov     rbx, rax
+    mov     rdi, rax
+    call    sys_print_u64
+    lea     rdi, [s_tim4]
+    call    sys_write_str
+    mov     rdi, [t_min]
+    call    sys_print_u64
+    lea     rdi, [s_tim5]
+    call    sys_write_str
+    mov     rax, rbx
+    xor     edx, edx
+    mov     ecx, N_CARDS - 1
+    div     rcx
+    mov     rdi, rax
+    call    sys_print_u64
+    lea     rdi, [s_tim6]
+    call    sys_write_str
+    xor     eax, eax
+    jmp     .ret
+.bad:
+    mov     eax, 1
+.ret:
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
