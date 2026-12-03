@@ -52,6 +52,37 @@ cuBLAS, whose launches the census cannot see, so for the middle passes there is 
 differ from cuBLAS's in the last bits, so the compares show how far the port's numbers drift from Miner Llama's over
 16 passes, and whether the same token comes out.
 
-## Results
+## Results (rig 1, 2026-12-03)
 
-(to come: census r12 and the test's run on rig 1)
+**The port drew the reply's first token from the prompt: 760, "The", as Miner Llama did** (census r13, the test built
+with the port's own router; 16 passes, the model loaded in 268,614 ms, then the passes). Card 8's last step, the
+port against Miner Llama's own (its "after" dump of the last pass):
+
+| | Token drawn | Candidates left by top-p | Their logits | Their probabilities |
+|---|---|---|---|---|
+| The port | 760 "The" | 1596 "We", 760 "The" | 25.4721, 25.0497 | 0.6041, 0.3959 |
+| Miner Llama | 760 "The" | 1596 "We", 760 "The" | 25.5269, 25.5106 | 0.5041, 0.4959 |
+
+The sampler's draw, 0.796543 (the first of `std::mt19937(42)`, made by the port's own code), is past the first
+candidate's probability in both, so both take the second, "The". Of the top 20 candidates before top-p, 19 are the
+same tokens (the first five in the same order; the 20th differs). Every buffer differs from Miner Llama's in the last bits after the first pass already, from the
+router's product (the hop into card 1 is still the same; by card 8 15,835 of the hop's 43,520 bytes differ); 16
+passes of that drift move the second candidate's logit by 0.46.
+
+**With Miner Llama's router logits** (the router's input taken from the census, a check of the test itself, not of
+the port): after the first and the second pass every buffer of all nine cards and all eight hops are byte for byte
+Miner Llama's. The second pass starts from the port's own state after the first, with the port's own inputs, so the
+lists, the rotating input copies and the state carried between passes all work.
+
+**Found on the way:**
+- census r11's windows on cards 1 to 8 were a pass early (the warm-up makes two hop receives a card);
+- census r12's third window on card 0 was at pass 8, because card 0 runs two 4-token repeats a pass; the test then
+  replayed 305 launches of the wrong pass on card 0 and drew 25018 from a flat distribution (top logit 6.1).
+  `prompt_inputs.py` now refuses a window outside its own pass;
+- nothing happens between passes that the port misses: the server's only operations outside a pass's launches are
+  the uploads the port makes.
+
+**Left:** the drift, so the port's numbers follow Miner Llama's more closely (a router product that sums in cuBLAS's
+order, or Miner Llama sending the router to the same kernel the port uses); the input code in the test itself (the
+inputs come from files the desk tools wrote, `gp10x_inputs.asm` makes the same bytes); the reply's next tokens (the
+1-token passes and their list).

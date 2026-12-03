@@ -1211,3 +1211,29 @@ launches that read it (`docs/pass_inputs.md`). `launch_log.c` gains `UPLOAD_DIR`
   all.
 
 **Tests:** desk work and reads of the snapshot on rig 1; census run r9 (seed 42, upload bytes) started 15:58.
+
+## 2026-12-03 16:05–18:00: a whole prompt to the reply's first token (LA58)
+
+**What:** the 64-token prompt ("Write a short Python function that adds two numbers. Thanks.") fed 4 tokens a pass on
+the nine cards: 16 passes from Miner Llama's state before the prompt, every input of every pass made by the port's own
+input code, the router's product the port's own, to the token card 8 draws. The reference is Miner Llama without the
+draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0`, seed 42 (census r10, r13), so every prompt pass is a 4-token
+pass ([prompt_replay.md](prompt_replay.md)).
+
+**Test 1, the inputs** (`pass_inputs.py`, `pass_bookkeeping.py`, `prompt_inputs.py`; census r9, r10, r12, r13): every
+input of every pass byte for byte Miner Llama's upload (embeddings, n-gram rows, positions, cache rows, pool ranges,
+the pool tables' update, the state slot, the sampler's draw). **PASS.** In assembly (`gp10x_inputs.asm`, check
+`inputs`): 3,640 Q3_K and 8,120 IQ4_NL blocks and 58,879 passes identical to the reference; a one-off error refused.
+**PASS.**
+
+**Test 2, the test itself** (`gp10x_prompt_test`, census r12, Miner Llama's router logits): after the first and the
+second pass every buffer of all nine cards and every hop byte for byte Miner Llama's. **PASS.**
+
+**Test 3, the prompt** (census r13, the port's own router, rig 1, binary md5 `3d038020dca7e1906b07d00fd6c1fed8`):
+the token drawn is 760 "The", Miner Llama's; the two candidates left by top-p the same (1596 "We", 760 "The"), logits
+25.4721 / 25.0497 against Miner Llama's 25.5269 / 25.5106, probabilities 0.6041 / 0.3959 against 0.5041 / 0.4959.
+**PASS** for the token; the buffers differ in the last bits from the first pass on (the router's product).
+
+**Did not work first:** r11's windows on cards 1 to 8 a pass early; r12's third window on card 0 at pass 8 (two
+4-token repeats a pass on card 0), which drew 25018 from a flat distribution until `prompt_inputs.py` learned to
+refuse a window outside its pass.
