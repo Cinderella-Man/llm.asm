@@ -773,3 +773,11 @@ agent check's grammar), 645 taken with all 1,887 stacks equal, 4,365 refused by 
 caught. **PASS.** The full suite (`check_all.sh`, now 28 checks with the grammar oracle and the GBNF check) passed at
 `c8f4b7e`, before the token half. **What did not work at first:** random token sequences never got inside a tool call,
 so two planted mistakes passed until directed sequences were added.
+
+## 2026-12-03 07:27–07:32: which compiled kernels use fast math's approximate operations
+
+**What:** `p106/tools/sm61/mufu_census.py` over the nvdisasm listings of all 10,074 functions: `MUFU.RCP` in 3,308
+(the Pascal matrix-vector kernels and flash attention among them), `EX2` 1,463, `LG2` 213, `RSQ` 146, `SIN`/`COS`
+92/89 (RoPE), `SQRT` 33. Write-up: [kernel_meta.md](kernel_meta.md), "Approximate special functions". It follows from
+the quantizer finding (05:48): imported code keeps parity by itself; CPU references and any kernel the port writes
+itself have to account for these operations.

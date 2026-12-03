@@ -100,3 +100,26 @@ the table is what LA32 fills launches from:
 `dmt_args`, for one, is `vx @0, vy @8, dst @16, nrows @24, row_bytes @28, nsb @32, lpr_log2 @36, niter @40, nwrb @44,
 seg_units @48, col_bytes_y @52, stride_col_dst @56, ds_off @60, stage_off @64, wstage @68, gstride @72` (80 bytes).
 
+
+## Approximate special functions: what fast math leaves in the kernels (2026-12-03, `p106/tools/sm61/mufu_census.py`)
+
+The fork builds its CUDA code with `-use_fast_math` (`ggml-cuda/CMakeLists.txt`), so a division becomes a multiply by
+`MUFU.RCP` (an approximate reciprocal, within 1 ulp), and `expf`, `logf`, `rsqrtf`, `sinf`, `cosf` and `sqrtf` become
+the special-function unit's own approximations. Counted in the nvdisasm listings of all 10,074 functions of the v5
+build:
+
+| Operation | Functions | Families with the most |
+|---|---|---|
+| `MUFU.RCP` | 3,308 | `mul_mat_q_stream_k_fixup` 896, `mul_mat_vec_q_pascal_mc` 270, `flash_attn_tile` 208, the flash-attention fix-ups 197 + 197, `mul_mat_vec_iq_pascal_mtok` 108, `mul_mat_vec_q` 99 |
+| `MUFU.EX2` | 1,463 | flash attention (tile 208, fix-ups 197 + 197), `mul_mat_vec_q` 99, `mul_mat_vec_q_pascal_mc` 84 |
+| `MUFU.LG2` | 213 | `flash_attn_ext_vec` 50, `flash_attn_tile` 50, the RoPE kernels 20 each, `soft_max_f32` 20 |
+| `MUFU.RSQ` | 146 | `topk_moe_cuda` 26, `k_moe_layer` 12, `norm_f32` 9, `add_rms_norm_mul_q8_1_f32` 8, `gdn_conv_f32` 7 |
+| `MUFU.SIN` / `MUFU.COS` | 92 / 89 | the RoPE kernels (`rope_norm`, `rope_multi`, `rope_neox` 20 each), `rms_norm_mul_rope_f32` 8 |
+| `MUFU.SQRT` | 33 | `topk_moe_cuda` 26 |
+
+**What it means for the port:** the port runs Miner Llama's imported machine code byte for byte, so its kernels
+compute what Miner Llama's compute, bit for bit, on the same card; per-layer parity (LA32r) compares card with card.
+But a CPU reference for any of these kernels cannot match every bit: the kit's quantizer test (step 4d,
+[first_light.md](first_light.md)) shows the way (exact where the arithmetic allows, a stated tolerance at the
+reciprocal's error). And any kernel the port writes itself instead of importing has to use the same MUFU operations
+at the same places, or parity breaks (QUEUES LA35).
