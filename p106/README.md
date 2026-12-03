@@ -30,7 +30,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | The sampler's random draws, bit for bit with Miner Llama's (`00-engine/kernels/sm61/gp10x_rng.asm`) | done 2026-12-03 | [docs/sampler_draws.md](docs/sampler_draws.md) |
 | glibc's `expf` as the rig computes it, for the host samplers' softmax (`00-engine/kernels/sm61/gp10x_expf.asm`) | done 2026-12-03 on every float | [docs/host_expf.md](docs/host_expf.md) |
 | The speculative step's host part: the draft's sampler, the verifier's accept and reject draws, their seeds (`00-engine/kernels/sm61/gp10x_spec.asm`) | done 2026-12-03 | [docs/spec_draws.md](docs/spec_draws.md) |
-| The tokenizer's text split for Flash-Next's `qwen35` pre-tokenizer, identical to Miner Llama's (character classes from its own Unicode tables: `00-engine/kernels/sm61/qwen35_unicode/unicode.inc`) | done 2026-12-03 on every code point | [docs/pretokenizer.md](docs/pretokenizer.md) |
+| The tokenizer: the text split for Flash-Next's `qwen35` pre-tokenizer identical to Miner Llama's (character classes from its own Unicode tables: `00-engine/kernels/sm61/qwen35_unicode/unicode.inc`), the BPE merges against llama.cpp's own test | done 2026-12-03 (Flash-Next's own vocabulary on the rig) | [docs/pretokenizer.md](docs/pretokenizer.md) |
 | Instruction timings on the card: fixed latencies by correctness, variable-latency instructions and loads by the clock (LA23; `tools/sm61/gen_timing.py`, `bench/sm61_timing.asm`, `bench/sm61_vtiming.asm`) | built 2026-12-03 (rig numbers to come) | [docs/instruction_timing.md](docs/instruction_timing.md) |
 | The host's own costs on the Celeron, ready to run on the rig (LA14; `bench/host_costs.asm`) | built 2026-12-03 (rig numbers to come) | [docs/host_costs.md](docs/host_costs.md) |
 | The n-gram table rows each token reads (the host's share of layer 1) (`00-engine/kernels/sm61/gp10x_ple.asm`) | done 2026-12-03 | [docs/ngram_rows.md](docs/ngram_rows.md) |
@@ -77,8 +77,8 @@ reports what fails in plain terms.
 OGKM=... GGUFPY=... CUBINS=... LISTINGS=... LLAMA_SRC=... p106/tests/check_all.sh
 ```
 
-Twenty checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
-the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split, the micro-batch taper, the host-cost benchmark, the timing kernels, the GGUF reader, every kernel's launch needs, the
+Twenty-one checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
+the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split and merges, the micro-batch taper, the host-cost benchmark, the timing kernels, the GGUF reader, every kernel's launch needs, the
 fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the
 first-light kit, and the hazard checker's baselines (latencies and dual issue).
 

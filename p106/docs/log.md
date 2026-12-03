@@ -460,3 +460,15 @@ agent-check texts split the same; a control with Qwen2's expression differs on 1
 not work at first:** with upstream's own table (Unicode 16.0.0), 4,433 code points split differently: characters newer
 than the fork's tables (U+0897, U+1C89 …) are letters to upstream and unassigned to llama.cpp. Random texts never hit
 them; only the every-code-point probe did.
+
+## 2026-12-03 04:21–04:27: the tokenizer's BPE merges (LA44)
+
+**What:** a check of upstream's merge engine (`shared/tokenizer.asm`) on llama.cpp's Qwen2 test vocabulary from the
+fork (`models/ggml-vocab-qwen2.gguf` and its `.inp`/`.out`), which uses the same plain byte-level BPE as Flash-Next's
+`qwen35` vocabulary: `tests/bpe/make_vocab.py`, `bpe_harness.asm` (upstream's `tokenizer_init` and `encode` path,
+unchanged), `bpe_test.py`, `bpe_ref.py`. Details: [pretokenizer.md](pretokenizer.md), "The BPE merges".
+
+**Tests:** `tests/bpe/check_bpe.sh`: all 47 test strings give llama.cpp's expected ids; 20,465 generated and
+agent-check texts agree with a transcription of llama.cpp's merge loop; two changed engines refused. **PASS.** **What
+did not work at first:** gguf-py needs a `yaml` stub to import in the image, and `python3 -I` leaves the script's own
+folder off the import path.

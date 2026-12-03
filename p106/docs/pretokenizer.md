@@ -1,4 +1,4 @@
-# The tokenizer's text split, as Miner Llama splits it
+# The tokenizer, as Miner Llama tokenizes: the text split and the BPE merges
 
 **Result (2026-12-03):** with the character classes taken from Miner Llama's own Unicode tables
 (`00-engine/kernels/sm61/qwen35_unicode/unicode.inc`, generated), upstream's Qwen3.5 tokenizer splits text into
@@ -45,5 +45,32 @@ the oracle calls the fork's `unicode_regex_split` with the `qwen35` expression v
 | upstream's Unicode 16 table, for the record | 4,433 code points split differently |
 | control: the oracle with Qwen2's expression (no marks in letter runs) | 15,042 of 20,000 texts differ: the corpus tells the two rules apart |
 
-Still to check against Miner Llama: the BPE merges and the special tokens with Flash-Next's own vocabulary (the
-first shard's metadata, on the rig), and invalid UTF-8 (never in a JSON prompt).
+## The BPE merges (`p106/tests/bpe/check_bpe.sh`)
+
+**Result (2026-12-03):** upstream's merge engine (`shared/tokenizer.asm`, `tok_encode_bpe`) gives llama.cpp's
+expected ids for all 47 strings of llama.cpp's own Qwen2 tokenizer test, and the same ids as a transcription of
+llama.cpp's merge loop for 20,465 more texts.
+
+Flash-Next's vocabulary is in its first shard, not here; but the fork tokenizes `qwen35` and `qwen2` vocabularies with
+the same algorithm (byte-level BPE, plain merges: `ignore_merges` off for both), so llama.cpp's Qwen2 test vocabulary
+(`models/ggml-vocab-qwen2.gguf`, 151,936 tokens and 151,387 merges, with the test strings and the ids llama.cpp's test
+requires in `.inp`/`.out`) exercises the engine Flash-Next will use. Upstream's engine starts from one token per byte
+and merges the leftmost pair of lowest rank until none is left; llama.cpp keeps a queue of pairs ordered by rank, then
+by position, which merges in the same order.
+
+`make_vocab.py` writes a vocabulary-only GGUF from the test vocabulary (tokens, merges, token types, plus `<think>` and
+`</think>` at the end, which upstream's `tokenizer_init` looks up); the harness loads it through `tokenizer_init` with a
+minimal `gg_meta` and sends each piece through `tok_encode_bpe`.
+
+| Test | Result |
+|---|---|
+| llama.cpp's 47 Qwen2 test strings, cut by the fork's own Qwen2 split, through upstream's engine | all 47 give the expected ids (389 ids) |
+| the same strings cut by the `qwen35` split instead, for the record | the same ids (no test string tells the two splits apart) |
+| 20,000 generated texts and the 465 agent-check texts, cut by the fork's `qwen35` split, against a direct Python transcription of `llm_tokenizer_bpe_session::tokenize` (one symbol a byte, a rank-then-position queue, stale pairs skipped, byte tokens for symbols outside the vocabulary) | 20,465 the same (759,972 pieces, 1,697,309 ids) |
+| control: equal ranks merged rightmost first | refused (6 of 47 differ) |
+| control: the first mergeable pair instead of the lowest rank | refused (23 of 47 differ) |
+
+The transcription is not Miner Llama's compiled code; the 47 strings are the exact reference, and the wider set guards
+inputs they do not reach (long words, rare scripts, emoji sequences, code). Still to check against Miner Llama with
+Flash-Next's own vocabulary (row LA44): its special tokens and the chat markers, token for token on an agent-check
+session's prompts.
