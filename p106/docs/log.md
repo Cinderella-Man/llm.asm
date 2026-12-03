@@ -317,7 +317,7 @@ inputs are not given); the hazard check asserts the recorded baseline (at most 9
 [kernel_families.md](kernel_families.md). **Checked:** the families add up to all 10,075 kernels; 9,164 serve the
 graph's operations. The census on the rig (LA03) will say which instantiations run.
 
-## 2026-12-03 02:29–02:34: the sampler's random draws
+## 2026-12-03 02:29–02:30: the sampler's random draws
 
 **What:** `00-engine/kernels/sm61/gp10x_rng.asm`: MT19937, libstdc++'s uniform double draw cast to float, and Miner
 Llama's position-keyed seeding, so the port hands its cards the same random numbers Miner Llama does. Details:
@@ -325,3 +325,11 @@ Llama's position-keyed seeding, so the port hands its cards the same random numb
 
 **Tests:** `tests/rng/check_rng.sh`: 650,622 values identical to libstdc++ and Miner Llama's functions; dropping the
 low generator output is refused. **PASS** on the first run.
+
+## 2026-12-03 02:31–02:38: the micro-batch taper
+
+**What:** `00-engine/kernels/sm61/gp10x_taper.asm`: Miner Llama's micro-batch plan (`--ubatch-taper`, the v5 preset's
+`short=600:64` with `-ub 512`), so a prompt is cut where Miner Llama cuts it. Details: [ubatch_taper.md](ubatch_taper.md).
+
+**Tests:** `tests/taper/check_taper.sh`: 60,000 calls identical to Miner Llama's `llama_ubatch_taper_plan` compiled
+from its source; swapped halves refused. **PASS** on the first run.
