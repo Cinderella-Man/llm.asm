@@ -41,5 +41,29 @@ if [ "$rc" = 1 ] && grep -q "differs from the CPU" "$tmp/b.txt"; then
 else
     echo "FAIL  the corrupted value was not reported (exit $rc)"; fail=1
 fi
+# the relu_sqr test the same way (cubin 51)
+c=llama-server.51
+python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+    "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null || exit 1
+python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null || exit 1
+nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm" || exit 1
+for v in "self -DSELFTEST" "broken -DSELFTEST -DSELFTEST_BREAK"; do
+    set -- $v
+    n=u$1; shift
+    nasm -f elf64 -Werror $inc "$@" -o "$tmp/$n.o" p106/tests/fakerm/gp10x_unary_test.asm || exit 1
+    ld -static -nostdlib -o "$tmp/$n" "$tmp/$n.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" || exit 1
+done
+"$tmp/fakerm" "$tmp/us.jsonl" "$tmp/uself" > "$tmp/us.txt"; rc=$?
+if [ "$rc" = 0 ] && grep -q "output ok" "$tmp/us.txt"; then
+    echo "ok    relu_sqr emulated: $(grep -m1 "output ok" "$tmp/us.txt")"
+else
+    echo "FAIL  the relu_sqr self-test (exit $rc): $(cat "$tmp/us.txt")"; fail=1
+fi
+"$tmp/fakerm" "$tmp/ub.jsonl" "$tmp/ubroken" > "$tmp/ub.txt"; rc=$?
+if [ "$rc" = 1 ] && grep -q "differs from the CPU" "$tmp/ub.txt"; then
+    echo "control (one relu_sqr value off by its last bit): refused: $(grep -m1 "differs" "$tmp/ub.txt" | cut -c1-90)"
+else
+    echo "FAIL  the corrupted relu_sqr value was not reported (exit $rc)"; fail=1
+fi
 rm -rf "$tmp"
 [ $fail = 0 ] && echo "kernel_tests: PASS" || { echo "kernel_tests: FAIL"; exit 1; }

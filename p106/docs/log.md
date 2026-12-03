@@ -673,3 +673,5 @@ constants and the check run on the fake driver too (`tests/fakerm/check_kernel_t
 last bit is reported; the dry run launches once with no violation. **PASS.** **What did not work at first:** the
 first dimensions were powers of two, whose fast-division multipliers are trivial (1), so they would not have tested
 the constants; the tensor is 64 × 6 × 5 × 34 now.
+The relu_sqr test got the same self-test build (05:48): its emulation and check agree on all 65,536 values, and one
+corrupted value is reported.

@@ -5,6 +5,9 @@
 ; mixed, magnitudes from about 1e-15 to 1e18 (no denormal inputs or results, no overflow), zeros of both signs among
 ; them. Its parameters (x, dst, k) are where the cubin and the fork's declaration put them (kernel_params.py). The
 ; output buffer starts filled with a marker, so a kernel that did not run is told from one that computed wrong.
+;   -DSELFTEST: the kernel is emulated on the CPU (fmaxf(x, 0) squared, from the inputs and k as written in the
+;   parameter block) into the read-back buffer, and the same check runs (for the fake driver, which runs no kernels);
+;   -DSELFTEST_BREAK also corrupts one value, which the check must report.
 ; Exit 0 and "relu_sqr kernel output ok: 65536 values, each equal to the CPU's" on a card. Exit 3 and "relu_sqr
 ; kernel launched; its output was not written" when nothing changed (the fake GPU does not run kernels). Exit 1
 ; otherwise.
@@ -213,10 +216,30 @@ _start:
     cmp     dword [rbx + W_REL], 0x5106
     jne     .fail
     inc     r15d                                ; 6: read back and compare with the CPU
+%ifdef SELFTEST
+    mov     rsi, [rng]                          ; emulate: dst[i] = r * r, r = fmaxf(x[i], 0), for i < k (as written)
+    mov     r8d, [rbx + W_CB0 + 0x150]
+    xor     ecx, ecx
+.em:
+    cmp     ecx, r8d
+    jae     .emd
+    movss   xmm0, [rsi + rcx * 4]
+    xorps   xmm1, xmm1
+    maxss   xmm1, xmm0                          ; the larger of 0 and x (0 for NaN or a zero of either sign)
+    mulss   xmm1, xmm1
+    movss   [r13 + rcx * 4], xmm1
+    inc     ecx
+    jmp     .em
+.emd:
+%ifdef SELFTEST_BREAK
+    xor     dword [r13 + 1234 * 4], 1
+%endif
+%else
     mov     rdi, r13
     mov     rsi, rbp
     mov     edx, N * 4
     call    gpu_dma_copy
+%endif
     mov     rsi, [rng]                          ; the host copy of x
     xor     ecx, ecx
     xor     edx, edx                            ; elements still holding the marker
