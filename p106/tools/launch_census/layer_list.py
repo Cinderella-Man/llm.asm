@@ -172,6 +172,10 @@ def main():
         if "keepalive" in name:
             skipped.append(f"line {i}: {name[:40]} (Miner Llama's clock keep-alive, on its own stream)")
             continue
+        if "k_hop_mb_send" in name:                 # a window that ends at the hop's send (launch_log.c SNAP_ENDS):
+            hops["out"] = f                         # the hop out, which the replay carries itself
+            skipped.append(f"line {i}: {name[:40]} (the hop's send: carried by the replay)")
+            continue
         rel, blank = [], bytearray(raw)
         for fname, ty, o, sz in kern.get(norm(name), []):
             if "*" in ty and sz == 8:
