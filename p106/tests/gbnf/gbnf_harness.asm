@@ -5,12 +5,13 @@
 ;   gbnf_harness [--init | --stacks] <file>...   (--init: after gbnf_init, the start-up; --stacks: and the first
 ;   stacks, one line each: "s rule:offset ...", bottom first; --accept: the file is a grammar, a line "%%%%" and a
 ;   text in pieces cut at byte 1; the stacks after taking them one after another; --tokens: the same, with lines
-;   "<token id> <its text in hex>" after the "%%%%" line, each token taken in turn ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
+;   "<token id> <its text in hex>" after the "%%%%" line, each token taken in turn; --partial: after the start-up,
+;   for every character element that starts a class, one digit per split state of a fixed list: could it match ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
 ; ============================================================================
 bits 64
 default rel
 
-extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str, gbnf_accept_token
+extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str, gbnf_accept_token, gbnf_match_partial
 
 %define CAP_ELEMS   (4 << 20)
 %define CAP_RULES   (1 << 20)
@@ -28,6 +29,12 @@ s_root:     db " root ", 0
 s_error:    db "error", 10, 0
 s_cap:      db "capacity", 10, 0
 s_partial:  db " partial ", 0
+s_okp:      db "ok", 10, 0
+; split states (value, n_remain): invalid, overlong, the starts and middles of real 2-, 3- and 4-byte characters
+%define NSTATES 20
+align 4
+states:     dd 0, -1, 0, 1, 1, 1, 2, 1, 3, 1, 0x1f, 1, 0x138, 1, 0x7d8, 1, 0, 2, 1, 2
+            dd 4, 2, 0xd, 2, 0xf, 2, 0x1f, 2, 0, 3, 1, 3, 4, 3, 7, 3, 0x1e, 2, 0x3c, 1
 s_reject:   db "reject", 10, 0
 
 section .bss
@@ -54,6 +61,7 @@ obuf:       resb 65536
 olen:       resq 1
 rootid:     resd 1
 tokid:      resd 1
+pstate:     resq 1
 doinit:     resb 1
 
 section .text
@@ -211,8 +219,14 @@ _start:
     jmp     .file
 .tk:
     cmp     dword [rax], '--to'
-    jne     .file
+    jne     .pa
     mov     byte [doinit], 4
+    inc     r14
+    jmp     .file
+.pa:
+    cmp     dword [rax], '--pa'
+    jne     .file
+    mov     byte [doinit], 5
     inc     r14
 .file:
     cmp     r14, r12
@@ -287,6 +301,8 @@ _start:
     jnz     .err
     mov     eax, [rootid]
     mov     [g + 128], eax
+    cmp     byte [doinit], 5
+    je      .partial
     cmp     byte [doinit], 2
     jb      .print
     lea     rdi, [g]
@@ -416,6 +432,69 @@ _start:
     test    eax, eax
     jnz     .err
     jmp     .tline
+.partial:                                       ; "ok", then per class start "p <rule>:<offset> <digits>"
+    lea     rdi, [s_okp]
+    call    out_str
+    xor     ebx, ebx                            ; rule
+.pr_r:
+    cmp     rbx, [g + 40]
+    jae     .next
+    mov     rdx, [g + 24]
+    mov     r15d, [rdx + rbx * 8 + 4]           ; count
+    xor     ebp, ebp                            ; offset
+.pr_e:
+    cmp     ebp, r15d
+    jae     .pr_rn
+    mov     rdx, [g + 24]
+    mov     eax, [rdx + rbx * 8]
+    add     eax, ebp
+    mov     rdx, [g + 0]
+    mov     eax, [rdx + rax * 8]                ; type
+    cmp     eax, 3
+    je      .pr_go
+    cmp     eax, 4
+    je      .pr_go
+    cmp     eax, 7
+    jne     .pr_en
+.pr_go:
+    mov     al, 'p'
+    call    out_ch
+    mov     al, ' '
+    call    out_ch
+    mov     rax, rbx
+    call    out_u64
+    mov     al, ':'
+    call    out_ch
+    mov     eax, ebp
+    call    out_u64
+    mov     al, ' '
+    call    out_ch
+    mov     qword [pstate], 0                   ; state (r12 holds the argument count)
+.pr_s:
+    mov     rax, [pstate]
+    cmp     eax, NSTATES
+    jae     .pr_sd
+    lea     rcx, [states]
+    mov     edx, [rcx + rax * 8]
+    mov     ecx, [rcx + rax * 8 + 4]
+    mov     rsi, rbp
+    shl     rsi, 32
+    or      rsi, rbx
+    lea     rdi, [g]
+    call    gbnf_match_partial
+    add     al, '0'
+    call    out_ch
+    inc     qword [pstate]
+    jmp     .pr_s
+.pr_sd:
+    mov     al, 10
+    call    out_ch
+.pr_en:
+    inc     ebp
+    jmp     .pr_e
+.pr_rn:
+    inc     rbx
+    jmp     .pr_r
 .rej:
     lea     rdi, [s_reject]
     call    out_str

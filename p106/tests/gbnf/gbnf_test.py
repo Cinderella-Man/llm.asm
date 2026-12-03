@@ -287,7 +287,7 @@ def run_each(prog, files):
 def split(text):
     blocks, cur = [], None
     for line in text.splitlines():
-        if line.startswith(("ok ", "error", "capacity", "reject")):
+        if line.startswith(("ok", "error", "capacity", "reject")) and not line.startswith("ok:"):
             if cur is not None:
                 blocks.append(cur)
             cur = [line]
@@ -303,7 +303,7 @@ def split(text):
 
 def main():
     args = sys.argv[1:]
-    if args and args[0] in ("--init", "--stacks", "--accept", "--tokens"):
+    if args and args[0] in ("--init", "--stacks", "--accept", "--tokens", "--partial"):
         MODE.append(args[0])
         args = args[1:]
     harness, oracle, n, seed = args[0], args[1], int(args[2]), int(args[3])
@@ -384,8 +384,11 @@ def main():
     what = {"--init": "started up (left-factored, left recursion refused)",
             "--stacks": "started up with their first stacks",
             "--accept": "and texts taken by the grammar",
-            "--tokens": "and token sequences taken by the grammar"}.get(MODE[0] if MODE else "", "parsed")
+            "--tokens": "and token sequences taken by the grammar",
+            "--partial": "and every class against 20 split characters"}.get(MODE[0] if MODE else "", "parsed")
     detail = f"({rules} rules, every element equal)" if MODE not in (["--accept"], ["--tokens"]) else "(all taken, stacks left)"
+    if MODE == ["--partial"]:
+        detail = f"({rules} class starts, 20 answers each, all equal)"
     print(f"ok    {len(texts)} grammar texts {what} the same: {ok} accepted {detail}, "
           f"{err} refused by both ({len(given)} given files, {n} random and edited)")
     if MODE and MODE[0] == "--stacks":

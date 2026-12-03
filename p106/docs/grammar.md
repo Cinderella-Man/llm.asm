@@ -154,9 +154,19 @@ tokens taken as text; a token range's high end left out), ten in all. 2,008 inst
 **PASS** (07:26). **What did not work at first:** random token sequences never reached inside a tool call, so both
 planted mistakes passed until the directed tool-call sequences and range ends were added.
 
+## A split character against a class (2026-12-03)
+
+`gbnf_match_partial` (same file) answers what the mask asks at the end of a token that stops inside a character: can
+some way of finishing it match this class (`llama_grammar_match_partial_char`: an invalid state or an overlong 2-byte
+start never matches; the code points it could become, low to high, against each character and range; `.` anything).
+**Test:** `check_gbnf.sh --partial`: every class start of 613 grammars (265,672) against 20 split states (invalid,
+overlong, the starts and middles of real 2-, 3- and 4-byte characters), each answer the same as the fork's own static
+function; a planted mistake (the overlong start let through) caught, eleven in all. **PASS** (07:31).
+
 Not yet ported: the end-of-generation check (`llama_grammar_accept_impl`: allowed only when a stack is empty), the
-one-token check and the full-row mask (`llama_grammar_apply_impl` / `llama_grammar_reject_candidates`, with partial
-characters), and the sampler's use (prefill, resample with its own draw); next, against the fork's code the same way.
+one-token check and the full-row mask (`llama_grammar_apply_impl` / `llama_grammar_reject_candidates`, a level per code
+point over the candidates), and the sampler's use (prefill, resample with its own draw); next, against the fork's code
+the same way.
 
 **Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens

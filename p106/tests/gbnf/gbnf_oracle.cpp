@@ -1,7 +1,7 @@
 // gbnf_oracle.cpp - Miner Llama's grammar parser (src/llama-grammar.cpp at the v5 build's commit, compiled as it is)
 // on GBNF texts: per text, "ok <n rules> root <id>" and each rule's elements ("<id>: t:v t:v ..."), or "error". The
 // reference for the port's parser (00-engine/kernels/sm61/gp10x_gbnf.asm, LA27).
-//   gbnf_oracle [--init | --stacks | --accept | --tokens] <file>...  (no vocabulary: token references only by id, <[...]>)
+//   gbnf_oracle [--init | --stacks | --accept | --tokens | --partial] <file>...  (no vocabulary: token references only by id, <[...]>)
 // --init: the rules after the fork's start-up up to its first stacks (llama_grammar_init_impl's own steps: the root
 // symbol required, the rules copied, llama_grammar_left_factor, llama_grammar_detect_left_recursion), or "error" when
 // it refuses the grammar. The fork's source is included whole so that its static functions are called as they are.
@@ -22,9 +22,10 @@ void llama_log_internal(ggml_log_level, const char *, ...) {}   // the library's
 int main(int argc, char ** argv) {
     int a = 1;
     const bool tokens = argc > 1 && std::string(argv[1]) == "--tokens";
+    const bool partial = argc > 1 && std::string(argv[1]) == "--partial";
     const bool accept = tokens || (argc > 1 && std::string(argv[1]) == "--accept");
     const bool stacks_too = accept || (argc > 1 && std::string(argv[1]) == "--stacks");
-    const bool init = stacks_too || (argc > 1 && std::string(argv[1]) == "--init");
+    const bool init = stacks_too || partial || (argc > 1 && std::string(argv[1]) == "--init");
     if (init) {
         a++;
     }
@@ -88,6 +89,26 @@ int main(int argc, char ** argv) {
         if (stacks_too) {                               // moved, as init_impl moves them: the stacks point into them
             shared = std::make_shared<const llama_grammar_rules>(std::move(vec_rules));
             rules = shared.get();
+        }
+        if (partial) {                                  // llama_grammar_match_partial_char on every class start
+            static const llama_partial_utf8 states[] = { {0, -1}, {0, 1}, {1, 1}, {2, 1}, {3, 1}, {0x1f, 1}, {0x138, 1},
+                {0x7d8, 1}, {0, 2}, {1, 2}, {4, 2}, {0xd, 2}, {0xf, 2}, {0x1f, 2}, {0, 3}, {1, 3}, {4, 3}, {7, 3},
+                {0x1e, 2}, {0x3c, 1} };
+            printf("ok\n");
+            for (size_t r = 0; r < rules->size(); r++) {
+                for (size_t e = 0; e < (*rules)[r].size(); e++) {
+                    const auto t = (*rules)[r][e].type;
+                    if (t != LLAMA_GRETYPE_CHAR && t != LLAMA_GRETYPE_CHAR_NOT && t != LLAMA_GRETYPE_CHAR_ANY) {
+                        continue;
+                    }
+                    printf("p %zu:%zu ", r, e);
+                    for (const auto & st : states) {
+                        printf("%d", llama_grammar_match_partial_char(&(*rules)[r][e], st) ? 1 : 0);
+                    }
+                    printf("\n");
+                }
+            }
+            continue;
         }
         llama_grammar_stacks stacks;
         if (stacks_too) {

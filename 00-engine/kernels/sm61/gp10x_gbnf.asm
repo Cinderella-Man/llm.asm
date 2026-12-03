@@ -2509,3 +2509,111 @@ match_token:
     pop     rbx
     pop     rcx
     ret
+
+; ============================================================================ a split character against a class
+; gbnf_match_partial(rdi = struct GBNF, rsi = a character element (rule | offset << 32), edx = the split character's
+; bits so far, ecx = its bytes still to come (signed)) -> rax = 1 if some way of finishing it matches the class
+; (llama_grammar_match_partial_char: invalid or overlong starts never match; the code points it could become,
+; low..high, against each character or range of the class; '.' matches anything)
+global gbnf_match_partial
+
+gbnf_match_partial:
+    push    rbx
+    push    r12
+    push    r13
+    push    r15
+    mov     r15, rdi
+    mov     r8, rsi
+    xor     eax, eax
+    test    ecx, ecx
+    js      .ret
+    cmp     ecx, 1
+    jne     .ok
+    cmp     edx, 2
+    jb      .ret                                ; a 2-byte start below 0xC2: overlong
+.ok:
+    imul    ecx, ecx, 6
+    mov     r12d, edx
+    shl     r12d, cl                            ; low
+    mov     r13d, 1
+    shl     r13d, cl
+    dec     r13d
+    or      r13d, r12d                          ; high
+    test    r12d, r12d
+    jnz     .lowd
+    cmp     ecx, 12
+    jne     .l3
+    mov     r12d, 1 << 11
+    jmp     .lowd
+.l3:
+    cmp     ecx, 18
+    jne     .lowd
+    mov     r12d, 1 << 16
+.lowd:
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    xor     ebx, ebx                            ; positive: CHAR or CHAR_ANY
+    cmp     eax, T_CHAR
+    je      .pos
+    cmp     eax, T_ANY
+    jne     .l
+.pos:
+    mov     ebx, 1
+.l:
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    mov     r9, rax
+    inc     edx
+    call    elem_at
+    cmp     eax, T_RNG
+    jne     .one
+    mov     rcx, r9
+    shr     rcx, 32                             ; the range's low end
+    shr     rax, 32                             ; its high end
+    cmp     ecx, r13d
+    ja      .a2
+    cmp     r12d, eax
+    ja      .a2
+    mov     eax, ebx
+    jmp     .ret
+.a2:
+    mov     eax, 2
+    jmp     .adv
+.one:
+    cmp     r9d, T_ANY
+    jne     .exact
+    mov     eax, 1
+    jmp     .ret
+.exact:
+    mov     rcx, r9
+    shr     rcx, 32
+    cmp     r12d, ecx
+    ja      .a1
+    cmp     ecx, r13d
+    ja      .a1
+    mov     eax, ebx
+    jmp     .ret
+.a1:
+    mov     eax, 1
+.adv:
+    shl     rax, 32
+    add     r8, rax
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_CHAR_ALT
+    je      .l
+    xor     eax, eax
+    test    ebx, ebx
+    sete    al
+.ret:
+    pop     r15
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret

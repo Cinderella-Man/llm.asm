@@ -781,3 +781,10 @@ so two planted mistakes passed until directed sequences were added.
 92/89 (RoPE), `SQRT` 33. Write-up: [kernel_meta.md](kernel_meta.md), "Approximate special functions". It follows from
 the quantizer finding (05:48): imported code keeps parity by itself; CPU references and any kernel the port writes
 itself have to account for these operations.
+
+## 2026-12-03 07:29–07:32: a split character against a class, as the fork's
+
+**What:** `gbnf_match_partial` in `gp10x_gbnf.asm` (`llama_grammar_match_partial_char`), the piece of the mask for
+tokens that end inside a character. **Tests:** `check_gbnf.sh --partial`: 265,672 class starts of 613 grammars against
+20 split states, every answer the same as the fork's function; eleven planted mistakes in all caught. **PASS.**
+**What did not work at first:** the harness's new loop reused the register holding the argument count.
