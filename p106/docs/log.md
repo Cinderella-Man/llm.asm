@@ -716,3 +716,16 @@ schemas the oracle's grammar equals the one the v5 server logged on a rig (C1080
 special tokens, and with `<tool_call>` one id off, it differs. **PASS.** **What did not work at first:** without a
 vocabulary the chat layer spells `<tool_call>` as text (a 65-rule character automaton), which is not what the server
 builds; the fix was the chat layer's own hook for special tokens (`common_chat_templates_set_specials`).
+
+## 2026-12-03 06:15–06:35: the GBNF parser in assembly, identical to the fork's on 6,010 texts
+
+**What:** `00-engine/kernels/sm61/gp10x_gbnf.asm`: llama.cpp's grammar format parsed into llama-grammar's rules as
+Miner Llama's parser does it (rule ids, elements, the repetition rewrite, limits, refusals), for the tool-call grammar
+the server builds per request. Write-up: [grammar.md](grammar.md), "The port's parser".
+
+**Tests:** `tests/gbnf/check_gbnf.sh` against the fork's `llama_grammar_parser` compiled as it is: the agent check's
+grammar, llama.cpp's sample grammars, random grammars and random edits, 6,010 texts, 1,723 accepted with 81,055 rules
+equal element for element, 4,287 refused by both; three planted mistakes caught; no instruction the Celeron lacks.
+**PASS.** **What did not work at first:** synthesized names were recorded at offset 0 (the symbol lookup reuses the
+register that held the new name's address), so the agent grammar was refused as having an undefined rule; found by
+recording where a refusal happens (now part of the result).

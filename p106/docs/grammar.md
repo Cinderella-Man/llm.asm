@@ -65,7 +65,30 @@ itself logged on a rig, byte for byte (registry row C1080 of the public `llms-on
 3. **The sampler's use of it:** the prefill, the one-token check after the card's draw, the full-row mask and host
    resample on a refusal (every token's text, 248,320 of them), the draw taken for the refused token.
 
-**Test:** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
+## The port's parser (2026-12-03)
+
+`00-engine/kernels/sm61/gp10x_gbnf.asm`, `gbnf_parse`: a line-by-line port of the fork's `llama_grammar_parser`
+(`src/llama-grammar.cpp` at `2d839da1d`) into tables the caller gives (elements, rules, symbols, names, two work
+areas). Same rule ids (names in order of first appearance, then the synthesized `<rule>_<id>` rules for groups and
+repetitions), same elements, the same rewrite of `*`, `+`, `?`, `{m,n}`, the same limits (2,000 repetitions, 256
+nested groups) and the same texts refused; on a refusal it says where. Not ported: tokens written as text
+(`<think>`), which need the vocabulary and which the fork also refuses without one. 883 instructions, none the
+Celeron lacks.
+
+**Test:** `tests/gbnf/check_gbnf.sh` (in the suite, input `LLAMA_TREE` with `src/llama-grammar.cpp`): the port
+against the fork's parser compiled as it is (`gbnf_oracle.cpp`) on the agent check's grammar (token-aware and as
+text), llama.cpp's eight sample grammars, 4,000 random grammars from every construct of the format and 2,000 random
+edits of the given files: 6,010 texts, 1,723 accepted by both with all 81,055 rules equal element for element, 4,287
+refused by both. Three planted mistakes (a class's second character typed CHAR, `x*`'s rule referring to the wrong
+rule, a group's repetition count taken from 0 symbols) are each caught. **PASS** (06:33). **What did not work at
+first:** the first run refused the agent check's grammar: new synthesized names were all recorded at offset 0 of the
+name table (a register the symbol lookup reuses), so names collided; the lookup's registers are now kept apart.
+
+Next for the engine: the fork's start-up of a grammar (`llama_grammar_init_impl`: left factoring, the left-recursion
+check, the first stacks) and the matcher (advance by code point with partial UTF-8, token elements, the one-token
+check and the full-row mask), each against the fork's own code the same way.
+
+**Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens
 `<tool_call>` `</tool_call>` `<think>` `</think>`; controls: without the special tokens, and with `<tool_call>` one id
 off, it differs. **PASS** (2026-12-03 06:11).
