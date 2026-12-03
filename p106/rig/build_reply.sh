@@ -8,6 +8,9 @@
 # image:
 #   CUBINS=<carved sm_61 cubins> KTABLE=<kernel_named.tsv> RUN=<the census run: launches.tsv, allocs.tsv, snap/index.tsv>
 #   PINC=<prompt_inputs.inc> [LIST_ARGS=<more layer_list.py options>] p106/rig/build_reply.sh <out dir>
+# The router as Miner Llama computes it (docs/router_order.md): LIST_ARGS="--tensors
+# p106/docs/tables/flash_next_v5_tensors.tsv --cublas-router" and CUBINS a folder with Miner Llama's cubins and the
+# port's llmasm_router.sm_61.cubin (tools/cublas_probe/build.sh).
 # On the rig (mkdir <the run>/reply_in first): ./gp10x_reply_test <first GGUF shard> <the run's snap folder> <third
 # GGUF shard>
 set -eu

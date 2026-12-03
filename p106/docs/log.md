@@ -1274,3 +1274,35 @@ closest was 0.0029 away (token 13, the port's 0.9414 for " This" against the dra
 **Did not work first:** census r14 stopped at `run_census.sh`'s 600-second limit on the request (five windows of
 dumps), in the reply's first pass, now `REQ_TIMEOUT`; the test's token line printed inside card 8's first result line
 (run 1; fixed for run 2); `check_isa.py` read labels `.k1` to `.k6` as AVX-512 mask registers.
+
+## 2026-12-03 19:40–20:20: the router's drift closed, cuBLAS's summation order measured (LA74)
+
+**What:** the drift in the whole reply came from one place: Miner Llama computes the router of 4 tokens with
+cublasSgemm (T, N, 512 × 4 × 2,560), whose launches the census cannot see, and the port used another summation order.
+With 1 token Miner Llama uses its own `mul_mat_vec_f`, which the port replays as it is. cuBLAS's kernel cannot be named
+on these cards (cuda-gdb, nvprof and CUPTI refuse or stay silent on mining processors; its runtime launches through the
+driver's private export table), so its order was measured from outside ([router_order.md](router_order.md)):
+`tools/cublas_probe/sum_order_probe.cu` (every term 1 but 2^40 and −2^40 at two positions: the result counts the
+terms outside the smallest group that holds both), `sum_order_tree.py`, `sum_order_emul.c`; then
+`kernels_src/router_sgemm.cu` in that order, and `layer_list.py --cublas-router`.
+
+**The order:** 16 classes by position mod 16; in each, every 256 positions a chain of 16 FMAs in ascending order, the
+class's chains added in turn; the 16 class sums added in order.
+
+**Test 1, the order** (rig 1, 7,677 pair tests, the same in all rows and columns, in three runs on card 0 and one on
+card 5; `sum_order_emul.c` on random inputs): 2,048 of 2,048 outputs bit for bit cuBLAS's for each of two inputs; with
+the products rounded before adding, 1,603 and 1,630 differ. **PASS.** It holds for 4 tokens and 1; from 5 tokens on
+cuBLAS takes another algorithm (2,365 of 2,560 outputs differ at 5).
+
+**Test 2, the kernel** (`router_sgemm_test.cu` on rig 1): 4,096 of 4,096 outputs bit for bit cuBLAS's (4 tokens, two
+inputs), 512 of 512 at 1 token. **PASS.**
+
+**Test 3, the reply** (census r15, `--cublas-router`, binary md5 `43258bc648fdd13a1ae71dea5ca56be2`, 881 s): every
+buffer of all nine cards and every hop bit for bit Miner Llama's after the prompt's first and second pass; card 8's
+results bit for bit Miner Llama's in all three windowed passes (the first token's logits 25.5269 and 25.5106); all 24
+tokens Miner Llama's. After the later windowed passes one buffer a card differs, only in the server's rotating input
+copies, which the port's middle-pass list does not rotate (no pass reads another pass's copy). **PASS.**
+
+**Did not work first:** `cublas_spy.c` (a preloaded `dlsym` wrapping the driver entry points cuBLAS asks for) saw no
+launch; `cupti_launches.c` got no callback; the first probe runs disagreed in 6 of 7,677 tests, from a `cudaMemcpy`
+of pageable memory that cuBLAS's non-blocking stream did not wait for (the probes now copy on that stream).

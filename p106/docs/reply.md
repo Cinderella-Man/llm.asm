@@ -128,7 +128,9 @@ the close one: had the port's probability of " This" been 0.0029 lower, it would
 **So the drift matters only near a boundary.** With this seed the port's own router gives the same reply; a longer
 reply or another seed will sooner or later put a draw within the drift of a boundary, and then the port's and Miner
 Llama's replies part. Closing the drift (a router product that sums in cuBLAS's order, or Miner
-Llama sending its router to the kernel the port uses) removes that.
+Llama sending its router to the kernel the port uses) removes that. **Done:** [router_order.md](router_order.md), the
+router in cuBLAS's own order, measured from outside; with it the reply's logits and probabilities are bit for bit
+Miner Llama's.
 
 **Found on the way:**
 - census r14 stopped at the request's 600-second limit (five windows of dumps), in the reply's first pass; the limit
@@ -137,5 +139,5 @@ Llama sending its router to the kernel the port uses) removes that.
   work), so window 5's list could serve all 23; window 4's is kept for the first pass, as the census has it;
 - `scripts/check_isa.py` took labels named `.k1` to `.k6` for AVX-512 mask registers; renamed.
 
-**Left:** the drift (above); the prompt's inputs made at run time as the reply's are (they are files from the desk
+**Left:** the drift (above; closed in [router_order.md](router_order.md)); the prompt's inputs made at run time as the reply's are (they are files from the desk
 tools, and the same code makes the same bytes); a longer reply, or several, to see where the drift first parts them.

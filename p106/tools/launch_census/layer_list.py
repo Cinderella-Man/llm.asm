@@ -24,6 +24,12 @@ cuBLAS's logits.
 With --own-router as well, the router check is the router itself: its output goes into the buffer the peek would
 fill (the top-k's input), and the peek is left out, so no byte of the replay comes from cuBLAS (QUEUES LA56).
 
+With --cublas-router instead (the router's drift): where cuBLAS computed the router (a pass of 4 tokens: cublasSgemm),
+the port's router_sgemm_tn (kernels_src/router_sgemm.cu, cuBLAS's own summation order, bit for bit; its cubin
+llmasm_router.sm_61.cubin in the --cubins folder) writes the buffer the peek would fill; where Miner Llama computed it
+with its own mul_mat_vec_f (1 to 3 tokens: one block an expert, the launch just before the peek), the peek is only left
+out, as that launch is in the list.
+
 A 2-D copy (cudaMemcpy2DAsync) is replayed row by row with the pitches, width and height the logger recorded after
 its usual columns; a log from before the logger recorded them needs --copy2d, which gives them for every 2-D copy of
 the window (the replay's comparison then shows whether they were right).
@@ -276,6 +282,7 @@ def main():
                 results.append((hit[0], hit[1], int(f[4])))
     # the router checks: before each peek, the next mul_mat_vec_f launch with the router's weights
     own = "--own-router" in a
+    cub = "--cublas-router" in a
     if lay_names:
         extra, drop = [], set()
         for k, (t, kind, x) in enumerate(ops):
@@ -297,7 +304,22 @@ def main():
             nb = bytearray(blob)
             nb[128:132] = struct.pack("<I", ne0)                    # stride_row
             nb[136:140] = struct.pack("<I", ne1)                    # stride_col_dst: [512 experts, tokens]
-            if own:
+            if cub:
+                prev = next((o for o in reversed(ops[:k]) if o[1] == "launch"), None)
+                prel = {w: (r, d) for w, r, d in prev[2][6]} if prev else {}
+                if prev and "mul_mat_vec_f" in prev[2][1] and prel.get(0) == (-1, lay_offs[router]):
+                    drop.add(k)                                 # Miner Llama's own router, in the list
+                    continue
+                mc = re.search(r"mul_mat_vec_fIffLi(\d+)E", name)
+                if not mc:
+                    bad.append(f"peek at {t}: the tokens of {name[:60]} not read")
+                    continue
+                cblob = bytes(24) + struct.pack("<iii", ne1, int(mc.group(1)), ne0)   # W, x, C, m, n, k
+                nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (16, x[0], x[1])]
+                extra.append((t - 2, "launch", (line, "router_sgemm_tn", ((ne1 + 15) // 16, 1, 1), (256, 1, 1), 0,
+                                                cblob, nrel)))
+                drop.add(k)
+            elif own:
                 nrel = [(0, -1, lay_offs[router]), (8, rx[8][0], rx[8][1]), (104, x[0], x[1])]
                 extra.append((t - 2, "launch", (line, name, (ne1, 1, 1), b, smem, bytes(nb), nrel)))
                 drop.add(k)
