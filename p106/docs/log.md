@@ -829,3 +829,20 @@ A larger run (60 replies of up to 400 tokens, 2,000 random grammars) was stopped
 spent 28 minutes on one chunk of random grammars, and the driver ran the fork's side of all chunks before the port's.
 `mask_test.py` now gives each chunk 300 s and each case 60 s and leaves such cases out, counted; a run with it (310
 cases, 1,736 masks) agrees.
+
+## 2026-12-03 09:20–09:40: first light on a real rig (rig 2): the driver, nine cards, the hop, kernels, timings
+
+**What:** the kit run by hand on rig 2 (the owner opened rigs 1 and 2 for this work), one program at a time with the
+kernel log checked after each. Results: [first_light.md](first_light.md), "First light on a rig".
+
+**Found:** my own driver layer worked on real cards the first time (all 36 init steps, copy engine, launches, nine
+cards in one process, the CPU-free hop at 138 µs a hop against Miner Llama's 126.7 µs). Miner Llama's compiled kernels
+compute right on the cards. Two faults of mine: a kernel using a barrier launched with none declared (Xid 13; the card
+recovered by itself), and launches after the first reading cached parameters (every timing kernel's result written
+over the first one's): the QMD now invalidates the constant, shader-data and texture-data caches on every launch. With
+both fixed, every program passes: six ALU instructions take 6 cycles, MUFU about 13, a VRAM load 73 through L2, a launch
+5.5 µs more from one push buffer. The fixed-latency test's "identity" pairs cannot measure anything (an identity leaves
+the value unchanged): a design flaw, to be redone.
+
+**Tests:** `check_launch.sh` (the descriptor test's reference now sets the same bits), `check_kernel_tests.sh`,
+`check_first_light.sh`: **PASS**; the kit rebuilt and every step rerun on rig 2: **PASS**, no new kernel-log errors.

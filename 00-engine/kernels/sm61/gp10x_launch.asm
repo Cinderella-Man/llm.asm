@@ -59,6 +59,14 @@ gp10x_fill_qmd:
     dec     ecx
     jnz     .zero
     QSET    r8, QMD21_SM_GLOBAL_CACHING_ENABLE, 1
+    ; the caches a launch could read stale: the parameters (constant bank 0) and inputs are written by the CPU or the
+    ; copy engine at the same addresses launch after launch, so each launch drops the SMs' constant, shader-data and
+    ; texture-data caches first (as Mesa's Kepler launch does; its Pascal path flushes uploaded constant buffers with a
+    ; method instead). Seen on a P106 (2026-12-03): without them every timing kernel after the first read the first
+    ; one's parameters and wrote its result over the first one's
+    QSET    r8, QMD21_INVALIDATE_SHADER_CONSTANT_CACHE, 1
+    QSET    r8, QMD21_INVALIDATE_SHADER_DATA_CACHE, 1
+    QSET    r8, QMD21_INVALIDATE_TEXTURE_DATA_CACHE, 1
     QSET    r8, QMD21_RELEASE_MEMBAR_TYPE, QMD21_RELEASE_MEMBAR_TYPE_FE_SYSMEMBAR
     QSET    r8, QMD21_CWD_MEMBAR_TYPE, QMD21_CWD_MEMBAR_TYPE_L1_SYSMEMBAR
     QSET    r8, QMD21_API_VISIBLE_CALL_LIMIT, QMD21_API_VISIBLE_CALL_LIMIT_NO_CHECK

@@ -38,6 +38,9 @@ struct ci { uint64_t region, local_va, local_per_sm; };
 static void qmd(const struct lp *p, uint32_t *q) {
     memset(q, 0, 256);
     Q(q, SM_GLOBAL_CACHING_ENABLE, 1);
+    Q(q, INVALIDATE_SHADER_CONSTANT_CACHE, 1);     // every launch drops the caches the CPU's writes could leave stale
+    Q(q, INVALIDATE_SHADER_DATA_CACHE, 1);
+    Q(q, INVALIDATE_TEXTURE_DATA_CACHE, 1);
     Q(q, RELEASE_MEMBAR_TYPE, NVC1C0_QMDV02_01_RELEASE_MEMBAR_TYPE_FE_SYSMEMBAR);
     Q(q, CWD_MEMBAR_TYPE, NVC1C0_QMDV02_01_CWD_MEMBAR_TYPE_L1_SYSMEMBAR);
     Q(q, API_VISIBLE_CALL_LIMIT, NVC1C0_QMDV02_01_API_VISIBLE_CALL_LIMIT_NO_CHECK);

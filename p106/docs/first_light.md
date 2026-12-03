@@ -60,3 +60,31 @@ without a version check (step 1); `QMD_VERSION` fields zero or 2.1, the stack po
 unknown offset `0x10c` (step 1, then a smoke-kernel readback); the USERD mapping on real BAR1 memory (step 1); one
 UVM address space with nine GPUs (step 2); the system-memory duplicate across two P106s (step 3); the `vprintf` stub
 (step 4, only if a kernel aborts).
+
+## First light on a rig (2026-12-03, rig 2: nine P106-090, driver 580.178.04, stock clocks, just booted)
+
+Every program of the kit run by hand, one at a time, the kernel log checked after each.
+
+| Step | Result |
+|---|---|
+| 1 `gp10x_driver_test` | **passed the first time:** all 36 `gpu_init` steps against the real driver, a 64 KiB round trip through the copy engine, the hand-assembled smoke kernel launched and its output right |
+| 2 `gp10x_multi_test` | nine cards in one process, a round trip and a launch on each, data chained through all nine: passed |
+| 3 `gp10x_hop_test` | the CPU-free hop through nine cards, every run checked: 10,880 bytes (one token at the decode hop size) 1,106 µs a run through nine cards, **138 µs a hop** (least run 1,092 µs); 64 KiB 746 µs a hop. Miner Llama v5's staged ring takes 126.7 µs for one token's hop measured alone on rig 1 (C140 in `llms-on-crypto-mining-rigs`, `docs/data/2026-11-28_hop_speedup`) |
+| 3b `pcie_bw` | each card 188 MB/s host to VRAM (card 4: 199) and 212–213 MB/s back, every byte checked; all nine at once 788 and 792 MB/s in two runs |
+| 4 `gp10x_fill_test` | 65,536 values read back: right |
+| 4b `gp10x_unary_test` | relu² on 65,536 values, each equal to the CPU's bit for bit |
+| 4c `gp10x_scale_test` | scale_f32 with a 4-D index, 65,280 values where the CPU puts them, padding untouched |
+| 4d `gp10x_quant_test` | quantize_q8_1, all 69,120 bytes right; the 744 planted exact ties all rounded as an exact division would, so `MUFU.RCP` of 4 is exact |
+| 5 `sm61_timing` | **IADD, FFMA, XMAD, IDP.4A, ISCADD, FADD.FTZ: 6 cycles** (the smallest stall that gives the right count). The eight "identity + IADD" pairs say 1 cycle, which only shows the design cannot measure them: an identity step leaves R0 unchanged, so a stale read looks like a fresh one (to be redone with steps that change the value) |
+| 6 `sm61_vtiming` | a dependent step: MUFU RCP/RSQ/SQRT/SIN 13.0 cycles, EX2 14.6, LG2 13.7, COS 12.0; POPC 14.6; FLO 13.0; I2F then F2I 26.0; SHFL.IDX 24.0; BAR.SYNC 10.7; LDS 24.0; LDG.E from VRAM 73.2 and from host memory 57.6 (through L2), LDG.E.CI 82.4 and 82.1 |
+| 7 `sm61_throughput` | per SM per clock with 1,024 threads: FFMA 98.4 and 98.2 (two runs), FADD 98.3 and 98.5, IADD 98.2 and 98.8, XMAD 97.2 and 98.3, IDP.4A 97.5 and 97.8, LOP3 98.4 and 99.1, SHL 62.5 and 63.0, MUFU.RCP 31.6 and 31.7, LDS 31.3 and 31.4, SHFL.IDX 31.0 and 31.0 |
+| 7b `launch_cost` | from one push buffer: the first launch 15 µs, each more **5.5 µs** back to back and 6.6 µs with a wait for idle after each (the same with and without the cache bits below) |
+
+**Two faults found, both mine, both fixed (fork, the next commit):**
+- **The variable-latency kernels declared no barrier** while one of them runs `BAR.SYNC 0`: the card stopped it with
+  Xid 13 "Illegal Instruction Parameter" (warp error 0x0b) on card 0, and the program waited 90 s for a semaphore that
+  never came. The card recovered by itself: the next programs ran on it, memory back to 0. Fix: one barrier declared.
+- **Launches after the first read the first one's parameters:** the descriptor (QMD) and constant bank 0 sit at the same
+  address launch after launch, and the CPU rewrites them in place; the SMs kept the old constants, so every timing
+  kernel wrote its result over the first one's. Fix: every launch sets the QMD's invalidate bits for the constant,
+  shader-data and texture-data caches (as Mesa's Kepler launch does). Single-launch tests could not show it.

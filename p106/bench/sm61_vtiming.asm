@@ -114,6 +114,8 @@ _start:
     mov     dword [rsi + LP_BLOCK_Z], 1
     mov     dword [rsi + LP_REGS], 16
     mov     dword [rsi + LP_SMEM], 256          ; the LDS chain's word
+    mov     dword [rsi + LP_BARRIERS], 1        ; the BAR.SYNC chain uses barrier 0: declared, or the card faults
+                                                ; (Xid 13, illegal instruction parameter, seen on a P106 2026-12-03)
     mov     dword [rsi + LP_QMD_VERSION], 0x21
     lea     rax, [r13 + 0x100]
     mov     [rsi + LP_CB0_VA], rax
