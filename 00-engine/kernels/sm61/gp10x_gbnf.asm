@@ -13,7 +13,7 @@
 ;
 ; gbnf_parse(rdi = the text, NUL-terminated; rsi = struct GBNF below) -> rax = 0, or 1 a syntax error, 2 a table
 ; full, 3 an undefined rule, 4 a limit passed (n_rules is then 0; G_ERRPOS the position). The caller gives the
-; tables and their capacities (struct GBNF, 144 bytes).
+; tables and their capacities (struct GBNF, 224 bytes).
 ; ============================================================================
 bits 64
 default rel
@@ -53,6 +53,16 @@ default rel
 %define G_TMP_CAP       120
 %define G_ROOT          128     ; u32: the rule named root, or -1
 %define G_ERRPOS        136     ; on a refusal: the text position it was found at
+%define G_SPOOL         144     ; stack entries: per entry u32 rule, u32 element offset in it (gbnf_stacks)
+%define G_SPOOL_CAP     152
+%define G_N_SPOOL       160
+%define G_TODO          168     ; stacks still to expand: per stack u32 first entry, u32 length
+%define G_TODO_CAP      176
+%define G_SEEN          184     ; stacks expanded in this advance (the same form)
+%define G_SEEN_CAP      192
+%define G_STACKS        200     ; the grammar's stacks (the same form)
+%define G_STACKS_CAP    208
+%define G_N_STACKS      216
 
 section .rodata
 s_root:     db "root"
@@ -1555,4 +1565,276 @@ lr_rule:
 .yes:
     mov     eax, 1
     leave
+    ret
+
+; ============================================================================ the first stacks
+; gbnf_stacks(rdi = struct GBNF after gbnf_init) -> rax = 0 or 2 (a table full), 6 (a stack left on a non-terminal):
+; the grammar's stacks before the first character, as llama_grammar_init_impl builds them: for each alternate of
+; root, a stack holding its first element (none if empty), expanded by llama_grammar_advance_stack (each rule
+; reference replaced by each of its alternates, the element after the reference kept below it) until every stack
+; ends at a character or token element (or is empty); each stack once.
+global gbnf_stacks
+
+section .bss
+alignb 8
+as_ntodo:   resq 1
+as_nseen:   resq 1
+
+section .text
+gbnf_stacks:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [err_rsp], rsp
+    mov     r15, rdi
+    xor     eax, eax
+    mov     [r15 + G_N_SPOOL], rax
+    mov     [r15 + G_N_STACKS], rax
+    mov     r12d, [r15 + G_ROOT]                ; the root rule's alternates
+    xor     r13d, r13d                          ; offset in it
+.alt:
+    mov     edi, r12d
+    mov     edx, r13d
+    call    elem_at
+    mov     rbx, [r15 + G_N_SPOOL]              ; the stack: [] or [(root, offset)]
+    xor     r14d, r14d
+    cmp     eax, T_ALT
+    jbe     .empty
+    mov     rax, r13
+    shl     rax, 32
+    or      rax, r12
+    call    spool_push
+    mov     r14d, 1
+.empty:
+    mov     eax, ebx
+    mov     edx, r14d
+    call    advance_stack
+.scan:                                          ; to the end of this alternate
+    mov     edi, r12d
+    mov     edx, r13d
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .scanned
+    inc     r13d
+    jmp     .scan
+.scanned:
+    cmp     eax, T_ALT
+    jne     .done
+    inc     r13d
+    jmp     .alt
+.done:
+    xor     eax, eax
+    jmp     gbnf_ret
+
+; rax = an entry (rule | offset << 32) -> appended to the stack pool; uses rdi
+spool_push:
+    mov     rdi, [r15 + G_N_SPOOL]
+    cmp     rdi, [r15 + G_SPOOL_CAP]
+    jae     capacity_error
+    push    rdi
+    shl     rdi, 3
+    add     rdi, [r15 + G_SPOOL]
+    mov     [rdi], rax
+    pop     rdi
+    inc     rdi
+    mov     [r15 + G_N_SPOOL], rdi
+    ret
+
+; rsi = a list of stacks (descriptors), rcx = how many, eax = first entry, edx = length -> rax = 1 if the list holds
+; a stack equal to it; keeps rsi, rcx, rdx, rbx, r12-r14
+stack_in:
+    push    rcx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    mov     r8, [r15 + G_SPOOL]
+    lea     r9, [r8 + rax * 8]                  ; the stack's entries
+    xor     r10d, r10d
+.l:
+    cmp     r10, rcx
+    jae     .no
+    cmp     [rsi + r10 * 8 + 4], edx
+    jne     .n
+    mov     r11d, [rsi + r10 * 8]
+    lea     r11, [r8 + r11 * 8]
+    push    rcx
+    push    rsi
+    push    rdi
+    mov     rsi, r9
+    mov     rdi, r11
+    mov     ecx, edx
+    repe    cmpsq                               ; (equal lengths; zero entries compare equal)
+    pop     rdi
+    pop     rsi
+    pop     rcx
+    je      .yes
+.n:
+    inc     r10
+    jmp     .l
+.yes:
+    mov     eax, 1
+    jmp     .r
+.no:
+    xor     eax, eax
+.r:
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rcx
+    ret
+
+; the stack at eax (first entry), edx (length) -> every stack it expands to added to the grammar's stacks (each once)
+advance_stack:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     qword [as_nseen], 0
+    mov     rdi, [r15 + G_TODO]
+    mov     [rdi], eax
+    mov     [rdi + 4], edx
+    mov     qword [as_ntodo], 1
+.next:
+    mov     rcx, [as_ntodo]
+    test    rcx, rcx
+    jz      .out
+    dec     rcx
+    mov     [as_ntodo], rcx
+    mov     rdi, [r15 + G_TODO]
+    mov     r12d, [rdi + rcx * 8]               ; the stack: first entry
+    mov     r13d, [rdi + rcx * 8 + 4]           ;            length
+    mov     rsi, [r15 + G_SEEN]
+    mov     rcx, [as_nseen]
+    mov     eax, r12d
+    mov     edx, r13d
+    call    stack_in
+    test    eax, eax
+    jnz     .next
+    mov     rcx, [as_nseen]
+    cmp     rcx, [r15 + G_SEEN_CAP]
+    jae     capacity_error
+    mov     rsi, [r15 + G_SEEN]
+    mov     [rsi + rcx * 8], r12d
+    mov     [rsi + rcx * 8 + 4], r13d
+    inc     qword [as_nseen]
+    test    r13d, r13d
+    jz      .keep
+    mov     rax, [r15 + G_SPOOL]                ; its top
+    lea     rdx, [r12 + r13 - 1]
+    mov     r14, [rax + rdx * 8]                ; (rule | offset << 32)
+    mov     edi, r14d
+    mov     rdx, r14
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_REF
+    je      .ref
+    cmp     eax, T_CHAR
+    je      .keep
+    cmp     eax, T_CHAR_NOT
+    je      .keep
+    cmp     eax, T_ANY
+    je      .keep
+    cmp     eax, T_TOK
+    je      .keep
+    cmp     eax, T_TOK_NOT
+    je      .keep
+    mov     eax, 6                              ; the fork aborts here
+    jmp     gbnf_fail
+.keep:                                          ; a stack at a terminal (or empty): kept, once
+    mov     rsi, [r15 + G_STACKS]
+    mov     rcx, [r15 + G_N_STACKS]
+    mov     eax, r12d
+    mov     edx, r13d
+    call    stack_in
+    test    eax, eax
+    jnz     .next
+    mov     rcx, [r15 + G_N_STACKS]
+    cmp     rcx, [r15 + G_STACKS_CAP]
+    jae     capacity_error
+    mov     rsi, [r15 + G_STACKS]
+    mov     [rsi + rcx * 8], r12d
+    mov     [rsi + rcx * 8 + 4], r13d
+    inc     qword [r15 + G_N_STACKS]
+    jmp     .next
+.ref:                                           ; rax's high half: the rule named
+    shr     rax, 32
+    mov     rbx, rax                            ; sub: (rule rbx, offset in [sp+..]) walked over its alternates
+    push    0                                   ; the alternate's offset
+.ralt:
+    mov     rax, [r15 + G_N_SPOOL]              ; next stack: this one without its top ...
+    push    rax
+    xor     ecx, ecx
+.copy:
+    lea     edx, [r13 - 1]
+    cmp     ecx, edx
+    jae     .copied
+    mov     rdi, [r15 + G_SPOOL]
+    lea     rax, [r12 + rcx]
+    mov     rax, [rdi + rax * 8]
+    push    rcx
+    call    spool_push
+    pop     rcx
+    inc     ecx
+    jmp     .copy
+.copied:
+    mov     edi, r14d                           ; ... the element after the reference, unless the sequence ends there
+    mov     rdx, r14
+    shr     rdx, 32
+    inc     edx
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .noafter
+    mov     rax, r14
+    mov     rdx, 1
+    shl     rdx, 32
+    add     rax, rdx
+    call    spool_push
+.noafter:
+    mov     edi, ebx                            ; ... the alternate's first element, unless it is empty
+    mov     edx, [rsp + 8]
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .nosub
+    mov     rax, [rsp + 8]
+    shl     rax, 32
+    or      rax, rbx
+    call    spool_push
+.nosub:
+    pop     rax                                 ; the new stack's first entry
+    mov     rdx, [r15 + G_N_SPOOL]
+    sub     rdx, rax
+    mov     rcx, [as_ntodo]
+    cmp     rcx, [r15 + G_TODO_CAP]
+    jae     capacity_error
+    mov     rdi, [r15 + G_TODO]
+    mov     [rdi + rcx * 8], eax
+    mov     [rdi + rcx * 8 + 4], edx
+    inc     qword [as_ntodo]
+.rscan:                                         ; to the end of the alternate
+    mov     edi, ebx
+    mov     edx, [rsp]
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .rend
+    inc     qword [rsp]
+    jmp     .rscan
+.rend:
+    cmp     eax, T_ALT
+    jne     .rdone
+    inc     qword [rsp]
+    jmp     .ralt
+.rdone:
+    add     rsp, 8
+    jmp     .next
+.out:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
     ret

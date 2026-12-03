@@ -2,12 +2,13 @@
 ; gbnf_harness.asm - gp10x_gbnf.asm's parser on GBNF files, printed as gbnf_oracle.cpp prints the fork's parser:
 ; per file "ok <n rules> root <id>" and "<id>: type:value ..." per rule, or "error" ("capacity" when a table of this
 ; harness is full, which the fork would not refuse).
-;   gbnf_harness [--init] <file>...   (--init: after gbnf_init, the start-up)
+;   gbnf_harness [--init | --stacks] <file>...   (--init: after gbnf_init, the start-up; --stacks: and the first
+;   stacks, one line each: "s rule:offset ...", bottom first)
 ; ============================================================================
 bits 64
 default rel
 
-extern gbnf_parse, gbnf_init
+extern gbnf_parse, gbnf_init, gbnf_stacks
 
 %define CAP_ELEMS   (4 << 20)
 %define CAP_RULES   (1 << 20)
@@ -16,6 +17,8 @@ extern gbnf_parse, gbnf_init
 %define CAP_SCRATCH (1 << 20)
 %define CAP_TMP     (1 << 20)
 %define CAP_TEXT    (4 << 20)
+%define CAP_SPOOL   (4 << 20)
+%define CAP_SDESC   (1 << 20)
 
 section .rodata
 s_ok:       db "ok ", 0
@@ -25,13 +28,17 @@ s_cap:      db "capacity", 10, 0
 
 section .bss
 alignb 16
-g:          resb 144
+g:          resb 224
 elems:      resq CAP_ELEMS
 rules:      resq CAP_RULES
 syms:       resb 16 * CAP_SYMS
 names:      resb CAP_NAMES
 scratch:    resq CAP_SCRATCH
 tmp:        resq CAP_TMP
+spool:      resq CAP_SPOOL
+todo:       resq CAP_SDESC
+seen:       resq CAP_SDESC
+stacks:     resq CAP_SDESC
 text:       resb CAP_TEXT + 1
 obuf:       resb 65536
 olen:       resq 1
@@ -128,6 +135,18 @@ _start:
     lea     rax, [tmp]
     mov     [rbx + 112], rax
     mov     qword [rbx + 120], CAP_TMP
+    lea     rax, [spool]
+    mov     [rbx + 144], rax
+    mov     qword [rbx + 152], CAP_SPOOL
+    lea     rax, [todo]
+    mov     [rbx + 168], rax
+    mov     qword [rbx + 176], CAP_SDESC
+    lea     rax, [seen]
+    mov     [rbx + 184], rax
+    mov     qword [rbx + 192], CAP_SDESC
+    lea     rax, [stacks]
+    mov     [rbx + 200], rax
+    mov     qword [rbx + 208], CAP_SDESC
     mov     r12, [rsp]                          ; argc
     lea     r13, [rsp + 8]                      ; argv
     and     rsp, -16
@@ -137,10 +156,16 @@ _start:
     jb      .file
     mov     rax, [r13 + 8]
     cmp     dword [rax], '--in'
-    jne     .file
+    jne     .st
     cmp     word [rax + 4], 'it'
-    jne     .file
+    jne     .st
     mov     byte [doinit], 1
+    inc     r14
+    jmp     .file
+.st:
+    cmp     dword [rax], '--st'
+    jne     .file
+    mov     byte [doinit], 2
     inc     r14
 .file:
     cmp     r14, r12
@@ -193,6 +218,14 @@ _start:
     jnz     .err
     mov     eax, [rootid]
     mov     [g + 128], eax
+    cmp     byte [doinit], 2
+    jne     .print
+    lea     rdi, [g]
+    call    gbnf_stacks
+    cmp     eax, 2
+    je      .cap
+    test    eax, eax
+    jnz     .err
 .print:
     lea     rdi, [s_ok]
     call    out_str
@@ -213,7 +246,7 @@ _start:
     xor     ebx, ebx                            ; rule
 .rule:
     cmp     rbx, [g + 40]
-    jae     .next
+    jae     .stk
     mov     rax, rbx
     call    out_u64
     mov     al, ':'
@@ -243,6 +276,41 @@ _start:
     call    out_ch
     inc     rbx
     jmp     .rule
+.stk:                                           ; the stacks, one line each
+    cmp     byte [doinit], 2
+    jne     .next2
+    xor     ebx, ebx
+.sl:
+    cmp     rbx, [g + 216]
+    jae     .next2
+    mov     al, 's'
+    call    out_ch
+    mov     rdx, [g + 200]
+    mov     eax, [rdx + rbx * 8]
+    mov     r15d, [rdx + rbx * 8 + 4]
+    mov     rdx, [g + 144]
+    lea     rbp, [rdx + rax * 8]
+.se:
+    test    r15d, r15d
+    jz      .sen
+    mov     al, ' '
+    call    out_ch
+    mov     eax, [rbp]
+    call    out_u64
+    mov     al, ':'
+    call    out_ch
+    mov     eax, [rbp + 4]
+    call    out_u64
+    add     rbp, 8
+    dec     r15d
+    jmp     .se
+.sen:
+    mov     al, 10
+    call    out_ch
+    inc     rbx
+    jmp     .sl
+.next2:
+    jmp     .next
 .cap:
     lea     rdi, [s_cap]
     call    out_str

@@ -206,13 +206,14 @@ def split(text):
             cur.append(line)
     if cur is not None:
         blocks.append(cur)
-    return blocks
+    # the stacks are a set: their order does not change what the grammar accepts
+    return [[l for l in b if not l.startswith("s")] + sorted(l for l in b if l.startswith("s")) for b in blocks]
 
 
 def main():
     args = sys.argv[1:]
-    if args and args[0] == "--init":
-        MODE.append("--init")
+    if args and args[0] in ("--init", "--stacks"):
+        MODE.append(args[0])
         args = args[1:]
     harness, oracle, n, seed = args[0], args[1], int(args[2]), int(args[3])
     given = args[4:]
@@ -237,6 +238,7 @@ def main():
         rules = 0
         factored = refused_at_start = 0
         died = []
+        stacks = 0
         for s in range(0, len(paths), 400):
             chunk = paths[s:s + 400]
             a, b = split(run(harness, chunk)), split(run(oracle, chunk))
@@ -248,7 +250,7 @@ def main():
                 if b[k] == ["died"] and a[k] != ["died"]:
                     died.append(s + k)
                     a[k] = b[k]
-            if MODE:                                # what the start-up did: compared with the parse alone
+            if MODE == ["--init"]:                  # what the start-up did: compared with the parse alone
                 mode, MODE[:] = list(MODE), []
                 parsed = split(run(oracle, chunk))
                 MODE[:] = mode
@@ -275,15 +277,19 @@ def main():
                     continue
                 if y[0].startswith("ok"):
                     ok += 1
-                    rules += len(y) - 1
+                    rules += sum(1 for l in y[1:] if not l.startswith("s"))
+                    stacks += sum(1 for l in y[1:] if l.startswith("s"))
                 else:
                     err += 1
-    what = "started up (left-factored, left recursion refused)" if MODE else "parsed"
+    what = {"--init": "started up (left-factored, left recursion refused)",
+            "--stacks": "started up with their first stacks"}.get(MODE[0] if MODE else "", "parsed")
     print(f"ok    {len(texts)} grammar texts {what} the same: {ok} accepted ({rules} rules, every element equal), "
           f"{err} refused by both ({len(given)} given files, {n} random and edited)")
+    if MODE and MODE[0] == "--stacks":
+        print(f"      {stacks} first stacks, the same set for every grammar")
     if died:
         print(f"      left out: {len(died)} texts the fork's own code could not finish within 2 GiB (texts {died[:5]})")
-    if MODE:
+    if MODE == ["--init"]:
         print(f"      of those, {factored} left-factored (rules added) and {refused_at_start} parsed but refused at start-up "
               f"(left recursion or rules chained too deep)")
 

@@ -741,3 +741,12 @@ left-factored), 4,883 refused by both (454 at start-up); five planted mistakes i
 work at first:** the fork's whole `llama_grammar_init_impl` runs out of memory on 2 random grammars (it also builds the
 first stacks), so the oracle runs its steps up to there; one planted mistake passed until the generator made grammars
 with two levels of shared first parts.
+
+## 2026-12-03 06:45–06:48: the grammar's first stacks in assembly, identical to the fork's
+
+**What:** `gbnf_stacks` in `gp10x_gbnf.asm`: the stacks before the first character, as `llama_grammar_init_impl`
+builds them with `llama_grammar_advance_stack`. Write-up: [grammar.md](grammar.md), "The first stacks".
+
+**Tests:** `check_gbnf.sh` (`--stacks`): 6,010 texts, 1,081 accepted with all 2,307 first stacks the same set as the
+fork's, 4,929 refused by both; six planted mistakes in all caught. **PASS.** **What did not work at first:** the
+harness took `--stacks` for a file name (its flag check jumped past the new case).

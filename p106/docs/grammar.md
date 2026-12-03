@@ -104,8 +104,21 @@ memory and leaves out, with a count, any text the fork's own code cannot finish;
 missing, so the "references in new rules" mistake passed until grammars with two levels of shared first parts were
 added.
 
-Next for the engine: the first stacks and the matcher (`llama_grammar_advance_stack`, advance by code point with
-partial UTF-8, token elements, the one-token check and the full-row mask), against the fork's own code the same way.
+## The first stacks (2026-12-03)
+
+`gbnf_stacks` (same file) builds the grammar's stacks before the first character as `llama_grammar_init_impl` does:
+for each alternate of `root` a stack holding its first element (none if the alternate is empty), expanded by a port of
+`llama_grammar_advance_stack` (a rule reference replaced by each of the rule's alternates, the element after the
+reference kept below; stacks already expanded skipped; each final stack, ending at a character or token element or
+empty, kept once). A stack is a list of (rule, offset) pairs rather than the fork's element pointers, which name the
+same elements; the set of stacks, not their order, decides what the grammar accepts, so they are compared as a set.
+
+**Test:** `check_gbnf.sh --stacks` mode: 6,010 texts, 1,081 accepted with every rule and all 2,307 first stacks the
+same as the fork's (its own `llama_grammar_advance_stack` on its own rules), 4,929 refused by both; a planted mistake
+(a stack losing the element after a reference) is caught. **PASS** (06:47).
+
+Next for the engine: the matcher (advance the stacks by a code point with partial UTF-8 across tokens, token
+elements by id, the one-token check, the full-row mask), against the fork's own code the same way.
 
 **Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens
