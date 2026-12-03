@@ -64,6 +64,8 @@ def main():
     lines = []
     for ln in open(os.path.join(snap, "index.tsv"), encoding="utf-8"):
         f = ln.rstrip("\n").split("\t")
+        if len(f) >= 7 and int(f[6]) != card:
+            continue                                    # another card's snapshot of the same run
         what, line, addr, n, name, ok = f[0], int(f[1]), int(f[2], 16), int(f[3]), f[4], f[5]
         if ok != "ok":
             raise SystemExit(f"{name}: {ok}")
@@ -102,7 +104,7 @@ def main():
         if len(f) >= 4:
             kern.setdefault(norm(f[1]), fields(f[3]))
     # the window's launches on the card (line numbers from 1)
-    ops, bad = [], []
+    ops, bad, skipped = [], [], []
     t_first = t_last = None
     for i, ln in enumerate(open(log, encoding="utf-8", errors="replace"), 1):
         if i < first:
@@ -116,6 +118,9 @@ def main():
         t_first = t if t_first is None else t_first
         t_last = t
         raw, name = bytes.fromhex(f[8]), f[3]
+        if "keepalive" in name:
+            skipped.append(f"line {i}: {name[:40]} (Miner Llama's clock keep-alive, on its own stream)")
+            continue
         rel, blank = [], bytearray(raw)
         for fname, ty, o, sz in kern.get(norm(name), []):
             if "*" in ty and sz == 8:
@@ -315,6 +320,8 @@ def main():
           f"{counts['router']} router checks; {nrel} pointers relocated; {len(regs)} buffers "
           f"({sum(n for _, n in regs) / 2 ** 20:.1f} MiB), weights {wsize / 2 ** 20:.1f} MiB at {wbase:#x}; "
           f"{len(kerns)} kernels from {len(mods)} cubins: {' '.join(mods)}")
+    for k in skipped:
+        print("  left out:", k)
     for b in bad:
         print("  problem:", b)
     sys.exit(1 if bad else 0)

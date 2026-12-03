@@ -111,14 +111,23 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
 }
 
 // ---- the layer snapshot (SNAP_DIR) ----
+// Several cards in one run: SNAP_DEVS="1,2,3" with SNAP_FIRSTS="<spec>;<spec>;<spec>" and SNAP_LENS="321,301,325" (or
+// one SNAP_DEV / SNAP_FIRST / SNAP_LEN for all); SNAP_SKIP and SNAP_PEEK apply to every card. The dumps are ordered on
+// the launch's own stream (cudaMemcpyAsync there, then that stream synchronized), so a kernel spinning on another
+// stream (Miner Llama's clock keep-alive) does not hold them up.
 struct buf { uint64_t a, n; int dev; };
 static struct buf bufs[16384];
 static int nbufs;
-static int snap_on = -1, snap_dev, snap_n, snap_len, snap_seen, snap_left = -1, snap_peek_bytes = 8192;
-static int snap_skip, snap_wait = -1;   // launches to let pass after the trigger; -1 until it is seen
-static unsigned snap_g[3];
+#define SNAP_MAXDEV 16
+struct snapdev {
+    int on, n, len, skip, seen, left, wait;
+    unsigned g[3];
+    char part[256];
+};
+static struct snapdev sd[SNAP_MAXDEV];
+static int snap_on = -1, snap_peek_bytes = 8192;
 static uint64_t snap_max = 1ull << 30;
-static char snap_part[256], snap_peek[512];
+static char snap_peek[512];
 static const char * snap_dir;
 
 static int cur_device(void) {
@@ -152,17 +161,50 @@ static void track(uint64_t a, uint64_t n, int add) {
     pthread_mutex_unlock(&mu);
 }
 
+// the k-th item of a list separated by sep (or the whole string when it has no sep), into out
+static int nth_item(const char * list, char sep, int k, char * out, size_t cap) {
+    for (int i = 0; i < k; i++) {
+        list = strchr(list, sep);
+        if (!list) {
+            return 0;
+        }
+        list++;
+    }
+    size_t m = strcspn(list, (char[]) { sep, 0 });
+    if (m >= cap) {
+        return 0;
+    }
+    memcpy(out, list, m);
+    out[m] = 0;
+    return 1;
+}
+
+static int snap_spec(struct snapdev * d, const char * f) {
+    const char * at = strchr(f, '@');
+    const char * hash = strchr(f, '#');
+    if (!at || !hash || hash < at || (size_t) (at - f) >= sizeof(d->part)) {
+        return 0;
+    }
+    memcpy(d->part, f, at - f);
+    d->part[at - f] = 0;
+    if (sscanf(at + 1, "%u,%u,%u", &d->g[0], &d->g[1], &d->g[2]) != 3) {
+        return 0;
+    }
+    d->n = atoi(hash + 1);
+    return 1;
+}
+
 static void snap_init(void) {
+    snap_on = 0;
     snap_dir = getenv("SNAP_DIR");
-    const char * f = getenv("SNAP_FIRST");
-    snap_on = snap_dir && f;
-    if (!snap_on) {
+    if (!snap_dir) {
         return;
     }
     const char * e;
-    snap_dev = (e = getenv("SNAP_DEV")) ? atoi(e) : 0;
-    snap_len = (e = getenv("SNAP_LEN")) ? atoi(e) : 1;
-    snap_skip = (e = getenv("SNAP_SKIP")) ? atoi(e) : 0;
+    const char * devs = (e = getenv("SNAP_DEVS")) ? e : ((e = getenv("SNAP_DEV")) ? e : "0");
+    const char * firsts = (e = getenv("SNAP_FIRSTS")) ? e : getenv("SNAP_FIRST");
+    const char * lens = (e = getenv("SNAP_LENS")) ? e : ((e = getenv("SNAP_LEN")) ? e : "1");
+    int skip = (e = getenv("SNAP_SKIP")) ? atoi(e) : 0;
     if ((e = getenv("SNAP_MAX"))) {
         snap_max = strtoull(e, NULL, 0);
     }
@@ -170,37 +212,48 @@ static void snap_init(void) {
         snap_peek_bytes = atoi(e);
     }
     snprintf(snap_peek, sizeof(snap_peek), "%s", (e = getenv("SNAP_PEEK")) ? e : "");
-    const char * at = strchr(f, '@');
-    const char * hash = strchr(f, '#');
-    if (!at || !hash || hash < at || (size_t) (at - f) >= sizeof(snap_part)) {
-        snap_on = 0;
+    if (!firsts) {
         return;
     }
-    memcpy(snap_part, f, at - f);
-    snap_part[at - f] = 0;
-    if (sscanf(at + 1, "%u,%u,%u", &snap_g[0], &snap_g[1], &snap_g[2]) != 3) {
-        snap_on = 0;
-        return;
+    char item[300];
+    for (int k = 0; nth_item(devs, ',', k, item, sizeof(item)); k++) {
+        int dev = atoi(item);
+        if (dev < 0 || dev >= SNAP_MAXDEV) {
+            continue;
+        }
+        struct snapdev * d = &sd[dev];
+        char spec[300], len[32];
+        if (!(nth_item(firsts, ';', k, spec, sizeof(spec)) || nth_item(firsts, ';', 0, spec, sizeof(spec))) ||
+            !snap_spec(d, spec)) {
+            continue;
+        }
+        d->len = (nth_item(lens, ',', k, len, sizeof(len)) || nth_item(lens, ',', 0, len, sizeof(len))) ? atoi(len) : 1;
+        d->skip = skip;
+        d->left = -1;
+        d->wait = -1;
+        d->on = 1;
+        snap_on = 1;
     }
-    snap_n = atoi(hash + 1);
 }
 
-// one device range into SNAP_DIR/<file>, through the runtime's own cudaMemcpy (not the logged one)
-static void snap_write(const char * what, uint64_t line, uint64_t a, uint64_t n) {
-    static cudaError_t (*copy)(void *, const void *, size_t, enum cudaMemcpyKind);
+// one device range into SNAP_DIR/<file>, ordered on the stream (the runtime's own calls, not the logged ones)
+static void snap_write(const char * what, int dev, uint64_t line, uint64_t a, uint64_t n, cudaStream_t s) {
+    static cudaError_t (*copy)(void *, const void *, size_t, enum cudaMemcpyKind, cudaStream_t);
+    static cudaError_t (*sync)(cudaStream_t);
     static unsigned char * stage;
     const size_t chunk = 16u << 20;
     if (!copy) {
-        copy = dlsym(RTLD_NEXT, "cudaMemcpy");
+        copy = dlsym(RTLD_NEXT, "cudaMemcpyAsync");
+        sync = dlsym(RTLD_NEXT, "cudaStreamSynchronize");
     }
     if (!stage) {
         stage = malloc(chunk);
     }
-    if (!copy || !stage) {
+    if (!copy || !sync || !stage) {
         return;
     }
     char name[160], path[1024];
-    snprintf(name, sizeof(name), "%s_%llu_%llx.bin", what, (unsigned long long) line, (unsigned long long) a);
+    snprintf(name, sizeof(name), "%s_d%d_%llu_%llx.bin", what, dev, (unsigned long long) line, (unsigned long long) a);
     snprintf(path, sizeof(path), "%s/%s", snap_dir, name);
     FILE * fo = fopen(path, "wb");
     if (!fo) {
@@ -209,43 +262,43 @@ static void snap_write(const char * what, uint64_t line, uint64_t a, uint64_t n)
     int ok = 1;
     for (uint64_t o = 0; o < n && ok; o += chunk) {
         size_t m = n - o < chunk ? (size_t) (n - o) : chunk;
-        ok = copy(stage, (const void *) (uintptr_t) (a + o), m, cudaMemcpyDeviceToHost) == cudaSuccess &&
-             fwrite(stage, 1, m, fo) == m;
+        ok = copy(stage, (const void *) (uintptr_t) (a + o), m, cudaMemcpyDeviceToHost, s) == cudaSuccess &&
+             sync(s) == cudaSuccess && fwrite(stage, 1, m, fo) == m;
     }
     fclose(fo);
     snprintf(path, sizeof(path), "%s/index.tsv", snap_dir);
     FILE * fi = fopen(path, "a");
     if (fi) {
-        fprintf(fi, "%s\t%llu\t%#llx\t%llu\t%s\t%s\n", what, (unsigned long long) line, (unsigned long long) a,
-                (unsigned long long) n, name, ok ? "ok" : "copy failed");
+        fprintf(fi, "%s\t%llu\t%#llx\t%llu\t%s\t%s\t%d\n", what, (unsigned long long) line, (unsigned long long) a,
+                (unsigned long long) n, name, ok ? "ok" : "copy failed", dev);
         fclose(fi);
     }
 }
 
-static void snap_sync(void) {
-    static cudaError_t (*sync)(void);
+static void snap_sync(cudaStream_t s) {
+    static cudaError_t (*sync)(cudaStream_t);
     if (!sync) {
-        sync = dlsym(RTLD_NEXT, "cudaDeviceSynchronize");
+        sync = dlsym(RTLD_NEXT, "cudaStreamSynchronize");
     }
     if (sync) {
-        sync();
+        sync(s);
     }
 }
 
-// every buffer of the card, as the window starts or ends
-static void snap_all(const char * what, uint64_t line) {
+// every buffer of the card, as its window starts or ends
+static void snap_all(const char * what, int dev, uint64_t line, cudaStream_t s) {
     static struct buf mine[16384];
     int k = 0;
-    snap_sync();
+    snap_sync(s);
     pthread_mutex_lock(&mu);
     for (int i = 0; i < nbufs; i++) {
-        if (bufs[i].dev == snap_dev && bufs[i].n <= snap_max) {
+        if (bufs[i].dev == dev && bufs[i].n <= snap_max) {
             mine[k++] = bufs[i];
         }
     }
     pthread_mutex_unlock(&mu);
     for (int i = 0; i < k; i++) {
-        snap_write(what, line, mine[i].a, mine[i].n);
+        snap_write(what, dev, line, mine[i].a, mine[i].n, s);
     }
 }
 
@@ -265,46 +318,47 @@ static int has_part(const char * name, const char * list) {
     return 0;
 }
 
-// before a launch on the card: does the window start here, and does this launch's input need a peek
-static void snap_before(int dev, const char * name, dim3 g, void ** args) {
+// before a launch on a card: does its window start here, and does this launch's input need a peek
+static void snap_before(int dev, const char * name, dim3 g, void ** args, cudaStream_t s) {
     if (snap_on < 0) {
         snap_init();
     }
-    if (!snap_on || dev != snap_dev || !name) {
+    if (!snap_on || dev < 0 || dev >= SNAP_MAXDEV || !sd[dev].on || !name) {
         return;
     }
+    struct snapdev * d = &sd[dev];
     uint64_t line;
     pthread_mutex_lock(&mu);
     line = nlines;
     pthread_mutex_unlock(&mu);
-    if (snap_left < 0 && snap_wait < 0 && strstr(name, snap_part) && g.x == snap_g[0] && g.y == snap_g[1] &&
-        g.z == snap_g[2] && ++snap_seen == snap_n) {
-        snap_wait = snap_skip;                      // the trigger: the window starts here or snap_skip launches on
+    if (d->left < 0 && d->wait < 0 && strstr(name, d->part) && g.x == d->g[0] && g.y == d->g[1] && g.z == d->g[2] &&
+        ++d->seen == d->n) {
+        d->wait = d->skip;                          // the trigger: the window starts here or skip launches on
     }
-    if (snap_left < 0 && snap_wait == 0) {
-        snap_all("before", line);
-        snap_left = snap_len;
-        snap_wait = -2;
-    } else if (snap_left < 0 && snap_wait > 0) {
-        snap_wait--;
+    if (d->left < 0 && d->wait == 0) {
+        snap_all("before", dev, line, s);
+        d->left = d->len;
+        d->wait = -2;
+    } else if (d->left < 0 && d->wait > 0) {
+        d->wait--;
     }
-    if (snap_left > 0 && snap_peek[0] && has_part(name, snap_peek) && args && args[0]) {
-        snap_sync();
-        snap_write("peek", line, (uint64_t) (uintptr_t) *(void **) args[0], (uint64_t) snap_peek_bytes);
+    if (d->left > 0 && snap_peek[0] && has_part(name, snap_peek) && args && args[0]) {
+        snap_sync(s);
+        snap_write("peek", dev, line, (uint64_t) (uintptr_t) *(void **) args[0], (uint64_t) snap_peek_bytes, s);
     }
 }
 
 // after it: does the window end here
-static void snap_after(int dev) {
-    if (!snap_on || dev != snap_dev || snap_left <= 0) {
+static void snap_after(int dev, cudaStream_t s) {
+    if (!snap_on || dev < 0 || dev >= SNAP_MAXDEV || !sd[dev].on || sd[dev].left <= 0) {
         return;
     }
-    if (--snap_left == 0) {
+    if (--sd[dev].left == 0) {
         uint64_t line;
         pthread_mutex_lock(&mu);
         line = nlines;
         pthread_mutex_unlock(&mu);
-        snap_all("after", line);
+        snap_all("after", dev, line, s);
     }
 }
 
@@ -555,9 +609,9 @@ cudaError_t cudaLaunchKernel(const void * func, dim3 g, dim3 b, void ** args, si
         get_device(&dev);
     }
     record(dev, "rt", name, g.x, g.y, g.z, b.x, b.y, b.z, smem, s, params);
-    snap_before(dev, name, g, args);
+    snap_before(dev, name, g, args, s);
     cudaError_t r = real(func, g, b, args, smem, s);
-    snap_after(dev);
+    snap_after(dev, s);
     return r;
 }
 
