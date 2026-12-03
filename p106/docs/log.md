@@ -235,7 +235,7 @@ through every card to the last, each card waiting on a semaphore in the hop buff
 the wait removed passed; it now runs them last-made first. It also could not resume an acquire inside a multi-method
 header (fixed). The 610-struct control was rewritten to change only the channel fields.
 
-## 2026-12-03 01:51–01:58: which card each layer goes to
+## 2026-12-03 01:51–01:54: which card each layer goes to
 
 **What:** `00-engine/kernels/sm61/gp10x_split.asm`, llama.cpp's layer split in NASM with the same float32 steps
 (the first piece of LA31, the loader). Details: [layer_split.md](layer_split.md).
@@ -245,3 +245,13 @@ lines); the v5 preset's split gives the rig logs' layer counts (6, 6, 6, 6, 5, 6
 refused. **PASS.** Found on the way: the rig logs record Flash-Next's metadata keys and its tensor types (202 Q2_0,
 387 BF16, 388 F32, 91 Q3_K and nine more types), but not each tensor's type, so the per-tensor placement test waits
 for the files.
+
+## 2026-12-03 01:55–02:00: reading the Swift GGUF's three shards
+
+**What:** `00-engine/kernels/sm61/gguf_p106.asm` (GGUF split over shards: metadata, tensor table with shard, offset
+and size), `ggml_types.inc` from Miner Llama's gguf-py by `tools/gen_ggml_types.py` (Q2_0 included). Details:
+[gguf_reader.md](gguf_reader.md).
+
+**Tests:** `tests/gguf/check_gguf.sh`: a three-shard Flash-Next-like model and a one-file model with every value type,
+both written by gguf-py, read identically to gguf-py's reader; a missing shard and a wrong `split.no` refused. **PASS.**
+**What did not work at first:** arrays of 64-bit values were refused as nested arrays.
