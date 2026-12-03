@@ -1035,3 +1035,12 @@ careful check (exact halves, q within the reciprocal's error, ties planted).
 **Found:** all 11,520 bytes right. Eleven kernel instances of the verify pass replayed, 1,317 of its 2,690 launches.
 
 **Tests:** on rig 2 **PASS** twice, the test's own shape again; no kernel-log error.
+
+## 2026-12-03 11:13–11:17: the hyper-connection mixer's input replayed
+
+**What:** `gp10x_replay_hcpre_test` (launch 6, `dsv4_hc_pre_f32<true>`, the gated sum over the four streams; CPU
+reference with glibc's expf).
+
+**Found:** every output agrees. Twelve kernel instances of the verify pass replayed, 1,413 of its 2,690 launches.
+
+**Tests:** on rig 2 **PASS** twice; the negative control (one stream left out) refused; no kernel-log error.

@@ -142,6 +142,8 @@ if [ -n "${FAKERM:-}" ]; then
         "was not written" ./gp10x_replay_scale_test
     OK_RC=3 run "a launch replayed from the census: quantize_q8_1 (dry run: launched, output not checked)" \
         "was not written" ./gp10x_replay_quant_test
+    OK_RC=3 run "a launch replayed from the census: the hyper-connection input (dry run)" "was not written" \
+        ./gp10x_replay_hcpre_test
     for op in add mul; do
         OK_RC=3 run "a launch replayed from the census: the broadcast $op (dry run: launched, output not checked)" \
             "was not written" ./gp10x_replay_${op}_test
@@ -169,6 +171,8 @@ else
         "replay ok" ./gp10x_replay_scale_test
     run "a launch replayed from the census: quantize_q8_1 with Miner Llama's own parameter block, against the CPU" \
         "output ok" ./gp10x_replay_quant_test
+    run "a launch replayed from the census: the hyper-connection input with Miner Llama's own parameter block" \
+        "replay ok" ./gp10x_replay_hcpre_test
     for op in add mul; do
         run "a launch replayed from the census: the broadcast $op with Miner Llama's own parameter block, bit for bit" \
             "replay ok" ./gp10x_replay_${op}_test

@@ -209,3 +209,10 @@ and moves only x and vy: all 11,520 output bytes right (each block's d and d · 
 roundf(x / d) within the reciprocal's error; 124 q at an exact tie, none rounded the other way), in both of two runs;
 the test's own shape passed again in the same minute. Eleven of the pass's 87 kernel instances replayed now, covering
 1,317 of its 2,690 launches (177 of card 0's 342).
+
+**The hyper-connection mixer's input (11:16, rig 2, kit `3dcb470e`, `gp10x_replay_hcpre_test`):** launch 6,
+`dsv4_hc_pre_f32<true>` (llama-server.122) with its 116-byte census block (2,560 values, 4 streams, 4 tokens,
+contiguous, scale 0.25), only x, the gate weights and dst moved: every one of the 10,240 outputs within 1e-5 of
+0.25 · Σ x · sigmoid(w) (glibc's expf for the sigmoid), in both of two runs; the negative control (the CPU leaving out
+the last stream) refused at float 0. Twelve of the pass's 87 kernel instances replayed now, covering 1,413 of its
+2,690 launches (189 of card 0's 342).
