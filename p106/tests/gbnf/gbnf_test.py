@@ -204,6 +204,69 @@ def make_input(r, gtext):
     return bytes(out)
 
 
+def make_tokens(r, gtext):
+    """Lines "<id> <hex>": tokens the grammar names (with their usual texts) and others with the grammar's literals."""
+    named = []
+    for m in re.findall(r"<\[([0-9,\-]+)\]>", gtext):
+        for part in m.split(","):
+            a, _, b = part.partition("-")
+            lo = int(a)
+            hi = max(lo, int(b)) if b else lo
+            named.append(r.choice([lo, hi, lo - 1 if lo else lo, hi + 1, r.randint(lo, hi)]))  # the ends and past them
+    named += [248058, 248059]
+    if "tool-calls-rest" in gtext and r.random() < 0.8:
+        return tool_call_tokens(r)
+    lines = []
+    for _ in range(r.randint(0, 8)):
+        k = r.random()
+        if k < 0.3 and named:
+            tid = r.choice(named)
+            piece = {248058: b"<tool_call>", 248059: b"</tool_call>"}.get(tid, b"<x>")
+        else:
+            tid = r.randint(0, 248043)
+            piece = make_input(r, gtext).replace(b"\x01", b"")[:24] or b" "
+        piece = piece.replace(b"\x00", b"")
+        lines.append(f"{tid} {piece.hex()}")
+    return ("\n".join(lines) + ("\n" if lines else "")).encode()
+
+
+def tool_call_tokens(r):
+    """For the agent check's grammar: a reply with tool calls, its text cut into random tokens (ids below the special
+    ones), <tool_call> and </tool_call> as their own tokens, sometimes also inside an argument, as text, or misplaced."""
+    calls = ["\n<function=read>\n<parameter=path>\nsrc/a.py\n</parameter>\n</function>\n",
+             "\n<function=bash>\n<parameter=command>\nls -la | head\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n",
+             "\n<function=write>\n<parameter=path>\nb.txt\n</parameter>\n<parameter=content>\nhi \u00e9\n</parameter>\n</function>\n",
+             "\n<function=edit>\n<parameter=path>\nc.py\n</parameter>\n<parameter=edits>\n[{\"oldText\": \"a\", \"newText\": \"b\"}]\n</parameter>\n</function>\n"]
+    seq = [("text", "Let me look." * r.randint(0, 1))]
+    for _ in range(r.randint(1, 2)):
+        body = r.choice(calls)
+        if r.random() < 0.25:                   # a tool-call token inside an argument's text
+            at = body.find("<parameter=") + 12
+            at = body.find("\n", at) + 1
+            seq += [(248058, None), ("text", body[:at]), (r.choice([248058, 248059]), None), ("text", body[at:]), (248059, None)]
+        else:
+            seq += [(248058, None), ("text", body), (248059, None)]
+        if r.random() < 0.3:
+            seq.append(("text", "\n"))
+    if r.random() < 0.15:                       # the tag as text, or a token out of place
+        i = r.randrange(len(seq) + 1)
+        seq.insert(i, r.choice([("text", "<tool_call>"), (248059, None), (248058, None)]))
+    lines = []
+    for kind, val in seq:
+        if kind == "text":
+            b = val.encode("utf-8")
+            i = 0
+            while i < len(b):
+                n = r.randint(1, 6)
+                lines.append(f"{r.randint(0, 248043)} {b[i:i + n].hex()}")
+                i += n
+        else:
+            lines.append(f"{kind} {('<tool_call>' if kind == 248058 else '</tool_call>').encode().hex()}")
+    if r.random() < 0.3 and lines:              # stop early: a reply cut short
+        lines = lines[:r.randint(1, len(lines))]
+    return ("\n".join(lines) + "\n").encode()
+
+
 def run(prog, files, limit=120):
     try:
         out = subprocess.run([prog] + MODE + files, capture_output=True, timeout=limit, preexec_fn=cap_memory)
@@ -240,7 +303,7 @@ def split(text):
 
 def main():
     args = sys.argv[1:]
-    if args and args[0] in ("--init", "--stacks", "--accept"):
+    if args and args[0] in ("--init", "--stacks", "--accept", "--tokens"):
         MODE.append(args[0])
         args = args[1:]
     harness, oracle, n, seed = args[0], args[1], int(args[2]), int(args[3])
@@ -256,13 +319,14 @@ def main():
         else:
             texts.append(grammar(r).encode("utf-8"))
             names.append(f"random {i}")
-    if MODE == ["--accept"]:                    # a text for every grammar (the given ones get several)
+    if MODE in (["--accept"], ["--tokens"]):    # a text for every grammar (the given ones get several)
+        make = make_input if MODE == ["--accept"] else make_tokens
         extra = []
         for k in range(len(given)):
             for _ in range(200):
                 extra.append((texts[k], names[k]))
-        texts = [t + b"\n%%%%\n" + make_input(r, t.decode("utf-8", "replace")) for t in texts] + \
-                [t + b"\n%%%%\n" + make_input(r, t.decode("utf-8", "replace")) for t, _ in extra]
+        texts = [t + b"\n%%%%\n" + make(r, t.decode("utf-8", "replace")) for t in texts] + \
+                [t + b"\n%%%%\n" + make(r, t.decode("utf-8", "replace")) for t, _ in extra]
         names = names + [nm + " (another text)" for _, nm in extra]
     with tempfile.TemporaryDirectory() as d:
         paths = []
@@ -319,13 +383,14 @@ def main():
                     err += 1
     what = {"--init": "started up (left-factored, left recursion refused)",
             "--stacks": "started up with their first stacks",
-            "--accept": "and texts taken by the grammar"}.get(MODE[0] if MODE else "", "parsed")
-    detail = f"({rules} rules, every element equal)" if MODE != ["--accept"] else "(the text taken, stacks left)"
+            "--accept": "and texts taken by the grammar",
+            "--tokens": "and token sequences taken by the grammar"}.get(MODE[0] if MODE else "", "parsed")
+    detail = f"({rules} rules, every element equal)" if MODE not in (["--accept"], ["--tokens"]) else "(all taken, stacks left)"
     print(f"ok    {len(texts)} grammar texts {what} the same: {ok} accepted {detail}, "
           f"{err} refused by both ({len(given)} given files, {n} random and edited)")
     if MODE and MODE[0] == "--stacks":
         print(f"      {stacks} first stacks, the same set for every grammar")
-    if MODE and MODE[0] == "--accept":
+    if MODE and MODE[0] in ("--accept", "--tokens"):
         print(f"      'accepted' = the text was taken with stacks left ({stacks} stacks after it, the same set, and the same "
               f"split-character state); 'refused' includes texts that left no stack")
     if died:

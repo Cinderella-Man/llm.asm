@@ -13,7 +13,7 @@
 ;
 ; gbnf_parse(rdi = the text, NUL-terminated; rsi = struct GBNF below) -> rax = 0, or 1 a syntax error, 2 a table
 ; full, 3 an undefined rule, 4 a limit passed (n_rules is then 0; G_ERRPOS the position). The caller gives the
-; tables and their capacities (struct GBNF, 248 bytes).
+; tables and their capacities (struct GBNF, 304 bytes).
 ; ============================================================================
 bits 64
 default rel
@@ -67,6 +67,13 @@ default rel
 %define G_OLD_CAP       232
 %define G_PVALUE        240     ; u32: a character split across pieces: its bits so far (llama_partial_utf8.value)
 %define G_PREMAIN       244     ; i32: its bytes still to come (n_remain; -1 after an invalid byte)
+%define G_CUR           248     ; one stack's stacks while a token's characters are taken (the same form)
+%define G_CUR_CAP       256
+%define G_NXT           264     ; and after the next character
+%define G_NXT_CAP       272
+%define G_OPQ           280     ; the token ids the grammar names, as sorted merged ranges: u32 low, u32 high
+%define G_OPQ_CAP       288
+%define G_N_OPQ         296
 
 section .rodata
 s_root:     db "root"
@@ -1583,6 +1590,18 @@ section .bss
 alignb 8
 as_ntodo:   resq 1
 as_nseen:   resq 1
+dst_list:   resq 1                              ; where advance_stack puts its stacks: the list,
+dst_np:     resq 1                              ; the address of its count,
+dst_cap:    resq 1                              ; its capacity
+
+%macro DST_STACKS 0                             ; advance_stack into the grammar's stacks
+    mov     rax, [r15 + G_STACKS]
+    mov     [dst_list], rax
+    lea     rax, [r15 + G_N_STACKS]
+    mov     [dst_np], rax
+    mov     rax, [r15 + G_STACKS_CAP]
+    mov     [dst_cap], rax
+%endmacro
 
 section .text
 gbnf_stacks:
@@ -1599,6 +1618,7 @@ gbnf_stacks:
     mov     [r15 + G_N_SPOOL], rax
     mov     [r15 + G_N_STACKS], rax
     mov     [r15 + G_PVALUE], rax               ; (and G_PREMAIN: no character split)
+    DST_STACKS
     mov     r12d, [r15 + G_ROOT]                ; the root rule's alternates
     xor     r13d, r13d                          ; offset in it
 .alt:
@@ -1632,8 +1652,109 @@ gbnf_stacks:
     inc     r13d
     jmp     .alt
 .done:
+    call    compute_opaque
     xor     eax, eax
     jmp     gbnf_ret
+
+; the token ids any token element names, sorted and merged into ranges (llama_grammar_opaque_tokens)
+compute_opaque:
+    mov     qword [r15 + G_N_OPQ], 0
+    xor     r12d, r12d                          ; rule
+.r:
+    cmp     r12, [r15 + G_N_RULES]
+    jae     .sort
+    mov     rax, [r15 + G_RULES]
+    mov     ecx, [rax + r12 * 8]
+    mov     r13d, [rax + r12 * 8 + 4]
+    mov     rbx, [r15 + G_ELEMS]
+    lea     rbx, [rbx + rcx * 8]
+    xor     ecx, ecx
+.e:
+    cmp     ecx, r13d
+    jae     .rn
+    mov     eax, [rbx + rcx * 8]
+    cmp     eax, T_TOK
+    je      .t
+    cmp     eax, T_TOK_NOT
+    je      .t
+    cmp     eax, T_TOK_ALT
+    jne     .en
+.t:
+    mov     edx, [rbx + rcx * 8 + 4]            ; low
+    mov     r8d, edx                            ; high
+    lea     eax, [rcx + 1]
+    cmp     eax, r13d
+    jae     .put
+    cmp     dword [rbx + rcx * 8 + 8], T_TOK_RNG
+    jne     .put
+    mov     r8d, [rbx + rcx * 8 + 12]
+.put:
+    mov     rax, [r15 + G_N_OPQ]
+    cmp     rax, [r15 + G_OPQ_CAP]
+    jae     capacity_error
+    mov     rdi, [r15 + G_OPQ]
+    shl     rdx, 32                             ; key: low << 32 | high, so that sorting keys sorts the pairs
+    or      rdx, r8
+    mov     [rdi + rax * 8], rdx
+    inc     qword [r15 + G_N_OPQ]
+.en:
+    inc     ecx
+    jmp     .e
+.rn:
+    inc     r12
+    jmp     .r
+.sort:                                          ; insertion sort of the keys
+    mov     rdi, [r15 + G_OPQ]
+    mov     rcx, [r15 + G_N_OPQ]
+    mov     r8d, 1
+.i:
+    cmp     r8, rcx
+    jae     .merge
+    mov     rax, [rdi + r8 * 8]
+    mov     r9, r8
+.j:
+    test    r9, r9
+    jz      .ins
+    mov     rdx, [rdi + r9 * 8 - 8]
+    cmp     rdx, rax
+    jbe     .ins
+    mov     [rdi + r9 * 8], rdx
+    dec     r9
+    jmp     .j
+.ins:
+    mov     [rdi + r9 * 8], rax
+    inc     r8
+    jmp     .i
+.merge:                                         ; into (low, high) pairs, joining overlapping and adjacent ranges
+    xor     r8d, r8d                            ; read
+    xor     r9d, r9d                            ; written
+.m:
+    cmp     r8, rcx
+    jae     .md
+    mov     rax, [rdi + r8 * 8]
+    mov     rdx, rax
+    shr     rdx, 32                             ; low
+    mov     eax, eax                            ; high
+    test    r9, r9
+    jz      .new
+    mov     r10d, [rdi + r9 * 8 - 4]            ; the last range's high
+    lea     r11, [r10 + 1]
+    cmp     rdx, r11
+    ja      .new
+    cmp     eax, r10d
+    jbe     .mn
+    mov     [rdi + r9 * 8 - 4], eax
+    jmp     .mn
+.new:
+    mov     [rdi + r9 * 8], edx
+    mov     [rdi + r9 * 8 + 4], eax
+    inc     r9
+.mn:
+    inc     r8
+    jmp     .m
+.md:
+    mov     [r15 + G_N_OPQ], r9
+    ret
 
 ; rax = an entry (rule | offset << 32) -> appended to the stack pool; uses rdi
 spool_push:
@@ -1751,21 +1872,23 @@ advance_stack:
     je      .keep
     mov     eax, 6                              ; the fork aborts here
     jmp     gbnf_fail
-.keep:                                          ; a stack at a terminal (or empty): kept, once
-    mov     rsi, [r15 + G_STACKS]
-    mov     rcx, [r15 + G_N_STACKS]
+.keep:                                          ; a stack at a terminal (or empty): kept in the chosen list, once
+    mov     rsi, [dst_list]
+    mov     rcx, [dst_np]
+    mov     rcx, [rcx]
     mov     eax, r12d
     mov     edx, r13d
     call    stack_in
     test    eax, eax
     jnz     .next
-    mov     rcx, [r15 + G_N_STACKS]
-    cmp     rcx, [r15 + G_STACKS_CAP]
+    mov     rdi, [dst_np]
+    mov     rcx, [rdi]
+    cmp     rcx, [dst_cap]
     jae     capacity_error
-    mov     rsi, [r15 + G_STACKS]
+    mov     rsi, [dst_list]
     mov     [rsi + rcx * 8], r12d
     mov     [rsi + rcx * 8 + 4], r13d
-    inc     qword [r15 + G_N_STACKS]
+    inc     qword [rdi]
     jmp     .next
 .ref:                                           ; rax's high half: the rule named
     shr     rax, 32
@@ -1988,6 +2111,7 @@ accept_chr_all:
     rep     movsq
     pop     rbp                                 ; how many
     mov     qword [r15 + G_N_STACKS], 0
+    DST_STACKS
     xor     r13d, r13d
 .s:
     cmp     r13, rbp
@@ -1995,6 +2119,15 @@ accept_chr_all:
     mov     rax, [r15 + G_OLD]
     mov     r14d, [rax + r13 * 8]               ; first entry
     mov     ecx, [rax + r13 * 8 + 4]            ; length
+    call    accept_chr_one
+    inc     r13
+    jmp     .s
+.r:
+    ret
+
+; the stack at r14d (first entry), ecx (length), ebx = a character -> what it becomes, advanced into the chosen list
+; (llama_grammar_accept_chr); keeps rbx, rbp, r12, r13
+accept_chr_one:
     test    ecx, ecx
     jz      .n                                  ; an empty stack takes no character
     lea     rdx, [r14 + rcx - 1]
@@ -2046,9 +2179,6 @@ accept_chr_all:
     sub     rdx, rax
     call    advance_stack
 .n:
-    inc     r13
-    jmp     .s
-.r:
     ret
 
 ; rdx = a character element (rule | offset << 32), ebx = a character -> eax = 1 if it matches, rdx = the element after
@@ -2117,5 +2247,265 @@ match_char:
     cmp     r10d, r11d
     sete    al
     mov     rdx, r8
+    pop     rcx
+    ret
+
+; ============================================================================ accepting a token
+; gbnf_accept_token(rdi = struct GBNF with stacks, esi = the token's id, rdx = its text, NUL-terminated) -> rax = 0,
+; or 7 the token refused (the fork throws: its text breaks a split character, or no stack is left), 2, 6. As
+; llama_grammar_accept_token: a stack topped by a token element takes the token if its id matches (TOKEN, a range, a
+; list; TOKEN_NOT the reverse); any other stack takes the token's characters one by one, unless the token is one the
+; grammar names somewhere (opaque: never taken as text); the results, each once, are the new stacks.
+global gbnf_accept_token
+
+section .bss
+alignb 8
+tk_id:      resq 1
+tk_opq:     resq 1
+tk_nold:    resq 1
+tk_ci:      resq 1
+tk_ncur:    resq 1
+tk_nnxt:    resq 1
+
+section .text
+gbnf_accept_token:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [err_rsp], rsp
+    mov     r15, rdi
+    mov     [tk_id], rsi
+    mov     rsi, rdx
+    call    decode_utf8_piece
+    cmp     dword [r15 + G_PREMAIN], 0
+    jl      .reject
+    mov     qword [tk_opq], 0                   ; opaque?
+    mov     eax, [tk_id]
+    mov     rdi, [r15 + G_OPQ]
+    mov     rcx, [r15 + G_N_OPQ]
+.o:
+    test    rcx, rcx
+    jz      .od
+    cmp     eax, [rdi]
+    jb      .on
+    cmp     eax, [rdi + 4]
+    ja      .on
+    mov     qword [tk_opq], 1
+    jmp     .od
+.on:
+    add     rdi, 8
+    dec     rcx
+    jmp     .o
+.od:
+    mov     rcx, [r15 + G_N_STACKS]             ; the stacks so far to the old list
+    cmp     rcx, [r15 + G_OLD_CAP]
+    ja      capacity_error
+    mov     [tk_nold], rcx
+    mov     rsi, [r15 + G_STACKS]
+    mov     rdi, [r15 + G_OLD]
+    rep     movsq
+    mov     qword [r15 + G_N_STACKS], 0
+    xor     r13d, r13d
+.s:
+    cmp     r13, [tk_nold]
+    jae     .end
+    mov     rax, [r15 + G_OLD]
+    mov     r14d, [rax + r13 * 8]
+    mov     ecx, [rax + r13 * 8 + 4]
+    test    ecx, ecx
+    jz      .sn                                 ; an empty stack takes nothing
+    lea     rdx, [r14 + rcx - 1]
+    mov     rax, [r15 + G_SPOOL]
+    mov     rdx, [rax + rdx * 8]                ; the top
+    push    rcx
+    push    rdx
+    mov     edi, edx
+    shr     rdx, 32
+    call    elem_at
+    pop     rdx
+    pop     rcx
+    cmp     eax, T_TOK
+    je      .tok
+    cmp     eax, T_TOK_NOT
+    je      .tok
+    cmp     qword [tk_opq], 0
+    jne     .sn
+    mov     rdi, [r15 + G_CUR]                  ; the characters, one by one, from this stack alone
+    mov     [rdi], r14d
+    mov     [rdi + 4], ecx
+    mov     qword [tk_ncur], 1
+    xor     r12d, r12d
+.ch:
+    cmp     r12, [ac_ncp]
+    jae     .chd
+    mov     rax, [ac_cps]
+    mov     ebx, [rax + r12 * 4]
+    mov     qword [tk_nnxt], 0
+    mov     rax, [r15 + G_NXT]
+    mov     [dst_list], rax
+    lea     rax, [tk_nnxt]
+    mov     [dst_np], rax
+    mov     rax, [r15 + G_NXT_CAP]
+    mov     [dst_cap], rax
+    mov     qword [tk_ci], 0
+.cs:
+    mov     rax, [tk_ci]
+    cmp     rax, [tk_ncur]
+    jae     .csd
+    mov     rdx, [r15 + G_CUR]
+    mov     r14d, [rdx + rax * 8]
+    mov     ecx, [rdx + rax * 8 + 4]
+    call    accept_chr_one
+    inc     qword [tk_ci]
+    jmp     .cs
+.csd:
+    mov     rcx, [tk_nnxt]                      ; next becomes current
+    cmp     rcx, [r15 + G_CUR_CAP]
+    ja      capacity_error
+    mov     [tk_ncur], rcx
+    mov     rsi, [r15 + G_NXT]
+    mov     rdi, [r15 + G_CUR]
+    rep     movsq
+    cmp     qword [tk_ncur], 0
+    je      .chd
+    inc     r12
+    jmp     .ch
+.chd:                                           ; the survivors into the new stacks, each once
+    mov     qword [tk_ci], 0
+.sv:
+    mov     rax, [tk_ci]
+    cmp     rax, [tk_ncur]
+    jae     .sn
+    mov     rdx, [r15 + G_CUR]
+    mov     r8d, [rdx + rax * 8]
+    mov     r9d, [rdx + rax * 8 + 4]
+    mov     rsi, [r15 + G_STACKS]
+    mov     rcx, [r15 + G_N_STACKS]
+    mov     eax, r8d
+    mov     edx, r9d
+    call    stack_in
+    test    eax, eax
+    jnz     .svn
+    mov     rcx, [r15 + G_N_STACKS]
+    cmp     rcx, [r15 + G_STACKS_CAP]
+    jae     capacity_error
+    mov     rsi, [r15 + G_STACKS]
+    mov     [rsi + rcx * 8], r8d
+    mov     [rsi + rcx * 8 + 4], r9d
+    inc     qword [r15 + G_N_STACKS]
+.svn:
+    inc     qword [tk_ci]
+    jmp     .sv
+.tok:                                           ; a token element: the id decides
+    call    match_token
+    test    eax, eax
+    jz      .sn
+    DST_STACKS
+    mov     r8, [r15 + G_N_SPOOL]
+    push    r8
+    push    rdx
+    xor     r9d, r9d
+.cp:
+    lea     eax, [rcx - 1]
+    cmp     r9d, eax
+    jae     .cpd
+    mov     rax, [r15 + G_SPOOL]
+    lea     r10, [r14 + r9]
+    mov     rax, [rax + r10 * 8]
+    push    rcx
+    call    spool_push
+    pop     rcx
+    inc     r9d
+    jmp     .cp
+.cpd:
+    pop     rdx
+    mov     edi, edx
+    mov     r10, rdx
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .noafter
+    mov     rax, r10
+    call    spool_push
+.noafter:
+    pop     rax
+    mov     rdx, [r15 + G_N_SPOOL]
+    sub     rdx, rax
+    call    advance_stack
+.sn:
+    inc     r13
+    jmp     .s
+.end:
+    xor     eax, eax
+    cmp     qword [r15 + G_N_STACKS], 0
+    jne     gbnf_ret
+.reject:
+    mov     eax, 7
+    jmp     gbnf_ret
+
+; rdx = a token element (rule | offset << 32), [tk_id] = the token -> eax = 1 if it matches, rdx = the element after
+; the set (llama_grammar_match_token); keeps rcx, rbx
+match_token:
+    push    rcx
+    push    rbx
+    mov     r8, rdx
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    xor     r11d, r11d
+    cmp     eax, T_TOK
+    jne     .neg
+    mov     r11d, 1
+.neg:
+    xor     r10d, r10d
+    mov     ebx, [tk_id]
+.l:
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    mov     r9, rax
+    inc     edx
+    call    elem_at
+    cmp     eax, T_TOK_RNG
+    jne     .one
+    mov     rcx, r9
+    shr     rcx, 32
+    shr     rax, 32
+    cmp     ebx, ecx
+    jb      .a2
+    cmp     ebx, eax
+    ja      .a2
+    mov     r10d, 1
+.a2:
+    mov     eax, 2
+    jmp     .adv
+.one:
+    mov     rcx, r9
+    shr     rcx, 32
+    cmp     ebx, ecx
+    jne     .a1
+    mov     r10d, 1
+.a1:
+    mov     eax, 1
+.adv:
+    shl     rax, 32
+    add     r8, rax
+    mov     edi, r8d
+    mov     rdx, r8
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_TOK_ALT
+    je      .l
+    xor     eax, eax
+    cmp     r10d, r11d
+    sete    al
+    mov     rdx, r8
+    pop     rbx
     pop     rcx
     ret

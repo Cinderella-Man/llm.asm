@@ -4,12 +4,13 @@
 ; harness is full, which the fork would not refuse).
 ;   gbnf_harness [--init | --stacks] <file>...   (--init: after gbnf_init, the start-up; --stacks: and the first
 ;   stacks, one line each: "s rule:offset ...", bottom first; --accept: the file is a grammar, a line "%%%%" and a
-;   text in pieces cut at byte 1; the stacks after taking them one after another ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
+;   text in pieces cut at byte 1; the stacks after taking them one after another; --tokens: the same, with lines
+;   "<token id> <its text in hex>" after the "%%%%" line, each token taken in turn ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
 ; ============================================================================
 bits 64
 default rel
 
-extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str
+extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str, gbnf_accept_token
 
 %define CAP_ELEMS   (4 << 20)
 %define CAP_RULES   (1 << 20)
@@ -31,7 +32,7 @@ s_reject:   db "reject", 10, 0
 
 section .bss
 alignb 16
-g:          resb 248
+g:          resb 304
 elems:      resq CAP_ELEMS
 rules:      resq CAP_RULES
 syms:       resb 16 * CAP_SYMS
@@ -43,15 +44,32 @@ todo:       resq CAP_SDESC
 seen:       resq CAP_SDESC
 stacks:     resq CAP_SDESC
 old:        resq CAP_SDESC
+cur:        resq CAP_SDESC
+nxt:        resq CAP_SDESC
+opq:        resq CAP_SDESC
+piece:      resb 65536
 input:      resq 1
 text:       resb CAP_TEXT + 1
 obuf:       resb 65536
 olen:       resq 1
 rootid:     resd 1
+tokid:      resd 1
 doinit:     resb 1
 
 section .text
 global _start
+
+; al = a hex digit -> eax = its value
+hexval:
+    movzx   eax, al
+    cmp     eax, '9'
+    jbe     .d
+    or      eax, 0x20
+    sub     eax, 'a' - 10
+    ret
+.d:
+    sub     eax, '0'
+    ret
 
 flush:
     mov     rdx, [olen]
@@ -155,6 +173,15 @@ _start:
     lea     rax, [old]
     mov     [rbx + 224], rax
     mov     qword [rbx + 232], CAP_SDESC
+    lea     rax, [cur]
+    mov     [rbx + 248], rax
+    mov     qword [rbx + 256], CAP_SDESC
+    lea     rax, [nxt]
+    mov     [rbx + 264], rax
+    mov     qword [rbx + 272], CAP_SDESC
+    lea     rax, [opq]
+    mov     [rbx + 280], rax
+    mov     qword [rbx + 288], CAP_SDESC
     mov     r12, [rsp]                          ; argc
     lea     r13, [rsp + 8]                      ; argv
     and     rsp, -16
@@ -178,8 +205,14 @@ _start:
     jmp     .file
 .ac:
     cmp     dword [rax], '--ac'
-    jne     .file
+    jne     .tk
     mov     byte [doinit], 3
+    inc     r14
+    jmp     .file
+.tk:
+    cmp     dword [rax], '--to'
+    jne     .file
+    mov     byte [doinit], 4
     inc     r14
 .file:
     cmp     r14, r12
@@ -215,7 +248,7 @@ _start:
     lea     rdx, [rax + r15]
     mov     [input], rdx                        ; (none: the empty string at the end)
     cmp     byte [doinit], 3
-    jne     .split_done
+    jb      .split_done
 .split:
     cmp     rax, rdx
     jae     .split_done
@@ -262,6 +295,8 @@ _start:
     je      .cap
     test    eax, eax
     jnz     .err
+    cmp     byte [doinit], 4
+    je      .tokens
     cmp     byte [doinit], 3
     jne     .print
 .piece:                                         ; pieces cut at byte 1, one after another
@@ -299,6 +334,7 @@ _start:
     je      .rej
     test    eax, eax
     jnz     .err
+.accepted:
     lea     rdi, [s_ok]                         ; ok <stacks> partial <value> <n_remain>
     call    out_str
     mov     rax, [g + 216]
@@ -321,6 +357,65 @@ _start:
     mov     al, 10
     call    out_ch
     jmp     .stk
+.tokens:                                        ; lines: <id> <hex>
+    mov     rsi, [input]
+.tline:
+    cmp     byte [rsi], 0
+    je      .accepted
+    xor     eax, eax                            ; the id
+.tid:
+    movzx   ecx, byte [rsi]
+    sub     ecx, '0'
+    cmp     ecx, 9
+    ja      .tide
+    imul    eax, eax, 10
+    add     eax, ecx
+    inc     rsi
+    jmp     .tid
+.tide:
+    mov     [tokid], eax
+    cmp     byte [rsi], ' '
+    jne     .thex
+    inc     rsi
+.thex:                                          ; the text, two hex digits a byte, up to the newline
+    lea     rdi, [piece]
+.th:
+    movzx   eax, byte [rsi]
+    cmp     al, 10
+    je      .thd
+    test    al, al
+    jz      .thd
+    call    hexval
+    mov     edx, eax
+    shl     edx, 4
+    movzx   eax, byte [rsi + 1]
+    call    hexval
+    or      eax, edx
+    mov     [rdi], al
+    inc     rdi
+    add     rsi, 2
+    jmp     .th
+.thd:
+    mov     byte [rdi], 0
+    cmp     byte [rsi], 10
+    jne     .tcall
+    inc     rsi
+.tcall:
+    push    rsi
+    push    rsi
+    lea     rdi, [g]
+    mov     esi, [tokid]
+    lea     rdx, [piece]
+    call    gbnf_accept_token
+    pop     rsi
+    pop     rsi
+    cmp     eax, 2
+    je      .cap
+    cmp     eax, 7
+    je      .rej
+    test    eax, eax
+    jnz     .err
+    jmp     .tline
 .rej:
     lea     rdi, [s_reject]
     call    out_str

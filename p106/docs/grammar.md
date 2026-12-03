@@ -135,9 +135,28 @@ Two planted mistakes are caught (a range's low end left out; a split character f
 all. **PASS** (07:01). **What did not work at first:** with one piece per test the split-character path was never
 used, so the second mistake passed until texts were cut into pieces.
 
-Next for the engine: the token half (a token element matched by id, "opaque" tokens that the fork keeps from being
-matched as text, end-of-generation tokens), the one-token check and the full-row mask (`llama_grammar_reject_candidates`
-with partial characters), against the fork's own code the same way; then the sampler's use of it.
+## Taking tokens (2026-12-03)
+
+`gbnf_accept_token` (same file) is the token half, as the fork's `llama_grammar_accept_token`: a token whose text
+breaks a split character is refused; a stack topped by a token element takes the token if its id matches (an id, a
+range, a list; `!<[...]>` the reverse); any other stack takes the token's characters one by one, on its own, unless
+the token is **opaque**, one the grammar names anywhere (`llama_grammar_opaque_tokens`: every id a token element
+names, sorted and merged into ranges, computed with the first stacks); the results, each once, are the new stacks.
+So `<tool_call>` (248058) can never be spelled out by text pieces in the agent check's grammar, only taken as itself.
+
+**Test:** `check_gbnf.sh --tokens`: each test is a grammar and a token sequence (`<id> <text in hex>` lines): for
+random grammars, tokens they name (their range ends and just past them) and others carrying the grammar's literals;
+for the agent check's grammar, mostly real replies with tool calls cut into random text tokens, `<tool_call>` and
+`</tool_call>` as their own tokens, sometimes inside an argument (where the grammar allows them), as text, out of
+place, or cut short. The fork's `llama_grammar_accept_token` takes them in turn with its opaque ranges. 5,010 tests:
+645 taken with all 1,887 stacks and the split state equal, 4,365 refused by both. Two planted mistakes caught (opaque
+tokens taken as text; a token range's high end left out), ten in all. 2,008 instructions, none the Celeron lacks.
+**PASS** (07:26). **What did not work at first:** random token sequences never reached inside a tool call, so both
+planted mistakes passed until the directed tool-call sequences and range ends were added.
+
+Not yet ported: the end-of-generation check (`llama_grammar_accept_impl`: allowed only when a stack is empty), the
+one-token check and the full-row mask (`llama_grammar_apply_impl` / `llama_grammar_reject_candidates`, with partial
+characters), and the sampler's use (prefill, resample with its own draw); next, against the fork's code the same way.
 
 **Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens

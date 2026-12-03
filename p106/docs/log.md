@@ -761,3 +761,15 @@ bytes), 815 taken with all 7,769 stacks and the split state equal, 4,194 refused
 code does not finish it); eight planted mistakes in all caught; 1,691 instructions, none the Celeron lacks. **PASS.**
 **What did not work at first:** the split-character path went untested until texts came in pieces; one grammar and
 text make the fork's code run for minutes (the port stops at a full table), so the driver gives the fork 20 s a test.
+
+## 2026-12-03 07:02–07:27: the grammar takes tokens in assembly, identical to the fork's; the full suite passes
+
+**What:** `gbnf_accept_token` in `gp10x_gbnf.asm`: token elements by id, the fork's opaque tokens, each stack taking
+an ordinary token's characters on its own, as `llama_grammar_accept_token`. Write-up: [grammar.md](grammar.md),
+"Taking tokens".
+
+**Tests:** `check_gbnf.sh --tokens`: 5,010 grammar-and-token-sequence tests (real tool calls cut into tokens for the
+agent check's grammar), 645 taken with all 1,887 stacks equal, 4,365 refused by both; ten planted mistakes in all
+caught. **PASS.** The full suite (`check_all.sh`, now 28 checks with the grammar oracle and the GBNF check) passed at
+`c8f4b7e`, before the token half. **What did not work at first:** random token sequences never got inside a tool call,
+so two planted mistakes passed until directed sequences were added.

@@ -1,14 +1,15 @@
 // gbnf_oracle.cpp - Miner Llama's grammar parser (src/llama-grammar.cpp at the v5 build's commit, compiled as it is)
 // on GBNF texts: per text, "ok <n rules> root <id>" and each rule's elements ("<id>: t:v t:v ..."), or "error". The
 // reference for the port's parser (00-engine/kernels/sm61/gp10x_gbnf.asm, LA27).
-//   gbnf_oracle [--init | --stacks | --accept] <file>...  (no vocabulary: token references only by id, <[...]>)
+//   gbnf_oracle [--init | --stacks | --accept | --tokens] <file>...  (no vocabulary: token references only by id, <[...]>)
 // --init: the rules after the fork's start-up up to its first stacks (llama_grammar_init_impl's own steps: the root
 // symbol required, the rules copied, llama_grammar_left_factor, llama_grammar_detect_left_recursion), or "error" when
 // it refuses the grammar. The fork's source is included whole so that its static functions are called as they are.
 // --stacks: also the first stacks, as llama_grammar_init_impl builds them (llama_grammar_advance_stack from each of
 // root's alternates), one line each: "s rule:offset ..." from the bottom.
 // --accept: the file is a grammar, a line "%%%%" and a text in pieces cut at byte 1, each taken by the fork's
-// llama_grammar_accept_str in turn:
+// llama_grammar_accept_str in turn (--tokens: lines "<id> <hex text>", each taken by llama_grammar_accept_token,
+// the grammar's opaque tokens from llama_grammar_opaque_tokens):
 // "ok <stacks> partial <value> <n_remain>" and the stacks, or "reject" when it throws (no stack left).
 #include "llama-grammar.cpp"
 
@@ -20,7 +21,8 @@ void llama_log_internal(ggml_log_level, const char *, ...) {}   // the library's
 
 int main(int argc, char ** argv) {
     int a = 1;
-    const bool accept = argc > 1 && std::string(argv[1]) == "--accept";
+    const bool tokens = argc > 1 && std::string(argv[1]) == "--tokens";
+    const bool accept = tokens || (argc > 1 && std::string(argv[1]) == "--accept");
     const bool stacks_too = accept || (argc > 1 && std::string(argv[1]) == "--stacks");
     const bool init = stacks_too || (argc > 1 && std::string(argv[1]) == "--init");
     if (init) {
@@ -107,10 +109,21 @@ int main(int argc, char ** argv) {
             } while (true);
         }
         if (accept) {
-            llama_grammar g { nullptr, shared, stacks, {}, false, false, "", {}, {}, {}, {} };
+            llama_grammar g { nullptr, shared, stacks, {}, false, false, "", {}, {}, {}, llama_grammar_opaque_tokens(*shared) };
             try {                                       // pieces cut at \x01, taken one after another
-                size_t at = 0;
-                while (true) {
+                std::istringstream lines(input);
+                std::string line;
+                while (tokens && std::getline(lines, line)) {
+                    const size_t sp = line.find(' ');
+                    const llama_token id = (llama_token) std::stoul(line.substr(0, sp));
+                    std::string piece;
+                    for (size_t h = sp + 1; sp != std::string::npos && h + 2 <= line.size(); h += 2) {
+                        piece += (char) std::stoi(line.substr(h, 2), nullptr, 16);
+                    }
+                    llama_grammar_accept_token(g, id, piece);
+                }
+                size_t at = tokens ? std::string::npos : 0;
+                while (at != std::string::npos) {
                     const size_t cut = input.find('\x01', at);
                     llama_grammar_accept_str(g, input.substr(at, cut == std::string::npos ? std::string::npos : cut - at));
                     if (cut == std::string::npos) {
