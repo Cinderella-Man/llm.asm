@@ -648,3 +648,15 @@ compared, MB/s each way; then all cards' copies submitted together; in the first
 
 **Tests:** `bench/check_pcie_bw.sh` on the fake driver with 9 and 3 cards: every card's data back right, 24 copies a
 card, no violation; a shifted comparison caught. **PASS.**
+
+## 2026-12-03 05:37–05:43: a compiled arithmetic kernel on real inputs, in the kit
+
+**What:** `tests/fakerm/gp10x_unary_test.asm`: Miner Llama's `unary_op_kernel<&op_relu_sqr, float>` (cubin 51) found by
+its mangled name, launched over 65,536 floats in VRAM (mixed signs, magnitudes 2^-50 to 2^60, zeros of both signs),
+its output buffer first filled with a marker, every output compared with the CPU's `max(x, 0)²`; parameters placed as
+tonight's parameter table gives them (x at 0x140, dst at 0x148, k at 0x150). Kit step 4b
+([first_light.md](first_light.md)).
+
+**Tests:** on the fake driver: 1 launch, 3 copies, 0 violations, "its output was not written" (exit 3, as a dry run
+must); the kit check passes with it. **PASS.** On a card it is the first check that one of Miner Llama's kernels
+computes what the CPU computes.
