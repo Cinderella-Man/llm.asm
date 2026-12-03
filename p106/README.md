@@ -22,7 +22,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Pascal launch layer: QMD 2.1, compute setup, launch, semaphores, GPFIFO, constant bank 0, smoke kernel (`tests/check_launch.sh`) | done 2026-12-02 (not yet run on a card) | [docs/launch_gp10x.md](docs/launch_gp10x.md) |
 | Flash-Next's graph specification (dimensions, blocks, operations, CUDA sources) | done 2026-12-02 | [docs/flash_next_graph.md](docs/flash_next_graph.md) |
 | Hazard checker for hand-scheduled sm_61 code, rules learned from the compiler's, dual issue included (`tools/sm61/sched.py`, `tools/sm61/dual.py`) | done 2026-12-03 | [docs/sm61_hazards.md](docs/sm61_hazards.md) |
-| Every compiled kernel's launch needs (registers, barriers, memory, constant banks, parameters, globals), read from the cubins (`tools/sm61/kernel_meta.py`) | done 2026-12-03 | [docs/kernel_meta.md](docs/kernel_meta.md) |
+| Every compiled kernel's launch needs (registers, barriers, memory, constant banks, parameters, globals), read from the cubins, and its parameters by type (`tools/sm61/kernel_meta.py`, `kernel_params.py`) | done 2026-12-03 | [docs/kernel_meta.md](docs/kernel_meta.md) |
 | Module loader: compiled kernels as module images, loaded per card with global data and relocated banks; launches with banks 0, 2, 3, 4 (`tools/sm61/gen_module.py`, `00-engine/kernels/sm61/gp10x_module.asm`) | done 2026-12-03 on a fake driver | [docs/module_loader.md](docs/module_loader.md) |
 | Putting the tensors on the cards: placement by layer, streamed upload through double-buffered staging (`00-engine/kernels/sm61/gp10x_load.asm`) | done 2026-12-03 on a fake driver with 9 cards | [docs/loader.md](docs/loader.md) |
 | Reading the Swift GGUF: shards, metadata, tensor table, the fork's types (`00-engine/kernels/sm61/gguf_p106.asm`) | done 2026-12-03 on gguf-py's files | [docs/gguf_reader.md](docs/gguf_reader.md) |
@@ -86,8 +86,8 @@ reports what fails in plain terms.
 OGKM=... GGUFPY=... CUBINS=... LISTINGS=... LLAMA_SRC=... p106/tests/check_all.sh
 ```
 
-Twenty-three checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
-the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split and merges, the micro-batch taper, the host-cost benchmark, the table-read benchmark, the timing kernels, the launch-cost benchmark, the GGUF reader, every kernel's launch needs, the
+Twenty-four checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
+the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split and merges, the micro-batch taper, the host-cost benchmark, the table-read benchmark, the timing kernels, the launch-cost benchmark, the GGUF reader, every kernel's launch needs and parameters, the
 fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the
 first-light kit, and the hazard checker's baselines (latencies and dual issue).
 

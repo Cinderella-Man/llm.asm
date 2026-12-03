@@ -63,3 +63,19 @@ QMDs that bind banks 2, 3 and 4 beside bank 0 (QUEUES row LA26).
 python3 -I p106/tools/sm61/kernel_meta.py extract kernel_meta.json cubins/*.cubin
 CUBINS=cubins p106/tests/check_kernel_meta.sh
 ```
+
+## Each kernel's parameters, by type (2026-12-03, `p106/tools/sm61/kernel_params.py`)
+
+For LA32's graph builder, which fills each launch's parameter block, `kernel_params.py` joins the argument types in
+every kernel's demangled name (`cu++filt`) with the offsets and sizes its cubin records (`EIATTR_KPARAM_INFO`) and
+writes one line per kernel: `type@offset:size` for each argument. The demangler prints references to the kernel's own
+template parameters as `Tn` and a parameter pack as `Tn...`; they are replaced by the n-th template argument, and a
+pack is expanded to the arguments the cubin has left.
+
+| Check (`p106/tests/check_kernel_params.sh`, in `check_all.sh`) | Result |
+|---|---|
+| argument counts, from the names (packs expanded) against the cubins | all 10,075 kernels agree |
+| scalar, vector and pointer arguments: the size their type gives against the cubin's | all 181,237 agree |
+| kernels whose arguments all have known types: each at the next multiple of its alignment, in order (`uint3` 12 bytes aligned to 4, `float4` to 16 …) | all 5,390 agree |
+| arguments passed by value as a struct or class (cub's double buffers, thrust's iterators, ggml's own) | 5,447 of 42 types, sizes from the cubin |
+| control: one argument 4 bytes longer in the metadata | refused |

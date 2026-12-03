@@ -595,3 +595,14 @@ Llama uses a helper thread. Details: [table_reads.md](table_reads.md).
 
 **Tests:** `bench/check_table_reads.sh`: every row read the right one (128,000 of 128,000; 19,200 under the rig's CPU
 model); the shifted table caught. **PASS.**
+
+## 2026-12-03 05:19–05:24: every kernel's parameters by type (for LA32)
+
+**What:** `p106/tools/sm61/kernel_params.py`: the argument types from each kernel's demangled name joined with the
+offsets and sizes in its cubin, one line per kernel. Details: [kernel_meta.md](kernel_meta.md), "Each kernel's
+parameters, by type".
+
+**Tests:** `tests/check_kernel_params.sh`: all 10,075 kernels' counts, all 181,237 scalar, vector and pointer sizes,
+and all 5,390 fully typed kernels' offsets agree with the cubins; a changed size is refused. **PASS.** **What did not
+work at first:** 180 kernels' counts differed until template-parameter references (`T2`) and packs (`T5...`) were
+resolved, and my layout put `uint3` at 8-byte alignment (it is 4).
