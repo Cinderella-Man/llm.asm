@@ -148,6 +148,7 @@ if [ -n "${FAKERM:-}" ]; then
         ./gp10x_replay_hcpost_test
     OK_RC=3 run "a launch replayed from the census: the MoE's weighted sum (dry run)" "was not written" \
         ./gp10x_replay_moered_test
+    OK_RC=3 run "a launch replayed from the census: the gated norm (dry run)" "was not written" ./gp10x_replay_gnorm_test
     for op in add mul; do
         OK_RC=3 run "a launch replayed from the census: the broadcast $op (dry run: launched, output not checked)" \
             "was not written" ./gp10x_replay_${op}_test
@@ -181,6 +182,8 @@ else
         "replay ok" ./gp10x_replay_hcpost_test
     run "a launch replayed from the census: the MoE's weighted sum with Miner Llama's own parameter block" \
         "replay ok" ./gp10x_replay_moered_test
+    run "a launch replayed from the census: the gated norm with Miner Llama's own parameter block, against the CPU" \
+        "replay ok" ./gp10x_replay_gnorm_test
     for op in add mul; do
         run "a launch replayed from the census: the broadcast $op with Miner Llama's own parameter block, bit for bit" \
             "replay ok" ./gp10x_replay_${op}_test

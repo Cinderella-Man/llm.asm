@@ -230,3 +230,11 @@ tokens), only the experts' outputs, the router weights and dst moved: all 10,240
 w · out over the token's experts, in both of two runs; the negative control (the CPU leaving out the last expert)
 refused at float 0. Fourteen of the pass's 87 kernel instances replayed now, covering 1,557 of its 2,690 launches (207
 of card 0's 342).
+
+**The Gated DeltaNet output's gated norm (11:24, rig 2, kit `b557e2e9`, `gp10x_replay_gnorm_test`):** launch 19,
+`gated_rms_norm_f32` (llama-server.128) with its 116-byte census block (192 rows of 128: 48 heads × 4 tokens), only x,
+the norm weights `blk.0.ssm_norm`, the gate and dst moved: all 24,576 outputs within 1e-5 of
+x / sqrt(mean(x²) + eps) · w · sigmoid(z), in both of two runs; the negative control (the CPU leaving out the gate)
+refused at float 0. Fifteen of the pass's 87 kernel instances replayed now, covering 1,593 of its 2,690 launches (212
+of card 0's 342). What is left needs longer CPU references: the quantized products with their dequantization, the
+F32 router product and its top-k, the Gated DeltaNet recurrence and convolution, the indexer and attention.

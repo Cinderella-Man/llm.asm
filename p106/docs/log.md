@@ -1063,3 +1063,11 @@ The rest need longer CPU references (the quantized products' dequantization, the
 recurrence, attention): the next sessions' work (LA55).
 
 **Tests:** on rig 2 **PASS** twice; the negative control (one expert left out) refused; no kernel-log error.
+
+## 2026-12-03 11:22–11:26: the gated norm replayed
+
+**What:** `gp10x_replay_gnorm_test` (launch 19, `gated_rms_norm_f32`).
+
+**Found:** every output agrees. Fifteen kernel instances of the verify pass replayed, 1,593 of its 2,690 launches.
+
+**Tests:** on rig 2 **PASS** twice; the negative control (the gate left out) refused; no kernel-log error.
