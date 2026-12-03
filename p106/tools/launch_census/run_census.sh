@@ -12,6 +12,8 @@
 #   4 together for the draft's rollback)] [NO_DRAFT=1: no MTP draft (no -md)] [MSG=<the user's message>]
 #   [ALIGN=<n>: the first of MSG and MSG with a short sentence
 #   added whose templated prompt is a multiple of n tokens, so a prompt fed n tokens a pass has no shorter pass]
+#   [REQ_TIMEOUT=<s>: the request's limit, 600 by default (census r14's five snapshot windows took the prompt past it,
+#   and the server cancelled the request in the reply's first pass)]
 #   run_census.sh   (also writes the templated prompt and its token ids, from the server's /apply-template and
 #   /tokenize, to prompt_template.json and prompt_tokens.json)
 set -u
@@ -55,7 +57,7 @@ done
 body=$(python3 -I -c 'import json,sys; b={"messages": [{"role": "user", "content": sys.argv[1]}], "max_tokens": int(sys.argv[2]), "stream": False}
 if sys.argv[3]: b["seed"] = int(sys.argv[3])
 print(json.dumps(b))' "$MSG$add" "$TOKENS" "${SEED:-}")
-curl -s -m 600 "http://127.0.0.1:$PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" > "$OUT/reply.json"
+curl -s -m "${REQ_TIMEOUT:-600}" "http://127.0.0.1:$PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" > "$OUT/reply.json"
 date +%s.%N > "$OUT/done"
 kill $pid
 wait $pid 2>/dev/null

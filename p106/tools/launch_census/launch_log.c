@@ -113,8 +113,9 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
 // ---- the layer snapshot (SNAP_DIR) ----
 // Several cards in one run: SNAP_DEVS="1,2,3" with SNAP_FIRSTS="<spec>;<spec>;<spec>" and SNAP_LENS="321,301,325" (or
 // one SNAP_DEV / SNAP_FIRST / SNAP_LEN for all), SNAP_SKIPS="0,1,1" (or one SNAP_SKIP); SNAP_PEEK applies to every
-// card. More windows a card (LA58: a prompt's first, a middle and its last pass in one run, so the lists share the run's
-// addresses): SNAP_FIRSTS2, SNAP_LENS2, SNAP_SKIPS2 for the second, ...3 and ...4 likewise (the same forms; each
+// card. More windows a card, up to six (LA58: a prompt's first, a middle and its last pass and the reply's first and a
+// later pass in one run, so the lists share the run's addresses): SNAP_FIRSTS2, SNAP_LENS2, SNAP_SKIPS2 for the
+// second, ...3 to ...6 likewise (the same forms; each
 // one's n-th match counted from the end of the window before), dumps named before2/after2 and so on. SNAP_ENDS (and
 // SNAP_ENDS2 ...), ';'-separated a card: a window ends after the first launch whose name holds the part, or with a
 // leading '<' just before it (its "after" dump then names the launch before), or after SNAP_LEN launches if that comes
@@ -125,7 +126,7 @@ struct buf { uint64_t a, n; int dev; };
 static struct buf bufs[16384];
 static int nbufs;
 #define SNAP_MAXDEV 16
-#define SNAP_MAXWIN 4
+#define SNAP_MAXWIN 6
 struct snapwin {
     int n, len, skip;
     unsigned g[3];
@@ -229,8 +230,10 @@ static void snap_init(void) {
     }
     char item[300];
     for (int wi = 0; wi < SNAP_MAXWIN; wi++) {
-        char kf[32], kl[32], ks[32], ke[32];
-        const char * sfx = wi == 0 ? "" : (wi == 1 ? "2" : (wi == 2 ? "3" : "4"));
+        char kf[32], kl[32], ks[32], ke[32], sfx[8] = "";
+        if (wi > 0) {
+            snprintf(sfx, sizeof(sfx), "%d", wi + 1);
+        }
         snprintf(kf, sizeof(kf), "SNAP_FIRSTS%s", sfx);
         snprintf(kl, sizeof(kl), "SNAP_LENS%s", sfx);
         snprintf(ks, sizeof(ks), "SNAP_SKIPS%s", sfx);

@@ -5,6 +5,7 @@ rows, pool ranges, the pool tables' update), each checked byte for byte against 
 run, written as files, with the include that tells the test where each goes and what the end state is.
 
   prompt_inputs.py <run> <shard 1 head> <shard 3 head> <rows file> <inputs dir> <include> [<seed>: 42]
+                   [--reply <reply ids json>]
 
 <run>: a census run with every upload (UPLOAD_DIR=<run>/uploads), the prompt's token ids (prompt_tokens.json) and a
 three-window snapshot in <run>/snap (launch_log.c: windows 1, 2 and 3 the prompt's first, second and last pass), made
@@ -17,6 +18,16 @@ list, the middle passes with window 2's, the last with window 3's (gen_prompt_te
 its own pass's went (the server rotates its input copies from pass to pass): the e-th upload of a pass goes to the
 address of the e-th upload of the list's pass, inside a buffer of the snapshot. An upload no input code of the port
 makes yet is copied from the census and reported.
+
+With --reply (LA58, the reply; gen_reply_test.py): the census also has windows 4 and 5 on the reply's first and third
+1-token pass, and <reply ids json> ({"tokens": [...]}) holds Miner Llama's reply, its token ids (the first is the
+prompt's last pass's draw); the rows file then holds the rows of the prompt and of the reply's tokens but its last
+(pass_inputs.py --plan on both). The reply's inputs cannot be files: the test makes them at run time from the tokens
+it draws. So for windows 4 and 5 the include gives each upload's place and its kind (the embedding, the n-gram rows,
+the positions, the cache rows, the pool ranges, the pool tables' update, the sampler's draw, or bytes the same in
+every reply pass), each kind checked byte for byte in all the reply's passes against what the port's input code makes
+for Miner Llama's tokens; and the constants the test's input code needs: the rows' places in the shards, the n-gram
+parameters, the warm-up's passes, the prompt's tokens and Miner Llama's reply.
 """
 import bisect
 import json
@@ -32,36 +43,49 @@ import pass_bookkeeping as pb  # noqa: E402
 import pass_inputs as pi  # noqa: E402
 
 
+# the reply's input kinds (gen_reply_test.py's codes); 7: bytes the same in every reply pass
+KINDS = ["embeddings", "n-gram rows", "positions", "rows", "ranges", "kpool_upd", "sampler's draw"]
+K_CONST = 7
+
+
 def main():
-    run, head1, head3, rows_file, in_dir, inc = sys.argv[1:7]
-    seed = int(sys.argv[7]) if len(sys.argv) > 7 else 42  # the request's sampling seed (run_census.sh SEED)
+    args = sys.argv[1:]
+    reply = None
+    if "--reply" in args:
+        i = args.index("--reply")
+        reply = [t["id"] if isinstance(t, dict) else t for t in json.load(open(args[i + 1]))["tokens"]]
+        del args[i:i + 2]
+    run, head1, head3, rows_file, in_dir, inc = args[:6]
+    seed = int(args[6]) if len(args) > 6 else 42          # the request's sampling seed (run_census.sh SEED)
     snap = os.path.join(run, "snap")
     tokens = [t["id"] if isinstance(t, dict) else t for t in json.load(open(os.path.join(run, "prompt_tokens.json")))["tokens"]]
     n_prompt = len(tokens)
     if n_prompt % 4:
         raise SystemExit(f"{n_prompt} prompt tokens: not a multiple of 4")
     n_pass = n_prompt // 4
+    n_reply = len(reply) - 1 if reply else 0              # the reply's 1-token passes: every reply token but the last
+    seq = tokens + (reply[:n_reply] if reply else [])     # the tokens fed, the prompt's and the reply's
     # the port's own inputs: embeddings and n-gram rows per token
-    kv, tens, _ = pi.meta(head1)
-    _, tens3, _ = pi.meta(head3)
+    kv, tens, data1 = pi.meta(head1)
+    _, tens3, data3 = pi.meta(head3)
     emb_dims = tens["token_embd.weight"][1]
     ple_dims = tens3["per_layer_token_embd.weight"][1]
     emb_row, ple_row = emb_dims[0] // 256 * 110, ple_dims[0] // 32 * 18
     raw = open(rows_file, "rb").read()
     o = 0
     emb = []
-    for _ in tokens:
+    for _ in seq:
         emb.append(pi.q3k_row(raw[o:o + emb_row]))
         o += emb_row
     ple = []
-    for rs in pi.ngram_rows(tokens, kv):
+    for rs in pi.ngram_rows(seq, kv):
         parts = []
         for _ in rs:
             parts.append(pi.iq4nl_row(raw[o:o + ple_row]))
             o += ple_row
         ple.append(np.concatenate(parts))
     if o != len(raw):
-        raise SystemExit(f"the rows file has {len(raw)} bytes, the prompt needs {o}")
+        raise SystemExit(f"the rows file has {len(raw)} bytes, the tokens fed need {o}")
     emb, ple = np.stack(emb), np.stack(ple)
 
     # the census: uploads and launches per card, in time
@@ -85,15 +109,16 @@ def main():
     for ln in open(os.path.join(snap, "index.tsv")):
         f = ln.rstrip("\n").split("\t")
         what, addr, n, dev = f[0], int(f[2], 16), int(f[3]), int(f[6])
-        if what in ("before", "before2", "before3"):
-            wline.setdefault((dev, "123".index(what[-1]) if what != "before" else 0), int(f[1]))
+        wins = ("before2", "before3") + (("before4", "before5") if reply else ())
+        if what == "before" or what in wins:
+            wline.setdefault((dev, int(what[6:]) - 1 if what != "before" else 0), int(f[1]))
         if what == "before":
             regs.setdefault(dev, []).append((addr, n))
-        elif what in ("before2", "before3"):
+        elif what in wins:
             other.setdefault((dev, what), []).append((addr, n))
     for k in regs:
         regs[k].sort()
-        for w in ("before2", "before3"):
+        for w in wins:
             if sorted(other.get((k, w), [])) != regs[k]:
                 raise SystemExit(f"card {k}: window {w[-1]} dumps other buffers than window 1")
 
@@ -132,11 +157,58 @@ def main():
         gen[p] = g
     if order[first:first + n_pass] != [(4 * p, 4) for p in range(n_pass)]:
         raise SystemExit(f"the prompt's passes are not 4-token passes in order: {order[first:first + n_pass + 1]}")
+    # the reply's 1-token passes: the token drawn before fed at the next position (the tables go on from the prompt's)
+    gen_r = {}
+    if reply:
+        want = [(n_prompt + j, 1) for j in range(n_reply)]
+        if order[first + n_pass:first + n_pass + n_reply] != want:
+            raise SystemExit(f"the reply's passes are not 1-token passes in order: {order[first + n_pass:][:n_reply + 1]}")
+        draws = pb.sampler_draws(seed, n_reply + 1)       # the first is the prompt's last pass's
+        for j in range(n_reply):
+            s = n_prompt + j
+            g = pb.pass_inputs(tab, s, 1)
+            g["embeddings"] = emb[s:s + 1].tobytes()
+            g["n-gram rows"] = ple[s:s + 1].tobytes()
+            g["sampler's draw"] = draws[j + 1].tobytes()
+            gen_r[j] = g
 
     os.makedirs(in_dir, exist_ok=True)
     rel_in = os.path.relpath(in_dir, snap)
     L = ["; the prompt test's inputs and end table: GENERATED by p106/tools/launch_census/prompt_inputs.py, do not edit",
          f"%define N_PASS {n_pass}", "section .rodata", "align 8"]
+    if reply:
+        typ1, typ3 = tens["token_embd.weight"][0], tens3["per_layer_token_embd.weight"][0]
+        if (typ1, typ3) != (11, 20):
+            raise SystemExit(f"token_embd type {typ1}, per_layer_token_embd type {typ3}: not Q3_K and IQ4_NL")
+        mult = kv["qwen4exp.ple.layer_multipliers"]
+        offs = kv["qwen4exp.ple.head_offsets"]
+        voc = kv["qwen4exp.ple.head_vocab_sizes"]
+        if len(mult) > 8 or len(offs) > 64 or len(voc) > 64:
+            raise SystemExit("the n-gram parameters do not fit gp10x_ple_rows' record")
+        warm = order[:first]
+        L += ["; the reply (gen_reply_test.py): the input code's constants",
+              f"%define N_REPLY {n_reply}", f"%define N_PROMPT {n_prompt}", f"%define RP_SEED {seed}",
+              f"%define EMB_OFF {data1 + tens['token_embd.weight'][2]}           ; token_embd's data in shard 1",
+              f"%define EMB_ROW {emb_row}", f"%define EMB_BLOCKS {emb_row // 110}",
+              f"%define PLE_OFF {data3 + tens3['per_layer_token_embd.weight'][2]}           ; per_layer_token_embd's in shard 3",
+              f"%define PLE_ROW {ple_row}", f"%define PLE_BLOCKS {ple_row // 18}",
+              f"%define PLE_NGRAM_N {kv['qwen4exp.ple.ngram_size']}",
+              f"%define PLE_NROWS {(kv['qwen4exp.ple.ngram_size'] - 1) * kv['qwen4exp.ple.heads_per_ngram']}",
+              f"%define N_WARM {len(warm)}",
+              "warm_passes:                            ; the server's warm-up passes: first position, tokens",
+              "    dd " + (", ".join(f"{a}, {b}" for a, b in warm) or "0, 0"),
+              "seq_prompt:                             ; the prompt's tokens",
+              "    dd " + ", ".join(str(t) for t in tokens),
+              "ml_reply:                               ; Miner Llama's reply (census), its token ids",
+              "    dd " + ", ".join(str(t) for t in reply),
+              "align 8",
+              "ple_rec:                                ; gp10x_ple_rows' record (the GGUF's qwen4exp.ple.* keys)",
+              f"    dd {kv['qwen4exp.ple.ngram_size']}, {kv['qwen4exp.ple.heads_per_ngram']}, "
+              f"{kv['qwen4exp.ple.eos_token_id']}, 0",
+              "    dq " + ", ".join(str(x) for x in list(mult) + [0] * (8 - len(mult))),
+              "    dd " + ", ".join(str(x) for x in list(offs) + [0] * (64 - len(offs))),
+              "    dd " + ", ".join(str(x) for x in list(voc) + [0] * (64 - len(voc))),
+              "align 8"]
     report = {}
     for k in sorted(regs):
         starts = [a for a, _ in regs[k]]
@@ -160,6 +232,20 @@ def main():
                         pg[pp[0] // 4] = grp
         if sorted(pg) != list(range(n_pass)):
             raise SystemExit(f"card {k}: upload groups for passes {sorted(pg)}, not 0 to {n_pass - 1}")
+        pr = {}                                           # the reply's passes: 0 the first 1-token pass
+        for grp in groups if reply else []:
+            for u in grp:
+                if u[2] == 16:
+                    pp = positions_of(read_up(u))
+                    if pp and pp[1] == 1 and n_prompt <= pp[0] < n_prompt + n_reply and pp[0] - n_prompt not in pr:
+                        pr[pp[0] - n_prompt] = grp
+        if reply and sorted(pr) != list(range(n_reply)):
+            raise SystemExit(f"card {k}: upload groups for reply passes {sorted(pr)}, not 0 to {n_reply - 1}")
+        for w, p_w in ((3, 0), (4, 2)) if reply else ():
+            t = line_t[wline[(k, w)]]
+            if not max(u[0] for u in pr[p_w]) < t < min(u[0] for u in pr[p_w + 1]):
+                raise SystemExit(f"card {k}: window {w + 1} starts at launch log line {wline[(k, w)]}, "
+                                 f"not in reply pass {p_w + 1}")
         # each window inside its own pass: after that pass's uploads on the card, before the next pass's
         for w, p_w in enumerate((0, 1, n_pass - 1)):
             t = line_t[wline[(k, w)]]
@@ -198,11 +284,53 @@ def main():
             L += [f"    dq {sym}_pinname{i}" for i in range(len(names))]
             L += [f'{sym}_pinname{i}: db "{nm}", 0' for i, nm in enumerate(names)]
             L.append("align 8")
+        # the reply's records: each upload's place and kind (the list of window 4 runs the reply's first pass, window
+        # 5's the others), every kind checked in all the reply's passes
+        for w, px, p_w in ((3, "r", 0), (4, "s", 2)) if reply else ():
+            ents = [(u[1], u[2]) for u in pr[p_w]]
+            sym = f"{px}{k}"
+            L.append(f"{sym}_pin:                                  ; region, delta, bytes")
+            for dst, n in ents:
+                j = bisect.bisect_right(starts, dst) - 1
+                if j < 0 or dst + n > regs[k][j][0] + regs[k][j][1]:
+                    raise SystemExit(f"card {k}: an upload to {dst:#x} ({n} B) outside the snapshot's buffers")
+                L.append(f"    dq {j}, {dst - regs[k][j][0]}, {n}")
+            L.append(f"%define {sym.upper()}_NIN {len(ents)}")
+            kinds = []
+            for e in range(len(ents)):
+                vals = []
+                for j in range(n_reply):
+                    if [u[2] for u in pr[j]] != [n for _, n in ents]:
+                        raise SystemExit(f"card {k}: reply pass {j + 1}'s uploads are not reply pass {p_w + 1}'s sizes")
+                    vals.append(read_up(pr[j][e]))
+                if all(v == vals[0] for v in vals):
+                    kind = K_CONST
+                else:
+                    ks = [x for x in KINDS if gen_r[0].get(x) == vals[0]]
+                    if not ks:
+                        raise SystemExit(f"card {k}: reply input {e} ({ents[e][1]} B) is none the port makes")
+                    bad = [j + 1 for j in range(n_reply) if gen_r[j][ks[0]] != vals[j]]
+                    if bad:
+                        raise SystemExit(f"card {k}: reply input {e} ({ks[0]}) differs from Miner Llama's in reply "
+                                         f"passes {bad}")
+                    kind = KINDS.index(ks[0])
+                kinds.append((kind, vals[0]))
+                report.setdefault((k, f"reply, {KINDS[kind] if kind < K_CONST else f'constant, {ents[e][1]} B'}"),
+                                  set()).update(range(n_reply))
+            L.append(f"{sym}_pinnames:                             ; per input: its kind, its bytes if constant")
+            for e, (kind, b) in enumerate(kinds):
+                L.append(f"    dq {kind}, {sym}_k{e}" if kind == K_CONST else f"    dq {kind}, 0")
+            for e, (kind, b) in enumerate(kinds):
+                if kind == K_CONST:
+                    L.append(f"{sym}_k{e}: db " + ", ".join(str(x) for x in b))
+            L.append("align 8")
     with open(inc, "w", encoding="utf-8") as fo:
         fo.write("\n".join(L) + "\n")
-    print(f"{n_prompt} prompt tokens, {n_pass} passes of 4")
+    print(f"{n_prompt} prompt tokens, {n_pass} passes of 4" + (f"; {n_reply} reply passes of 1" if reply else ""))
     for (k, kind), ps in sorted(report.items(), key=lambda x: (x[0][0], str(x[0][1]))):
         ok = "the port's bytes = Miner Llama's" if not kind.startswith("from the census") else "NOT made by the port"
+        if kind.startswith("reply, constant"):
+            ok = "the same bytes in every reply pass"
         print(f"  card {k}: {kind}: {len(ps)} passes ({ok})")
 
 
