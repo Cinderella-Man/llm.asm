@@ -147,6 +147,17 @@ python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_veri
 nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rhq.o" p106/tests/fakerm/gp10x_replay_hcpost_test.asm
 ld -static -nostdlib -o "$kit/gp10x_replay_hcpost_test" "$tmp/rhq.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
+# and launch 35, the MoE's weighted sum of its experts (moe_weighted_reduction_f32, llama-server.21)
+c=llama-server.21
+python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+    "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
+python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null
+nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 35 \
+    --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_moered_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rmr.o" p106/tests/fakerm/gp10x_replay_moered_test.asm
+ld -static -nostdlib -o "$kit/gp10x_replay_moered_test" "$tmp/rmr.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 # and launches 11 and 13, the broadcast add and multiply (k_bin_bcast, llama-server.107), checked bit for bit
 c=llama-server.107
 python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \

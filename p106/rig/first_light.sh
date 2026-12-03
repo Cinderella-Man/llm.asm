@@ -146,6 +146,8 @@ if [ -n "${FAKERM:-}" ]; then
         ./gp10x_replay_hcpre_test
     OK_RC=3 run "a launch replayed from the census: the hyper-connection output (dry run)" "was not written" \
         ./gp10x_replay_hcpost_test
+    OK_RC=3 run "a launch replayed from the census: the MoE's weighted sum (dry run)" "was not written" \
+        ./gp10x_replay_moered_test
     for op in add mul; do
         OK_RC=3 run "a launch replayed from the census: the broadcast $op (dry run: launched, output not checked)" \
             "was not written" ./gp10x_replay_${op}_test
@@ -177,6 +179,8 @@ else
         "replay ok" ./gp10x_replay_hcpre_test
     run "a launch replayed from the census: the hyper-connection output with Miner Llama's own parameter block" \
         "replay ok" ./gp10x_replay_hcpost_test
+    run "a launch replayed from the census: the MoE's weighted sum with Miner Llama's own parameter block" \
+        "replay ok" ./gp10x_replay_moered_test
     for op in add mul; do
         run "a launch replayed from the census: the broadcast $op with Miner Llama's own parameter block, bit for bit" \
             "replay ok" ./gp10x_replay_${op}_test

@@ -223,3 +223,10 @@ no mixing matrix, gate scales 0.25 in and 2 out), only x, the residual, post and
 1e-5 of x · 2 · sigmoid(0.25 · post) + residual, in both of two runs; the negative control (the CPU leaving out the
 residual) refused at float 0. Thirteen of the pass's 87 kernel instances replayed now, covering 1,509 of its 2,690
 launches (201 of card 0's 342).
+
+**The MoE's weighted sum (11:21, rig 2, kit `d9bc943c`, `gp10x_replay_moered_test`):** launch 35,
+`moe_weighted_reduction_f32` (llama-server.21) with its 44-byte census block (2,560 values, 10 experts a token, 4
+tokens), only the experts' outputs, the router weights and dst moved: all 10,240 outputs within 1e-5 of the sum of
+w · out over the token's experts, in both of two runs; the negative control (the CPU leaving out the last expert)
+refused at float 0. Fourteen of the pass's 87 kernel instances replayed now, covering 1,557 of its 2,690 launches (207
+of card 0's 342).

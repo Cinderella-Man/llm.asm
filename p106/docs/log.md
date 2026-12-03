@@ -1053,3 +1053,13 @@ residual; CPU reference with glibc's expf).
 **Found:** every output agrees. Thirteen kernel instances of the verify pass replayed, 1,509 of its 2,690 launches.
 
 **Tests:** on rig 2 **PASS** twice; the negative control (the residual left out) refused; no kernel-log error.
+
+## 2026-12-03 11:20–11:22: the MoE's weighted sum replayed
+
+**What:** `gp10x_replay_moered_test` (launch 35, `moe_weighted_reduction_f32`).
+
+**Found:** every output agrees. Fourteen kernel instances of the verify pass replayed, 1,557 of its 2,690 launches.
+The rest need longer CPU references (the quantized products' dequantization, the router's top-k, the Gated DeltaNet
+recurrence, attention): the next sessions' work (LA55).
+
+**Tests:** on rig 2 **PASS** twice; the negative control (one expert left out) refused; no kernel-log error.
