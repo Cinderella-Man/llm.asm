@@ -17,6 +17,12 @@ m="$LLAMA_SRC/models/ggml-vocab-qwen2.gguf"
 python3 -I p106/tests/bpe/bpe_test.py "$tmp/harness" "$tmp/vocab.gguf" "$tmp/oracle" "$m.inp" "$m.out" || fail=1
 # wider: a transcription of llama.cpp's merge loop on generated texts (and any text files given)
 python3 -I p106/tests/bpe/bpe_ref.py "$tmp/harness" "$tmp/vocab.gguf" "$tmp/oracle" 20000 "$@" || fail=1
+# a rendered prompt's special tokens: Qwen3.5's added tokens in the vocabulary, encode_raw against llama.cpp's partition
+python3 -I p106/tests/bpe/make_vocab.py "$LLAMA_SRC/models/ggml-vocab-qwen2.gguf" "$tmp/vocab35.gguf" --qwen35-added > /dev/null || exit 1
+python3 -I p106/tests/bpe/special_test.py "$tmp/harness" "$tmp/vocab35.gguf" "$tmp/oracle" 20000 || fail=1
+# for the record: with the older file's typing (its [PAD<n>] fillers user-defined, not "<...>"), encode_raw misses them
+python3 -I p106/tests/bpe/make_vocab.py "$LLAMA_SRC/models/ggml-vocab-qwen2.gguf" "$tmp/vocabpad.gguf" --qwen35-added --keep-pad-types > /dev/null
+echo "for the record, the [PAD] fillers user-defined: $(python3 -I p106/tests/bpe/special_test.py "$tmp/harness" "$tmp/vocabpad.gguf" "$tmp/oracle" 2000 | tail -n 1)"
 # controls: the merge engine changed two ways must be refused
 control() { # <name> <perl substitution on shared/tokenizer.asm>
     perl -0pe "$2" shared/tokenizer.asm > "$tmp/mut.asm"

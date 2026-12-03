@@ -1,7 +1,9 @@
 ; bpe_harness.asm - upstream's Qwen3.5 tokenizer (host_tokenizer.asm, included unchanged; shared/tokenizer.asm's merge
 ; engine linked in) on a vocabulary-only GGUF: argv[1] is the GGUF, loaded with tokenizer_init through a minimal
 ; gg_meta. Records on stdin: u32 pieces, then per piece u32 length and its bytes; each piece goes through the merge
-; engine (tok_encode_bpe) by itself. Out per record: u32 ids, then the ids. No libc.
+; engine (tok_encode_bpe) by itself. With "raw" as argv[2], each record is u32 length and the text, tokenized whole by
+; encode_raw (the special tokens split out first, as for a rendered prompt). Out per record: u32 ids, then the ids.
+; No libc.
 bits 64
 default rel
 
@@ -12,6 +14,7 @@ global _start, sys_write_all, str_len, pretok_next
 section .bss
 alignb 16
 gguf_base:  resq 1
+raw_mode:   resq 1
 gguf_buf:   resb 16 << 20
 inb:        resb 16 << 20
 outb:       resb 16 << 20
@@ -126,6 +129,13 @@ gg_meta:
     ret
 
 _start:
+    cmp     qword [rsp], 3
+    jb      .mode_done
+    mov     rax, [rsp + 24]             ; argv[2]
+    cmp     dword [rax], 'raw'
+    jne     .mode_done
+    mov     qword [raw_mode], 1
+.mode_done:
     mov     rdi, [rsp + 16]             ; argv[1]
     mov     eax, 2                      ; open
     xor     esi, esi
@@ -172,6 +182,8 @@ _start:
 .rec:
     cmp     r14, r15
     jae     .flush
+    cmp     qword [raw_mode], 0
+    jne     .raw
     mov     r13d, [r14]                 ; pieces
     add     r14, 4
     mov     rbx, rbp                    ; the count's place
@@ -204,6 +216,28 @@ _start:
     jmp     .pc
 .rec_done:
     mov     [rbx], r12d
+    jmp     .rec
+.raw:
+    mov     edx, [r14]                  ; length
+    lea     rsi, [r14 + 4]
+    lea     r14, [r14 + 4 + rdx]
+    mov     rbx, rbp                    ; the count's place
+    lea     rdi, [rbp + 4]
+    push    rbx
+    push    r14
+    push    r15
+    push    rbp
+    call    encode_raw                  ; -> rdi = past the last id
+    pop     rbp
+    pop     r15
+    pop     r14
+    pop     rbx
+    mov     rax, rdi
+    sub     rax, rbx
+    sub     rax, 4
+    shr     rax, 2
+    mov     [rbx], eax
+    mov     rbp, rdi
     jmp     .rec
 .flush:
     lea     rsi, [outb]

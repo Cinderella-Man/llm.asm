@@ -71,6 +71,24 @@ minimal `gg_meta` and sends each piece through `tok_encode_bpe`.
 | control: the first mergeable pair instead of the lowest rank | refused (23 of 47 differ) |
 
 The transcription is not Miner Llama's compiled code; the 47 strings are the exact reference, and the wider set guards
-inputs they do not reach (long words, rare scripts, emoji sequences, code). Still to check against Miner Llama with
-Flash-Next's own vocabulary (row LA44): its special tokens and the chat markers, token for token on an agent-check
-session's prompts.
+inputs they do not reach (long words, rare scripts, emoji sequences, code).
+
+## Special tokens in a rendered prompt
+
+Miner Llama's server renders the chat template into one string and tokenizes it with special tokens parsed: llama.cpp
+first cuts out every control, user-defined and unknown token's text wherever it occurs (longest texts first;
+`tokenizer_st_partition`; Qwen's tokens carry no strip attributes), then splits and merges what is left. So a literal
+`<|im_end|>` inside a message also becomes the control token. Upstream has two paths: `encode_raw` cuts out any
+`<…>` span (up to 256 bytes) that is a control or user-defined token (and `<think>`/`</think>` always), then encodes the
+rest; its chat path encodes message text without that step. **The port must tokenize the whole rendered prompt with
+`encode_raw`**, as Miner Llama does, not message by message (a note for the server, row LA42).
+
+| Test (in `check_bpe.sh`; `special_test.py`) | Result |
+|---|---|
+| 20,000 prompt-like texts (generated text, Qwen3.5's 26 added tokens, near misses such as `<|im_end`, `<<think>>`, `< think>`, `<div>`, a 300-byte span without `>`, tool-call blocks) on the test vocabulary with Qwen3.5's added tokens: `encode_raw` against a transcription of llama.cpp's tokenize (partition, the fork's `qwen35` split, the merge loop) | all the same (56,388 special tokens cut out) |
+| for the record: the older test file's typing, its 290 `[PAD<n>]` fillers user-defined | 1,772 of 2,000 differ: `encode_raw` only finds `<…>` tokens; the fork's converter now types such fillers UNUSED, which llama.cpp skips too |
+
+Two things to confirm in Flash-Next's own vocabulary (row LA44): that every control and user-defined token is of the
+form `<…>` (else `encode_raw` misses it), and that `<think>` and `</think>` are special tokens there (`encode_raw`
+always cuts them out; llama.cpp would not if they were normal tokens). Then the whole tokenizer, token for token, on an
+agent-check session's prompts.

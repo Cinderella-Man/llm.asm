@@ -483,3 +483,17 @@ Miner Llama prefetches, warm), with percentiles; in the first-light kit's model 
 **Tests:** `bench/check_table_reads.sh`: on a test model from gguf-py every row read is the right one (96,000 of
 96,000; 14,400 under the rig's CPU model); a table shifted by one row is caught. **PASS.** **What did not work at
 first:** NASM takes no 64-bit immediate into memory (the generator's seed goes through a register).
+
+## 2026-12-03 04:34–04:42: special tokens in a rendered prompt (LA44)
+
+**What:** `tests/bpe/special_test.py` and a whole-prompt mode in `bpe_harness.asm`: upstream's `encode_raw` against a
+transcription of llama.cpp's tokenize with special tokens parsed, on the test vocabulary with Qwen3.5's 26 added
+tokens. Details: [pretokenizer.md](pretokenizer.md), "Special tokens in a rendered prompt".
+
+**Tests:** 20,000 prompt-like texts the same (56,388 special tokens cut out). **PASS.** **What did not work at
+first:** (1) the old test file types its 290 `[PAD<n>]` fillers user-defined, and `encode_raw` only finds `<…>`
+tokens: 18,260 of 20,000 differed; the fork's converter types such fillers UNUSED today, which llama.cpp skips too, so
+the test vocabulary now follows it (the old typing stays as a record line). (2) My generator cut text at 80 bytes and
+fed invalid UTF-8 (7,064 differed); prompts are JSON, so the generator now cuts whole characters. Found on the way:
+upstream's chat path encodes message text without cutting special tokens, unlike Miner Llama's server; the port must
+tokenize the whole rendered prompt (noted for LA42).

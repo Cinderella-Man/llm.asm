@@ -36,8 +36,8 @@ def byte_map():
     return {b: chr(c) for b, c in zip(bs, cs)}
 
 
-def main():
-    harness, vocab_path, oracle, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+def load_bpe(vocab_path):
+    """-> (bpe(raw bytes) -> ids, tokens, token types) for a vocabulary-only GGUF."""
     r = gguf.GGUFReader(vocab_path)
     f = r.fields["tokenizer.ggml.tokens"]
     toks = [bytes(f.parts[i]).decode("utf-8") for i in f.data]
@@ -86,6 +86,14 @@ def main():
                     out += [tid[c] for c in t]
         return out
 
+    f = r.fields["tokenizer.ggml.token_type"]
+    types = [int(f.parts[i][0]) for i in f.data]
+    return bpe, toks, types
+
+
+def main():
+    harness, vocab_path, oracle, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+    bpe, toks, types = load_bpe(vocab_path)
     rng = random.Random(11)
     used = {}
     texts = [pretok_test.text(rng, used).encode("utf-8") for _ in range(n)]
