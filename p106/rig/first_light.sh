@@ -80,8 +80,8 @@ explain() {     # explain <output> <exit code>: what went wrong
     printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /'
 }
 
-run() {         # run <title> <expected text> <program> [args]
-    local title=$1 want=$2 out rc
+run() {         # run <title> <expected text> <program> [args]; OK_RC: the exit code that passes (0)
+    local title=$1 want=$2 out rc okrc=${OK_RC:-0}
     shift 2
     echo "== $title" | tee -a "$log"
     if [ -n "${FAKERM:-}" ]; then
@@ -90,7 +90,7 @@ run() {         # run <title> <expected text> <program> [args]
         out=$(timeout "$LIMIT" "$@" -v 2>&1); rc=$?
     fi
     printf '%s\n' "$out" >> "$log"
-    if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "$want"; then
+    if [ "$rc" = "$okrc" ] && printf '%s\n' "$out" | grep -q "$want"; then
         echo "  ok: $(printf '%s\n' "$out" | grep "$want" | tail -n 1)" | tee -a "$log"
     else
         explain "$out" "$rc" | tee -a "$log"
@@ -110,9 +110,12 @@ run() {         # run <title> <expected text> <program> [args]
 run "one card: init, a VRAM round trip, the smoke kernel" "launch ok" ./gp10x_driver_test
 run "$CARDS cards in one process: init each, a round trip and a launch on each, a chain through all" "chain ok" ./gp10x_multi_test
 run "the CPU-free hop through $CARDS cards" "hop ok" ./gp10x_hop_test
-for m in ./gp10x_module_test_*; do
-    [ -x "$m" ] && run "compiled kernels: $(basename "$m" | sed 's/gp10x_module_test_//')" "module launches ok" "$m"
-done
+# a compiled kernel of Miner Llama's with real data; on the fake driver kernels do not run, so there "not written" passes
+if [ -n "${FAKERM:-}" ]; then
+    OK_RC=3 run "a compiled kernel with real data: fill_kernel<float> (dry run: launched, output not checked)" "was not written" ./gp10x_fill_test
+else
+    run "a compiled kernel with real data: fill_kernel<float>, 65,536 values read back" "output ok" ./gp10x_fill_test
+fi
 if [ -n "${MODEL:-}" ]; then
     LIMIT=${LOAD_LIMIT:-3600} run "the model on $CARDS cards, every tensor read back: $(basename "$MODEL")" "all verified" \
         ./gp10x_load_test "$MODEL"

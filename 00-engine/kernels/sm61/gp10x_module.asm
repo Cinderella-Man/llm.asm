@@ -10,6 +10,7 @@
 ;       kernel's table, fills the QMD (gp10x_fill_qmd) and binds bank 2 (the kernel's), bank 3 and bank 4 (the
 ;       module's) where present.
 ;   gp10x_module_kernel(rdi = MR_* record, esi = kernel index) -> rax = the kernel's table entry (MK_*), 0 if none
+;   gp10x_module_find(rdi = MR_* record, rsi = mangled name, NUL-terminated) -> eax = kernel index, -1 if absent
 ;
 ; Loading: the code goes into the card's code arena (GPU_CODE_VA, CPU-mapped) at the next 256-byte step; the global
 ; data (init bytes, then the zeroed part) and the constant buffers (bank 4, bank 3, then each kernel's bank 2, each
@@ -24,7 +25,7 @@ default rel
 
 extern gpu_alloc, g_gpu_cur, gp10x_fill_qmd, gp10x_qmd_bind_cbuf
 
-global gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel
+global gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel, gp10x_module_find
 
 ; ---- the image (gen_module.py)
 %define MI_MAGIC            0
@@ -57,6 +58,8 @@ global gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel
 %define MK_PARAM_BYTES      44
 %define MK_BANK0_BYTES      48
 %define MK_BANK2_BYTES      52
+%define MK_NAME             56      ; u32: the mangled name's offset from the image
+%define MK_NAME_LEN         60      ; u32
 %define MK_SIZE             64
 
 ; ---- a relocation
@@ -294,6 +297,45 @@ gp10x_module_kernel:
     ret
 .none:
     xor     eax, eax
+    ret
+
+gp10x_module_find:
+    push    rbx
+    push    r12
+    mov     r8, [rdi + MR_IMAGE]
+    mov     r9, r8
+    add     r9, [r8 + MI_KERNEL_TAB]            ; the first entry
+    xor     ebx, ebx
+.k:
+    cmp     ebx, [r8 + MI_KERNELS]
+    jae     .none
+    mov     r10, r8
+    mov     eax, [r9 + MK_NAME]
+    add     r10, rax                            ; the name
+    mov     ecx, [r9 + MK_NAME_LEN]
+    xor     edx, edx
+.c:
+    cmp     edx, ecx
+    jae     .end
+    mov     al, [rsi + rdx]
+    cmp     al, [r10 + rdx]
+    jne     .next
+    inc     edx
+    jmp     .c
+.end:
+    cmp     byte [rsi + rdx], 0                 ; the whole name, not a prefix
+    jne     .next
+    mov     eax, ebx
+    jmp     .ret
+.next:
+    add     r9, MK_SIZE
+    inc     ebx
+    jmp     .k
+.none:
+    mov     eax, -1
+.ret:
+    pop     r12
+    pop     rbx
     ret
 
 gp10x_module_qmd:

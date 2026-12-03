@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the first-light kit (QUEUES LA13): the test programs for nine cards, the module tests of two of Miner Llama's
-# cubins, first_light.sh and NVIDIA's status names, as one tarball for the rig. In the build image:
+# Build the first-light kit (QUEUES LA13): the test programs for nine cards, one of Miner Llama's compiled kernels
+# run with real data, the model loader, first_light.sh and NVIDIA's status names, as one tarball for the rig. In the build image:
 #   OGKM=<open-gpu-kernel-modules 580.178.04> CUBINS=<carved sm_61 cubins> p106/rig/build_first_light.sh <out dir>
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -28,15 +28,17 @@ nasm -f elf64 -Werror $inc -DN_CARDS=$N -o "$tmp/load.o" p106/tests/load/gp10x_l
 ld -static -nostdlib -o "$kit/gp10x_load_test" "$tmp/load.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" \
     "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o"
 zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
-nasm -f elf64 -Werror $inc -o "$tmp/mtest.o" p106/tests/fakerm/gp10x_module_test.asm
-for c in llama-server.102 llama-server.135; do
-    python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
-        "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
-    python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null
-    nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
-    ld -static -nostdlib -o "$kit/gp10x_module_test_${c#llama-server.}" "$tmp/mtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
-        "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
-done
+# compiled kernels on a card: fill_kernel<float> (llama-server.124) with real data, its output read back. (The module
+# tests of the fake-driver suite launch kernels with zero parameters, which on a card would read address 0: they stay
+# out of the kit.)
+nasm -f elf64 -Werror $inc -o "$tmp/ftest.o" p106/tests/fakerm/gp10x_fill_test.asm
+c=llama-server.124
+python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+    "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
+python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null
+nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
+ld -static -nostdlib -o "$kit/gp10x_fill_test" "$tmp/ftest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):

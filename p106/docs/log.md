@@ -334,7 +334,7 @@ low generator output is refused. **PASS** on the first run.
 **Tests:** `tests/taper/check_taper.sh`: 60,000 calls identical to Miner Llama's `llama_ubatch_taper_plan` compiled
 from its source; swapped halves refused. **PASS** on the first run.
 
-## 2026-12-03 02:36–02:42: a card's launch graph
+## 2026-12-03 02:35–02:39: a card's launch graph
 
 **What:** `00-engine/kernels/sm61/gp10x_graph.asm`: launch descriptors and constant banks of a pass built once in VRAM,
 per run only the changing parameters patched and one push buffer (launch, wait for idle, ..., release) submitted.
@@ -343,3 +343,14 @@ Details: [launch_graph.md](launch_graph.md).
 **Tests:** `check_fakerm.sh`, graph part: 11 real kernels in one graph, three runs, every launch with its run's patched
 value, built once, waits between launches, bank 0 reloaded; no waits and skipped patches are refused. **PASS.**
 **What did not work at first:** `NVC1C0_WAIT_FOR_IDLE` was missing from the launch include.
+
+## 2026-12-03 02:40–02:46: a compiled kernel with real data, for the rig
+
+**What:** module images carry each kernel's name and `gp10x_module_find` looks one up; `tests/fakerm/gp10x_fill_test.asm`
+runs Miner Llama's `fill_kernel<float>` (cubin 124) over 65,536 floats of VRAM and reads every value back. It replaces
+the zero-parameter module tests in the first-light kit: on a card those would read address 0 and kill the channel.
+The fake driver now exits with the program's own status when it saw nothing wrong (99 when it did).
+
+**Tests:** `check_fakerm.sh` (`FILL_CUBIN`): the kernel found by name and launched with the parameters it was given,
+reported as not written because the fake GPU runs no kernels; `check_first_light.sh`: the dry run passes with it;
+`check_all.sh`: all fourteen checks pass, the hazard baseline included. **PASS.**

@@ -10,6 +10,8 @@
 // buffers, and executes what it can without shader cores: host semaphores, copy-engine copies and QMD launches (the
 // QMD is decoded with NVIDIA's QMD V02_01 field macros; the kernel itself does not run, its release semaphore is
 // written). Every event goes to LOG, one JSON object per line; p106/tests/fakerm/check_fakerm.py checks the log.
+// Exit status: the program's own when nothing was wrong with what it asked of the driver and GPU, else 99 (98: the
+// program did not exit on its own).
 //
 // What a Pascal card's RM would refuse is refused here too, with the status RM returns: classes a GP10x does not
 // have (Volta and later doorbells, Ampere classes), parameter structs of the wrong size, controls the object's class
@@ -1048,5 +1050,6 @@ int main(int argc, char **argv) {
          violations, launches, copies, releases);
     fprintf(stderr, "fakerm: program exit %d, %d violations, %d launches, %d copies, %d releases\n", exit_code,
             violations, launches, copies, releases);
-    return exit_code == 0 && violations == 0 ? 0 : 1;
+    // the program's own exit code when the driver and GPU saw nothing wrong; 99 when they did
+    return violations ? 99 : exit_code < 0 ? 98 : exit_code;
 }

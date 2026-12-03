@@ -24,11 +24,12 @@ Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step tha
 | 1 | `gp10x_driver_test` | the 580 driver takes the Pascal call sequence (objects, USERD map, channels); `GPPut` kicks a channel; the copy engine moves 64 KiB through VRAM and back; a QMD 2.1 launch of the smoke kernel completes (its release semaphore arrives) |
 | 2 | `gp10x_multi_test` | nine cards in one process: one client, one UVM address space, a context per card; a round trip and a launch on each; 64 KiB through all nine with the CPU between |
 | 3 | `gp10x_hop_test` | the CPU-free hop: a host buffer of card *i* shared with card *i*+1 (system-memory duplicate), each card waiting on the one before's semaphore |
-| 4 | `gp10x_module_test_102`, `_135` | Miner Llama's compiled kernels (all-reduce; flash-attention helpers) loaded with their global data and relocated constant banks, and each launched once |
+| 4 | `gp10x_fill_test` | one of Miner Llama's compiled kernels run with real data: `fill_kernel<float>` (cubin 124) found by its name in the module image, launched over 65,536 floats of VRAM, and every value read back (on the fake driver the kernel does not run, so the dry run expects "not written") |
 | 5 (with `MODEL=<first shard>`) | `gp10x_load_test` | the Swift files placed on the nine cards as Miner Llama places them and every tensor read back from VRAM against the file (LA31r; `LOAD_LIMIT`, 3600 s by default) |
 
-The tests check that work completes. They do not yet read back what a kernel computed: the smoke kernel's output
-(`out[tid] = tid * 3 + base`) is the first thing to add once step 1 passes on a card.
+Step 4 reads back what a compiled kernel computed. The module tests of the fake-driver suite (every kernel of two
+cubins launched once) stay out of the kit: they pass zero parameters, which on a card would make kernels read address
+0 and kill the channel. The smoke kernel's own output (`out[tid] = tid * 3 + base`) is the next readback to add.
 
 ## Reading a failure
 

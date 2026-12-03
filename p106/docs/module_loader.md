@@ -21,6 +21,7 @@ mistake. What is still missing before a compiled kernel can run on a P106 is onl
 | kernel table, 64 bytes a kernel | code offset, bank 2 offset; code bytes, registers, barriers, static shared, local bytes a thread, CRS stack, parameter start and bytes, bank 0 and bank 2 bytes |
 | relocations, 24 bytes each | bank, offset, kind (64-bit address in the global init data, in the zeroed globals, or the 32-bit code offset of the `vprintf` stub), target offset |
 | data | global init bytes, bank 4 and bank 3 templates, each kernel's bank 2 bytes |
+| names | each kernel's mangled name, so a kernel is found by name (`gp10x_module_find`) |
 | code | each kernel at a 256-byte step (no cubin has code relocations, so each kernel's code is position-independent), then the `vprintf` stub: one bundle, `RET` |
 
 ## Loading and launching

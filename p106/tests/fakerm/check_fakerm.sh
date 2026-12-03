@@ -107,6 +107,35 @@ for MODULE_CUBIN in ${MODULE_CUBINS:-}; do
     cat "$tmp/mod.txt"
     python3 -I p106/tests/fakerm/check_fakerm.py "$tmp/mod.jsonl" "$tmp/mod.txt" "$OGKM" "$MODULE_CUBIN" --module "$MODULE_CUBIN" || fail=1
 done
+# one compiled kernel with real data: fill_kernel<float> from FILL_CUBIN (llama-server.124); the fake GPU does not run
+# it, so the test must report "not written" (exit 3) after a launch whose parameters are the ones it set
+if [ -n "${FILL_CUBIN:-}" ]; then
+    echo "== fill_kernel<float> from $(basename "$FILL_CUBIN"), found by name"
+    zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
+    python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+        "$FILL_CUBIN" "$tmp/fill.asm" > /dev/null
+    python3 -I p106/tools/sm61/gen_module.py "$FILL_CUBIN" "$tmp/fill.asm" test_module "$tmp/fill.mod.asm" > /dev/null
+    nasm -f elf64 -Werror $inc -o "$tmp/fill.mod.o" "$tmp/fill.mod.asm"
+    nasm -f elf64 -Werror $inc -o "$tmp/loader.o" 00-engine/kernels/sm61/gp10x_module.asm
+    nasm -f elf64 -Werror $inc -o "$tmp/ftest.o" p106/tests/fakerm/gp10x_fill_test.asm
+    ld -static -nostdlib -o "$tmp/ftest" "$tmp/ftest.o" "$tmp/loader.o" "$tmp/fill.mod.o" "$tmp/nvrm.o" "$tmp/launch.o"
+    "$tmp/fakerm" "$tmp/fill.jsonl" "$tmp/ftest" > "$tmp/fill.txt"; frc=$?
+    cat "$tmp/fill.txt"
+    python3 -I - "$tmp/fill.jsonl" "$tmp/fill.txt" "$frc" <<'PY' || fail=1
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+la = [e for e in ev if e["ev"] == "launch"]
+dmas = [e for e in ev if e["ev"] == "map_dma"]
+vram = [d["va"] for d in dmas if d["of"] == "NV01_MEMORY_LOCAL_USER" and d["length"] == 65536 * 4]
+viol = [e for e in ev if e["ev"] == "violation"]
+ok = (sys.argv[3] == "3" and "was not written" in open(sys.argv[2]).read() and len(la) == 1 and not viol
+      and la[0]["grid"] == [256, 1, 1] and la[0]["block"] == [256, 1, 1] and la[0]["param0"] in vram
+      and la[0]["param1"] == 65536 and la[0]["release0"] == 1)
+print(("ok    " if ok else "FAIL  ") + "fill_kernel<float> found by name and launched over 65,536 floats of VRAM "
+      "(grid 256 x 256, dst in VRAM, k = 65,536); not run by the fake GPU, so reported as not written")
+sys.exit(0 if ok else 1)
+PY
+fi
 if [ -n "${MODULE_CUBINS:-}" ]; then   # a launch graph of every kernel of the last module, run three times with patches
     echo "== a launch graph of $(basename "$MODULE_CUBIN"), three runs"
     nasm -f elf64 -Werror $inc -o "$tmp/graph.o" 00-engine/kernels/sm61/gp10x_graph.asm

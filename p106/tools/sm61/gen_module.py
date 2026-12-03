@@ -10,7 +10,7 @@ The image (all offsets from the image's start, 64-bit unless said):
            the code; then the offsets of: code, global init, bank 4, bank 3, relocations, kernel table
   kernels  per kernel (MK_SIZE = 64 bytes): code offset (from the code's start), bank 2 offset (from the image), then
            u32: code bytes, registers, barriers, static shared, local bytes a thread, CRS stack, parameter start,
-           parameter bytes, bank 0 bytes, bank 2 bytes, 0, 0
+           parameter bytes, bank 0 bytes, bank 2 bytes, the kernel's mangled name (offset from the image, length)
   relocs   per relocation (16 bytes): bank (u32), offset in the bank (u32), kind (u32: 0 = 64-bit address in global
            init data, 1 = 64-bit address in global zero data, 2 = 32-bit code offset of the vprintf stub), 0 (u32)...
            value (u64, the target's offset plus addend) - 24 bytes in all
@@ -80,11 +80,14 @@ def main():
         b0 = e["banks"].get("0", {"size": 0})["size"]
         L.append(f"    dq {sym}_k{i} - {sym}_code, " + (f"{sym}_b2_{i} - {sym}" if b2 else "0"))
         L.append(f"    dd {e['code']}, {e['regs']}, {e['barriers']}, {e['shared']}, {local}, {e.get('crs_stack', 0)}, "
-                 f"{e.get('param_base', 0x140)}, {e.get('param_bytes', 0)}, {b0}, {b2}, 0, 0   ; {name[:70]}")
+                 f"{e.get('param_base', 0x140)}, {e.get('param_bytes', 0)}, {b0}, {b2}, {sym}_name{i} - {sym}, "
+                 f"{len(name)}   ; {name[:70]}")
     L.append(f"{sym}_relocs:")
     for bank, off, kind, val in relocs:
         L.append(f"    dd {bank}, {off}, {kind}, 0")
         L.append(f"    dq {val}")
+    for i, (name, _) in enumerate(funcs):
+        L.append(f"{sym}_name{i}: db \"{name}\"")
     L.append(f"{sym}_ginit:")
     L += db(g_init)
     L.append(f"{sym}_bank4:")

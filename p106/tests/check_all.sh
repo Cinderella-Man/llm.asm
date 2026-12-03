@@ -39,6 +39,7 @@ check taper            ""                    p106/tests/taper/check_taper.sh
 check gguf             "GGUFPY"              p106/tests/gguf/check_gguf.sh
 check kernel_meta      "CUBINS"              p106/tests/check_kernel_meta.sh
 check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-server.102.sm_61.cubin $CUBINS/llama-server.135.sm_61.cubin" \
+                                             FILL_CUBIN="$CUBINS/llama-server.124.sm_61.cubin" \
                                              p106/tests/fakerm/check_fakerm.sh
 check loader           "OGKM GGUFPY"         p106/tests/load/check_load.sh
 check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
