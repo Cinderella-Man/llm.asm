@@ -174,7 +174,9 @@ without the shared expert in the same launch, and the down rows; `gp10x_replay_m
 launches (236 of card 0's 342). `tools/launch_census/find_cubin.py` names the carved cubin that holds a launch's
 kernel. With the router's top-k (`topk_moe_cuda<512>`: the softmax over 512 experts, the top 10, normalised) and the
 shared expert's gate (`mul_mat_vec_f`, an F32 row times each token) 27 instances, 1,884 launches (248 of card 0's
-342). The tests from here on share their steps through `tests/fakerm/replay_common.inc`. The router's own F32 product (`ffn_gate_inp`, 2,560 × 512, for 4 tokens) is not in the census: on compute 6.1 Miner Llama sends an F32 product of more than 3 tokens to cuBLAS, whose launches do not pass through the logged calls ([first_light.md](first_light.md); QUEUES LA56). `replay_block.py` makes any launch of
+342). The tests from here on share their steps through `tests/fakerm/replay_common.inc`. The router's own F32 product (`ffn_gate_inp`, 2,560 × 512, for 4 tokens) is not in the census: on compute 6.1 Miner Llama sends an F32 product of more than 3 tokens to cuBLAS, whose launches do not pass through the logged calls ([first_light.md](first_light.md); QUEUES LA56). With
+seven small element-wise kernels (the float-to-int and half-to-float copies, the float and half fills, the gated
+sigmoid and SiLU, the clamp; `gp10x_replay_elem_test.asm`) 34 instances, 2,011 launches (265 of card 0's 342). `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a

@@ -279,3 +279,11 @@ are not in the census's 2,690. The port does not need cuBLAS for it: Miner Llama
 (launch 46's kernel) computes the same product with 512 rows, in another summation order, so the logits may differ in
 their last bits; QUEUES LA56 checks that (and a census that also logs `cuGetProcAddress`'s launches confirms what
 cuBLAS ran).
+
+**Seven small element-wise kernels replayed (13:27, rig 2, kit `302dd055`, `gp10x_replay_elem_test.asm`):** the
+float-to-int copy `cpy_scalar_contiguous<float, int>` (launch 67, truncated as `int32_t(x)`), the half-to-float copy
+(70), `fill_kernel<float>` and `<half>` (185, 211: every value the block's, nothing past k), the gated sigmoid and
+SiLU `unary_gated_op_kernel` (224, 331: op(x[j0]) · g[j1] with the block's n and offsets, within 1e-5) and
+`op_clamp_kernel<float>` (58: the block's bounds, 1e-6 and +inf, over its 4-D strides), all bit for bit except the
+gated two. Every test passed in both of two runs and every negative control was refused. 34 of the pass's 87 kernel
+instances replayed, 2,011 of its 2,690 launches (265 of card 0's 342).

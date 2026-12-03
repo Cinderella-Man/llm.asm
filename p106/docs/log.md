@@ -1103,3 +1103,12 @@ agree with the CPU, groups of 1 to 4 tokens per expert and a skipped slot includ
 1,884 launches. No launch of the census reads `ffn_gate_inp`: with 4 tokens Miner Llama's F32 router product goes to cuBLAS (`ggml_cuda_should_use_mmvf`: F32 on compute 6.1 at most 3 tokens), whose launches the census does not see; the port can use `mul_mat_vec_f` with 512 rows instead (LA56).
 
 **Tests:** on rig 2 both **PASS** twice, both negative controls refused; no new kernel-log error.
+
+## 2026-12-03 13:21–13:28: seven small element-wise kernels replayed
+
+**What:** `gp10x_replay_elem_test.asm`, one build per kernel: the float-to-int and half-to-float copies, the float and
+half fills, the gated sigmoid and SiLU, the clamp.
+
+**Found:** all agree with the CPU, bit for bit except the gated ones (within 1e-5). 34 instances, 2,011 launches.
+
+**Tests:** on rig 2 every test **PASS** twice, every negative control refused; no new kernel-log error.

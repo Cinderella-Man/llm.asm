@@ -228,6 +228,14 @@ replay mtok_down 34 llama-server.132 $t/gp10x_replay_mtok_test.asm "the experts'
 replay mmvf 46 llama-server.14 $t/gp10x_replay_mmvf_test.asm "the shared expert's gate (F32 row x 4 tokens)" "replay ok"
 replay topk 30 llama-server.48 $t/gp10x_replay_topk_test.asm "the router's top 10 of 512 experts, softmax, normalised" \
     "replay ok"
+e=$t/gp10x_replay_elem_test.asm
+replay f2i 67 llama-server.118 $e "the float-to-int copy (truncated)" "replay ok" -DK_F2I
+replay h2f 70 llama-server.118 $e "the half-to-float copy" "replay ok" -DK_H2F
+replay fillf 185 llama-server.124 $e "the float fill" "replay ok" -DK_FILLF
+replay fillh 211 llama-server.124 $e "the half fill" "replay ok" -DK_FILLH
+replay gsig 224 llama-server.51 $e "the gated sigmoid" "replay ok" -DK_GSIG
+replay gsilu 331 llama-server.51 $e "the gated SiLU" "replay ok" -DK_GSILU
+replay clamp 58 llama-server.108 $e "the clamp" "replay ok" -DK_CLAMP
 cp p106/rig/replays.sh "$kit/replays/"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys
