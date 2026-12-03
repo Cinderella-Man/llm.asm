@@ -342,6 +342,7 @@ extern gguf_open, gguf_find_kv, gp10x_load_model, g_ld_base
 %define OP_N        48
 %define OP_SIZE     64
 %define MAX_RUNS    64
+%define MAX_DW      64
 %define SCRATCH     0x10000
 ; the card table (128 bytes a card)
 %define CR_OPS      0
@@ -405,6 +406,7 @@ s_nl:       db 10, 0
 s_run:      db "    run +", 0
 s_to:       db " to +", 0
 s_runs:     db "    and more runs (counted up to): ", 0
+s_dw:       db "      word +", 0
 s_card:     db "card ", 0
 s_sum1:     db ": ", 0
 s_sum2:     db " launches, ", 0

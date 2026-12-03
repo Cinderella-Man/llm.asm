@@ -68,6 +68,7 @@ extern gguf_open, gguf_find_kv, gp10x_load_model, g_ld_base
 %define OP_N        48
 %define OP_SIZE     64
 %define MAX_RUNS    64
+%define MAX_DW      64
 %define SCRATCH     0x10000
 ; the card table (128 bytes a card)
 %define CR_OPS      0
@@ -131,6 +132,7 @@ s_nl:       db 10, 0
 s_run:      db "    run +", 0
 s_to:       db " to +", 0
 s_runs:     db "    and more runs (counted up to): ", 0
+s_dw:       db "      word +", 0
 s_card:     db "card ", 0
 s_sum1:     db ": ", 0
 s_sum2:     db " launches, ", 0
@@ -862,6 +864,33 @@ _start:
     lea     rdi, [s_nl]
     call    sys_write_str
 .runs_end:
+    xor     r13d, r13d                          ; the first differing words, both values
+.dw:
+    cmp     r13, [ndw]
+    jae     .dw_end
+    lea     rdi, [s_dw]
+    call    sys_write_str
+    imul    rax, r13, 24
+    lea     rcx, [dws]
+    mov     rdi, [rcx + rax]
+    call    sys_print_u64
+    lea     rdi, [s_got]
+    call    sys_write_str
+    imul    rax, r13, 24
+    lea     rcx, [dws]
+    mov     rdi, [rcx + rax + 8]
+    call    sys_print_hex64
+    lea     rdi, [s_want]
+    call    sys_write_str
+    imul    rax, r13, 24
+    lea     rcx, [dws]
+    mov     rdi, [rcx + rax + 16]
+    call    sys_print_hex64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    inc     r13
+    jmp     .dw
+.dw_end:
 .cmp_next:
     inc     r12d
     jmp     .cmp
@@ -1230,6 +1259,7 @@ compare_file:
     xor     ebp, ebp                            ; offset of this chunk
     mov     qword [cmp_first], -1
     mov     qword [nruns], 0
+    mov     qword [ndw], 0
     call    open_in
     test    rax, rax
     js      .ret
@@ -1271,6 +1301,19 @@ compare_file:
     mov     edx, [rdi + rcx]
     mov     [cmp_want], rdx
 .run:                                           ; the runs of differences (gaps under 256 bytes joined)
+    mov     r8, [ndw]                           ; and the first MAX_DW differing words themselves
+    cmp     r8, MAX_DW
+    jae     .run_r
+    imul    r8, r8, 24
+    lea     r9, [dws]
+    lea     rdx, [rbp + rcx]
+    mov     [r9 + r8], rdx
+    mov     eax, [rsi + rcx]
+    mov     [r9 + r8 + 8], rax
+    mov     eax, [rdi + rcx]
+    mov     [r9 + r8 + 16], rax
+    inc     qword [ndw]
+.run_r:
     lea     rdx, [rbp + rcx]
     mov     r8, [nruns]
     test    r8, r8
@@ -1343,3 +1386,5 @@ cmp_got:    resq 1
 cmp_want:   resq 1
 nruns:      resq 1
 runs:       resq 2 * (MAX_RUNS + 1)
+ndw:        resq 1
+dws:        resq 3 * MAX_DW                     ; offset, the card's word, Miner Llama's
