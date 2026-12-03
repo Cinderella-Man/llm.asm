@@ -1044,3 +1044,12 @@ reference with glibc's expf).
 **Found:** every output agrees. Twelve kernel instances of the verify pass replayed, 1,413 of its 2,690 launches.
 
 **Tests:** on rig 2 **PASS** twice; the negative control (one stream left out) refused; no kernel-log error.
+
+## 2026-12-03 11:17–11:20: the hyper-connection mixer's output replayed
+
+**What:** `gp10x_replay_hcpost_test` (launch 23, `dsv4_hc_post_f32<false, true>`: x times the gated post plus the
+residual; CPU reference with glibc's expf).
+
+**Found:** every output agrees. Thirteen kernel instances of the verify pass replayed, 1,509 of its 2,690 launches.
+
+**Tests:** on rig 2 **PASS** twice; the negative control (the residual left out) refused; no kernel-log error.

@@ -141,6 +141,12 @@ python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_veri
 nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rhp.o" p106/tests/fakerm/gp10x_replay_hcpre_test.asm
 ld -static -nostdlib -o "$kit/gp10x_replay_hcpre_test" "$tmp/rhp.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
+# and launch 23, its output dsv4_hc_post_f32<false, true> (the same cubin)
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 23 \
+    --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_hcpost_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -o "$tmp/rhq.o" p106/tests/fakerm/gp10x_replay_hcpost_test.asm
+ld -static -nostdlib -o "$kit/gp10x_replay_hcpost_test" "$tmp/rhq.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_expf.o"
 # and launches 11 and 13, the broadcast add and multiply (k_bin_bcast, llama-server.107), checked bit for bit
 c=llama-server.107
 python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \

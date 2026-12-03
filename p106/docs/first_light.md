@@ -216,3 +216,10 @@ contiguous, scale 0.25), only x, the gate weights and dst moved: every one of th
 0.25 · Σ x · sigmoid(w) (glibc's expf for the sigmoid), in both of two runs; the negative control (the CPU leaving out
 the last stream) refused at float 0. Twelve of the pass's 87 kernel instances replayed now, covering 1,413 of its
 2,690 launches (189 of card 0's 342).
+
+**The hyper-connection mixer's output (11:19, rig 2, kit `4a12bee8`, `gp10x_replay_hcpost_test`):** launch 23,
+`dsv4_hc_post_f32<false, true>` (llama-server.122) with its 176-byte census block (2,560 values, 4 streams, 4 tokens,
+no mixing matrix, gate scales 0.25 in and 2 out), only x, the residual, post and dst moved: all 40,960 outputs within
+1e-5 of x · 2 · sigmoid(0.25 · post) + residual, in both of two runs; the negative control (the CPU leaving out the
+residual) refused at float 0. Thirteen of the pass's 87 kernel instances replayed now, covering 1,509 of its 2,690
+launches (201 of card 0's 342).

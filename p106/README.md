@@ -42,7 +42,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | A card's launch graph: descriptors built once, parameters patched per run, one push buffer (`00-engine/kernels/sm61/gp10x_graph.asm`) | done 2026-12-03 on a fake driver | [docs/launch_graph.md](docs/launch_graph.md) |
 | Pascal driver layer: objects, memory, channels, USERD, submission, up to 12 cards in one process (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03; on rigs 1 and 2 with nine cards | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
 | Miner Llama v5's launch census: every launch, its parameter block and every allocation, each pointer named by tensor or buffer, a pass as a replay table (`tools/launch_census/`) | done 2026-12-03 on rig 1 | [docs/census.md](docs/census.md) |
-| Miner Llama's own kernels launched by the port from the census's parameter blocks, against the CPU (`tests/fakerm/gp10x_replay_test.asm`, `gp10x_replay_mmv_test.asm`) | twelve kernel instances, 1,413 of a verify pass's 2,690 launches, on rig 2, 2026-12-03 | [docs/first_light.md](docs/first_light.md) |
+| Miner Llama's own kernels launched by the port from the census's parameter blocks, against the CPU (`tests/fakerm/gp10x_replay_test.asm`, `gp10x_replay_mmv_test.asm`) | thirteen kernel instances, 1,509 of a verify pass's 2,690 launches, on rig 2, 2026-12-03 | [docs/first_light.md](docs/first_light.md) |
 
 **On a card:** the first-light kit ([docs/first_light.md](docs/first_light.md)) passed on rig 2 on 2026-12-03. Next:
 replay each launch kind of a verify pass from the census, then one layer, then a whole pass submitted at once.
