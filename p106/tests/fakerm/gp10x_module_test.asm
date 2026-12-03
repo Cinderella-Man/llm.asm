@@ -11,11 +11,13 @@ default rel
 %include "gp10x_launch.inc"
 %include "nvrm_gp10x.inc"
 
-extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64
+extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
 extern gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel
 extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
-extern test_module
+extern test_module, g_gpu_cur
+section .data
+g_gpu_cur_ptr: dq g_gpu_cur
 
 %define MK_BANK0_BYTES  48
 %define SLOT            0x800           ; per kernel: QMD at +0, constant bank 0 at +0x100
@@ -24,7 +26,7 @@ extern test_module
 %define W_SEM           0xff00          ; host semaphore
 
 section .rodata
-s_init:     db "gpu_init failed", 10, 0
+s_init:     db "gpu_init failed on card 0 stage/status ", 0
 s_load:     db "module load failed: ", 0
 s_loaded:   db "module loaded", 10, 0
 s_alloc:    db "gpu_alloc failed", 10, 0
@@ -41,6 +43,14 @@ lp:         resb LP_SIZE
 section .text
 global _start
 _start:
+    mov     rax, [rsp]                          ; argc; "-v": gpu_init reports its steps on stderr
+    cmp     rax, 2
+    jb      .quiet
+    mov     rax, [rsp + 16]
+    cmp     word [rax], '-v'
+    jne     .quiet
+    mov     dword [g_gpu_verbose], 1
+.quiet:
     and     rsp, -16
     xor     edi, edi
     call    gpu_init
@@ -134,7 +144,16 @@ _start:
     jmp     .exit
 
 .init_fail:
+    mov     rbx, rax
     lea     rdi, [s_init]
+    call    sys_write_str
+    mov     rdi, rbx
+    call    sys_print_hex64
+    mov     rbx, [rel g_gpu_cur_ptr]
+    mov     rbx, [rbx]
+    mov     edi, [rbx + GPU_LAST_ERR]
+    call    sys_print_hex64
+    lea     rdi, [s_nl]
     jmp     .fail
 .load_fail:
     mov     rbx, rax

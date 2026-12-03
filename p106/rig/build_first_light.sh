@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Build the first-light kit (QUEUES LA13): the test programs for nine cards, the module tests of two of Miner Llama's
+# cubins, first_light.sh and NVIDIA's status names, as one tarball for the rig. In the build image:
+#   OGKM=<open-gpu-kernel-modules 580.178.04> CUBINS=<carved sm_61 cubins> p106/rig/build_first_light.sh <out dir>
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+out=${1:?out dir}
+OGKM=${OGKM:?} CUBINS=${CUBINS:?}
+N=${CARDS:-9}
+kit="$out/first_light"
+rm -rf "$kit"; mkdir -p "$kit"
+tmp=$(mktemp -d)
+inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/"
+for f in nvrm_gp10x gp10x_launch smoke_sm61 gp10x_module; do
+    nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
+done
+for t in driver multi hop; do
+    nasm -f elf64 -Werror $inc -DN_CARDS=$N -o "$tmp/$t.o" "p106/tests/fakerm/gp10x_${t}_test.asm"
+done
+ld -static -nostdlib -o "$kit/gp10x_driver_test" "$tmp/driver.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/smoke_sm61.o"
+ld -static -nostdlib -o "$kit/gp10x_multi_test" "$tmp/multi.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/smoke_sm61.o"
+ld -static -nostdlib -o "$kit/gp10x_hop_test" "$tmp/hop.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
+nasm -f elf64 -Werror $inc -o "$tmp/mtest.o" p106/tests/fakerm/gp10x_module_test.asm
+for c in llama-server.102 llama-server.135; do
+    python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
+        "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
+    python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" test_module "$tmp/$c.mod.asm" > /dev/null
+    nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
+    ld -static -nostdlib -o "$kit/gp10x_module_test_${c#llama-server.}" "$tmp/mtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+        "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+done
+python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
+import re, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    m = re.match(r'\s*NV_STATUS_CODE\(\s*(\w+)\s*,\s*(0x[0-9A-Fa-f]+)\s*,\s*"([^"]*)"\s*\)', line)
+    if m:
+        print(f"{int(m.group(2), 16)}\t{m.group(1)}\t{m.group(3)}")
+PY
+cp p106/rig/first_light.sh "$kit/"
+git_rev=${KIT_REV:-unknown}
+echo "$git_rev, $N cards" > "$kit/KIT_VERSION"
+(cd "$out" && tar czf first_light.tar.gz first_light && md5sum first_light.tar.gz > first_light.tar.gz.md5)
+python3 -I scripts/check_isa.py --profile kbl "$kit"/gp10x_*
+echo "kit: $out/first_light.tar.gz ($(wc -l < "$kit/nv_status.tsv") status names; $(ls "$kit" | wc -l) files)"
+rm -rf "$tmp"

@@ -78,6 +78,8 @@ g_gpus:                                         ; P106: one context per card
 g_gpu:          resb GPU_CTX_SIZE * GPU_MAX_CARDS
 g_shared_fds:   resd 4                          ; P106: ctl, uvm, uvm2 descriptors and the client, opened once
 g_shared_ready: resd 1
+g_gpu_verbose:  resd 1                          ; P106: nonzero: gpu_init reports each step on stderr
+g_init_step:    resd 1                          ; P106: the step gpu_init is at (for a hang at a semaphore wait)
 
 ; Static ioctl scratch buffers (zero stack bloat!)
 alignb 64
@@ -90,6 +92,7 @@ g_dev_path:     resb 32                         ; "/dev/nvidiaX\0"
 
 section .text
 global gpu_init
+global g_gpu_verbose, g_init_step
 global gpu_select
 global gpu_share
 global gpu_alloc
@@ -104,6 +107,80 @@ global sys_print_hex64
 ; ----------------------------------------------------------------------------
 ; Internal helpers
 ; ----------------------------------------------------------------------------
+
+; P106: INIT_STEP n, "text": g_init_step = n; with g_gpu_verbose set, "gpu_init <card>: step n: text" on stderr
+%macro INIT_STEP 2
+[section .rodata]
+%%msg: db %2, 10, 0
+__?SECT?__
+    mov     dword [rel g_init_step], %1
+    cmp     dword [rel g_gpu_verbose], 0
+    je      %%quiet
+    push    rax
+    push    rcx
+    push    rdx
+    push    rsi
+    push    rdi
+    push    r11
+    mov     edi, %1
+    lea     rsi, [rel %%msg]
+    call    report_step
+    pop     r11
+    pop     rdi
+    pop     rsi
+    pop     rdx
+    pop     rcx
+    pop     rax
+%%quiet:
+%endmacro
+
+; report_step(edi = step, rsi = message): "gpu_init: step <n>: <message>" on stderr
+report_step:
+    push    rbx
+    push    r12
+    sub     rsp, 40
+    mov     r12, rsi
+    lea     rbx, [rsp]
+    mov     dword [rbx], 'gpu_'
+    mov     dword [rbx + 4], 'init'
+    mov     dword [rbx + 8], ' ste'
+    mov     word [rbx + 12], 'p '
+    lea     rcx, [rbx + 14]
+    mov     eax, edi
+    cmp     eax, 10
+    jb      .one
+    xor     edx, edx
+    mov     esi, 10
+    div     esi
+    add     al, '0'
+    mov     [rcx], al
+    inc     rcx
+    mov     eax, edx
+.one:
+    add     al, '0'
+    mov     [rcx], al
+    mov     word [rcx + 1], ': '
+    lea     rdx, [rcx + 3]
+    sub     rdx, rbx
+    mov     edi, 2
+    mov     rsi, rbx
+    mov     eax, 1                      ; write(2, prefix)
+    syscall
+    mov     rsi, r12
+    xor     edx, edx
+.len:
+    cmp     byte [rsi + rdx], 0
+    je      .w
+    inc     edx
+    jmp     .len
+.w:
+    mov     edi, 2
+    mov     eax, 1
+    syscall
+    add     rsp, 40
+    pop     r12
+    pop     rbx
+    ret
 
 ; zero_mem(rdi = ptr, rcx = bytes)
 zero_mem:
@@ -995,6 +1072,7 @@ gpu_init:
 .first_card:
 
     ; Step 1: Open /dev/nvidiactl, /dev/nvidia-uvm (x2)
+    INIT_STEP 1, "open /dev/nvidiactl and /dev/nvidia-uvm"
     lea     rdi, [rel str_dev_ctl]
     call    open_rw
     test    rax, rax
@@ -1014,6 +1092,7 @@ gpu_init:
     mov     [rbx + GPU_FD_UVM2], eax
 
     ; Step 2: RM_ALLOC(NV01_ROOT_CLIENT)
+    INIT_STEP 4, "the root client"
     xor     edi, edi
     mov     esi, NV01_ROOT_CLIENT
     xor     edx, edx
@@ -1025,6 +1104,7 @@ gpu_init:
     mov     [rbx + GPU_HROOT], eax
 
     ; Step 3: UVM_INITIALIZE + UVM_MM_INITIALIZE (ignore MM_INIT error like CUDA/tinygrad)
+    INIT_STEP 5, "UVM initialize"
     lea     rdi, [rel g_tmp_params]
     mov     rcx, UVM_INIT_SIZE
     call    zero_mem
@@ -1062,6 +1142,7 @@ gpu_init:
 
 .card_info:
     ; Step 4: NV_ESC_CARD_INFO to find gpu_id & minor_number for gpu_index
+    INIT_STEP 6, "card info, the card by PCI address, its device file"
     lea     rdi, [rel g_card_info]
     mov     rcx, CARDINFO_SIZE * 64
     call    zero_mem
@@ -1139,6 +1220,7 @@ gpu_init:
     mov     [rbx + GPU_FD_DEV], eax
 
     ; Step 5: NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2 -> deviceInstance
+    INIT_STEP 9, "the GPU's device instance"
     lea     rdi, [rel g_tmp_params]
     mov     rcx, CTRL_IDINFO_SIZE
     call    zero_mem
@@ -1156,6 +1238,7 @@ gpu_init:
     mov     [rbx + GPU_DEV_INST], eax
 
     ; Step 6: Alloc NV01_DEVICE_0, NV20_SUBDEVICE_0, NV01_MEMORY_VIRTUAL, TURING_USERMODE_A
+    INIT_STEP 10, "device, subdevice, virtual memory"
     lea     rdi, [rel g_tmp_params]
     mov     rcx, NV0080_SIZE
     call    zero_mem
@@ -1214,6 +1297,7 @@ gpu_init:
     call    rm_control                  ; ignore failure on non-boostable configs
 
     ; Step 8: Alloc FERMI_VASPACE_A + Get GPU UUID + UVM_REGISTER_GPU + UVM_REGISTER_GPU_VASPACE
+    INIT_STEP 15, "address space, UUID, UVM registration"
     lea     rdi, [rel g_tmp_params]
     mov     rcx, NVVASPACE_SIZE
     call    zero_mem
@@ -1298,6 +1382,7 @@ gpu_init:
     jnz     .err18
 
     ; Step 9: Alloc KEPLER_CHANNEL_GROUP_A + FERMI_CONTEXT_SHARE_A
+    INIT_STEP 19, "channel group and context share"
     lea     rdi, [rel g_tmp_params]
     mov     rcx, NVCHGRP_SIZE
     call    zero_mem
@@ -1329,6 +1414,7 @@ gpu_init:
     mov     [rbx + GPU_HCTXSHARE], eax
 
     ; Step 10: Allocate 3 MiB contiguous VRAM for GPFIFO rings + USERD (CPU WC mapped)
+    INIT_STEP 21, "GPFIFO rings, the compute channel, its USERD"
     mov     rdi, (3 << 20)
     mov     rsi, (GPU_ALLOC_CPU | GPU_ALLOC_CONTIG | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC)
     call    gpu_alloc
@@ -1422,6 +1508,7 @@ gpu_init:
     jnz     .err26
 
     ; Step 11: Create Copy GPFIFO channel + PASCAL_DMA_COPY_B (0xC1B5)
+    INIT_STEP 27, "the copy channel, its USERD"
     mov     rdi, (4 << 20)
     mov     rsi, GPU_ALLOC_SYSMEM
     call    gpu_alloc
@@ -1504,6 +1591,7 @@ gpu_init:
     jnz     .err31
 
     ; Step 12: Schedule channel group (bEnable = 1)
+    INIT_STEP 32, "schedule the channel group"
     lea     rdx, [rel g_tmp_params]
     mov     dword [rdx], 1
     mov     edi, [rbx + GPU_HCHGRP]
@@ -1514,6 +1602,7 @@ gpu_init:
     jnz     .err32
 
     ; Step 13: Alloc 16 MiB VRAM for shader local memory, the 16 MiB code arena (P106) + 64 KiB sysmem for init
+    INIT_STEP 33, "local memory, code arena, init push buffer"
     ; pushbuf & semaphores
     mov     rdi, GP10X_LMEM_TOTAL
     xor     esi, esi                    ; pure VRAM
@@ -1541,6 +1630,7 @@ gpu_init:
     mov     qword [rbx + GPU_SEM_SEQ], 0
 
     ; Step 14: Initialize COMPUTE subchannel 1 & wait
+    INIT_STEP 35, "compute object setup; waiting for the compute channel's semaphore"
     ; P106: SET_OBJECT(PASCAL_COMPUTE_B), local memory, windows, program region, SPA version
     ; (gp10x_push_compute_init, Mesa's GP100 setup), then a host semaphore release
     mov     r13, rax                    ; pushbuf
@@ -1569,6 +1659,7 @@ gpu_init:
     call    gpu_wait_u64
 
     ; Step 15: Initialize COPY subchannel 4 (P106: SET_OBJECT = PASCAL_DMA_COPY_B) & wait
+    INIT_STEP 36, "copy object setup; waiting for the copy channel's semaphore"
     inc     qword [rbx + GPU_SEM_SEQ]
     mov     r15, [rbx + GPU_SEM_SEQ]
     mov     dword [r13], PUSH_INCR(SUBCH_COPY, 0, 1)
@@ -1586,6 +1677,7 @@ gpu_init:
     mov     rsi, r15
     call    gpu_wait_u64
 
+    INIT_STEP 0, "done"
     xor     eax, eax                    ; SUCCESS!
     jmp     .ret
 

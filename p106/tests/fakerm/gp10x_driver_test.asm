@@ -10,7 +10,7 @@ default rel
 
 %include "gp10x_launch.inc"
 
-extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu
+extern gpu_init, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu, g_gpu_verbose
 extern sys_write_str, sys_print_hex64
 extern gp10x_fill_qmd, gp10x_fill_cbuf0, gp10x_push_launch, gp10x_push_sem_release
 extern k_smoke_sm61, k_smoke_sm61_end
@@ -28,7 +28,7 @@ extern k_smoke_sm61, k_smoke_sm61_end
 %define CB0_SIZE    0x150
 
 section .rodata
-s_init:     db "gpu_init failed, stage/status: ", 0
+s_init:     db "gpu_init failed on card 0 stage/status ", 0
 s_alloc:    db "gpu_alloc failed", 10, 0
 s_copy:     db "copy mismatch", 10, 0
 s_copy_ok:  db "copy ok", 10, 0
@@ -47,6 +47,14 @@ p_work:     resq 1
 section .text
 global _start
 _start:
+    mov     rax, [rsp]                          ; argc; "-v": gpu_init reports its steps on stderr
+    cmp     rax, 2
+    jb      .quiet
+    mov     rax, [rsp + 16]
+    cmp     word [rax], '-v'
+    jne     .quiet
+    mov     dword [g_gpu_verbose], 1
+.quiet:
     and     rsp, -16
     xor     edi, edi
     call    gpu_init

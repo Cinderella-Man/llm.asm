@@ -1,0 +1,46 @@
+# First light on a P106 rig: the kit and how to read it
+
+**What it is (2026-12-03):** everything the port can do without a card, packed for the first session on a rig
+(QUEUES row LA13): four test programs for nine cards, two module tests with Miner Llama's compiled kernels, a runner
+that runs them under a time limit and says in plain terms what failed, and NVIDIA's status names. On the fake driver
+the whole kit passes, a refused class is reported as the step and status it is, and a card that never runs its
+channel is reported as a hang at the semaphore wait it is (`p106/rig/check_first_light.sh`).
+
+## Build, copy, run
+
+```sh
+# on the build host, in the p106 build image (OGKM: open-gpu-kernel-modules 580.178.04; CUBINS: the carved cubins)
+OGKM=... CUBINS=... KIT_REV=$(git rev-parse --short HEAD) p106/rig/build_first_light.sh out/
+# copy out/first_light.tar.gz to the rig, check its md5, unpack, then as root:
+./first_light/first_light.sh
+```
+
+Each step runs with `-v`, so `gpu_init` reports every step on stderr; a step that does not finish in 60 s
+(`LIMIT=...`) is stopped. The log `first_light_<time>.log` keeps every line.
+
+| Step | Program | What passing shows |
+|---|---|---|
+| 1 | `gp10x_driver_test` | the 580 driver takes the Pascal call sequence (objects, USERD map, channels); `GPPut` kicks a channel; the copy engine moves 64 KiB through VRAM and back; a QMD 2.1 launch of the smoke kernel completes (its release semaphore arrives) |
+| 2 | `gp10x_multi_test` | nine cards in one process: one client, one UVM address space, a context per card; a round trip and a launch on each; 64 KiB through all nine with the CPU between |
+| 3 | `gp10x_hop_test` | the CPU-free hop: a host buffer of card *i* shared with card *i*+1 (system-memory duplicate), each card waiting on the one before's semaphore |
+| 4 | `gp10x_module_test_102`, `_135` | Miner Llama's compiled kernels (all-reduce; flash-attention helpers) loaded with their global data and relocated constant banks, and each launched once |
+
+The tests check that work completes. They do not yet read back what a kernel computed: the smoke kernel's output
+(`out[tid] = tid * 3 + base`) is the first thing to add once step 1 passes on a card.
+
+## Reading a failure
+
+| Report | Meaning | First suspect |
+|---|---|---|
+| `failed at step N: <what>; RM said <NV_ERR_...>` | `gpu_init` stopped at that driver call, and the driver's status says why (`nv_status.tsv`, NVIDIA's own names) | the struct or class for that call ([driver_gp10x.md](driver_gp10x.md)); steps 1–8: the device files and UVM; 23–31: channels and USERD |
+| `HUNG ... gpu_init step 35` (or 36) | the compute (copy) channel never ran its first push buffer: its semaphore never arrived | the USERD mapping and its in-page offset, the `GPPut` write, the GPFIFO entry format, the channel group's schedule |
+| `HUNG ... none` | `gpu_init` finished; the test's own wait hung | the launch (QMD) or the copy for that step: compare with what the fake driver checked |
+| `exit N` with other output | a test's own check failed (e.g. `copy mismatch`, `release0 not written`) | the data path of that step |
+
+## What the first run decides
+
+Open points that only a card answers, each tied to a step: whether the 580 driver accepts upstream's call order
+without a version check (step 1); `QMD_VERSION` fields zero or 2.1, the stack pointer's start value, constant bank 0's
+unknown offset `0x10c` (step 1, then a smoke-kernel readback); the USERD mapping on real BAR1 memory (step 1); one
+UVM address space with nine GPUs (step 2); the system-memory duplicate across two P106s (step 3); the `vprintf` stub
+(step 4, only if a kernel aborts).

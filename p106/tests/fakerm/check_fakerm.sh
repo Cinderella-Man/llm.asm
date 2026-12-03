@@ -19,13 +19,16 @@ done
 cflags+=(-I p106/tests/headers)    # last: only clc1c0qmd.h (open-gpu-doc) is taken from there
 gcc "${cflags[@]}" -o "$tmp/fakerm" p106/tests/fakerm/fakerm.c || exit 1
 
-build() {   # build <driver layer .asm> <out>
+build() {   # build <driver layer .asm> <out> [extra objects]
     nasm -f elf64 -Werror $inc -o "$tmp/nvrm.o" "$1" || return 1
     nasm -f elf64 -Werror $inc -o "$tmp/launch.o" 00-engine/kernels/sm61/gp10x_launch.asm
     nasm -f elf64 -Werror $inc -o "$tmp/smoke.o" 00-engine/kernels/sm61/smoke_sm61.asm
     nasm -f elf64 -Werror $inc -o "$tmp/test.o" p106/tests/fakerm/gp10x_driver_test.asm
-    ld -static -nostdlib -o "$2" "$tmp/test.o" "$tmp/nvrm.o" "$tmp/launch.o" "$tmp/smoke.o"
+    ld -static -nostdlib -o "$2" "$tmp/test.o" "$tmp/nvrm.o" "$tmp/launch.o" "$tmp/smoke.o" ${3:-}
 }
+# the Ampere layer has no g_gpu_verbose (the Pascal layer's progress switch): a stub for that build
+printf 'section .bss\nglobal g_gpu_verbose\ng_gpu_verbose: resd 1\n' > "$tmp/verbose_stub.asm"
+nasm -f elf64 -o "$tmp/verbose_stub.o" "$tmp/verbose_stub.asm"
 
 echo "== the Pascal driver layer"
 build 00-engine/kernels/sm61/nvrm_gp10x.asm "$tmp/test" || exit 1
@@ -129,7 +132,8 @@ neg() {     # neg <name> <expected violation text> <perl substitution on nvrm_gp
     else src="$tmp/mut.asm"; perl -0pe "$3" 00-engine/kernels/sm61/nvrm_gp10x.asm > "$src"
          cmp -s "$src" 00-engine/kernels/sm61/nvrm_gp10x.asm && { echo "FAIL  negative control $1: the mutation changed nothing"; fail=1; return; }
     fi
-    build "$src" "$tmp/neg" || { echo "FAIL  negative control $1 did not build"; fail=1; return; }
+    extra=""; [ "$3" = ampere ] && extra="$tmp/verbose_stub.o"
+    build "$src" "$tmp/neg" "$extra" || { echo "FAIL  negative control $1 did not build"; fail=1; return; }
     if FAKERM_TIMEOUT=5 "$tmp/fakerm" "$tmp/neg.jsonl" "$tmp/neg" > "$tmp/neg.out" 2>&1; then
         echo "FAIL  negative control $1 was accepted"; fail=1
     elif grep -q "$2" "$tmp/neg.jsonl" "$tmp/neg.out"; then

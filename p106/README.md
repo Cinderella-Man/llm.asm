@@ -30,6 +30,9 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | The hop between cards: CPU-relayed and CPU-free (a shared host buffer and a semaphore, `gpu_share`, `gp10x_push_copy`) | done 2026-12-03 on a fake driver with 9 and 3 cards | [docs/hops.md](docs/hops.md) |
 | Pascal driver layer: objects, memory, channels, USERD, submission, up to 12 cards in one process (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03 on a fake driver with 1, 3 and 9 cards (not yet on a card) | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
 
+**Next on a card:** the first-light kit ([docs/first_light.md](docs/first_light.md)) runs all of the above on a rig and
+reports what fails in plain terms.
+
 ## How the port works
 
 1. **The CPU only feeds the cards.** The engine's host code (GGUF loader, tokenizer, sampler, HTTP server) is built

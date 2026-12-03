@@ -256,7 +256,7 @@ and size), `ggml_types.inc` from Miner Llama's gguf-py by `tools/gen_ggml_types.
 both written by gguf-py, read identically to gguf-py's reader; a missing shard and a wrong `split.no` refused. **PASS.**
 **What did not work at first:** arrays of 64-bit values were refused as nested arrays.
 
-## 2026-12-03 02:01–02:06: the n-gram table rows each token reads
+## 2026-12-03 02:00–02:02: the n-gram table rows each token reads
 
 **What:** `00-engine/kernels/sm61/gp10x_ple.asm`, the host's share of Flash-Next's n-gram step: the 16 row indices
 a token reads from the table on the SSD, from Miner Llama's `token_rows`. Details: [ngram_rows.md](ngram_rows.md).
@@ -264,3 +264,19 @@ a token reads from the table on the SSD, from Miner Llama's `token_rows`. Detail
 **Tests:** `tests/ple/check_ple.sh`: 200,000 tokens, 3,399,382 rows identical to Miner Llama's function compiled as it
 is; a version without the end-of-sequence cut is refused. **PASS.** **What did not work at first:** the test harness's
 input buffer was smaller than the records, so it stopped early (enlarged).
+
+## 2026-12-03 02:03–02:14: the first-light kit
+
+**What:** `p106/rig/`: `build_first_light.sh` (the test programs for nine cards, two module tests, NVIDIA's status
+names, one tarball), `first_light.sh` (runs them under a time limit and says what failed: the `gpu_init` step and the
+driver's status name, or the step it hung at). `gpu_init` gained step markers and a progress report on stderr
+(`-v`); the tests print one failure line format. The fake driver can refuse a class or never run a channel, to test
+the reports. Details: [first_light.md](first_light.md).
+
+**Tests:** `rig/check_first_light.sh` on the fake driver: the dry run passes on nine cards; a refused channel class is
+reported as "failed at step 23: allocating the compute channel; RM said NV_ERR_INVALID_CLASS"; a card that never runs
+its channel as a hang after `gpu_init` step 35. **PASS.** `check_fakerm.sh` and `check_launch.sh` pass after the changes.
+
+**What did not work at first:** the tests print the two hex values with no space between them, which the first
+parser missed; Ubuntu's default awk has no `strtonum` (the status table now holds decimal codes); the Ampere control
+needed a stub for the new progress switch.

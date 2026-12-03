@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# First light of the P106 port on a rig (QUEUES LA13): run the kit's test programs in order, each under a time limit,
+# and say what went wrong in plain terms. Run as root from the unpacked kit folder:
+#   ./first_light.sh                 all steps on the real cards
+#   FAKERM=<path to fakerm> ./first_light.sh     a dry run on the fake driver (no card)
+# Writes first_light_<time>.log next to it. Exit 0 when every step passed.
+set -u
+cd "$(dirname "$0")"
+CARDS=${CARDS:-9}
+LIMIT=${LIMIT:-60}
+log="first_light_$(date +%Y%m%d_%H%M%S).log"
+fails=0
+
+stage_text() {  # gpu_init's error code -> the step that failed (00-engine/kernels/sm61/nvrm_gp10x.asm)
+    case $1 in
+        1) echo "opening /dev/nvidiactl" ;;
+        2|3) echo "opening /dev/nvidia-uvm" ;;
+        4) echo "allocating the root client (NV01_ROOT_CLIENT)" ;;
+        5) echo "UVM_INITIALIZE" ;;
+        6) echo "reading the card list (NV_ESC_CARD_INFO)" ;;
+        7) echo "finding the card: fewer cards than asked for" ;;
+        8) echo "opening the card's /dev/nvidia<minor> or registering it" ;;
+        9) echo "the GPU id control (deviceInstance)" ;;
+        10) echo "allocating the device (NV01_DEVICE_0)" ;;
+        11) echo "allocating the subdevice (NV20_SUBDEVICE_0)" ;;
+        12) echo "allocating the virtual memory object (NV01_MEMORY_VIRTUAL)" ;;
+        15) echo "allocating the address space (FERMI_VASPACE_A)" ;;
+        16) echo "reading the GPU UUID (GID control)" ;;
+        17) echo "UVM_REGISTER_GPU" ;;
+        18) echo "UVM_REGISTER_GPU_VASPACE" ;;
+        19) echo "allocating the channel group (KEPLER_CHANNEL_GROUP_A)" ;;
+        20) echo "allocating the context share (FERMI_CONTEXT_SHARE_A)" ;;
+        21) echo "allocating the GPFIFO rings (3 MiB VRAM mapped for the CPU)" ;;
+        22) echo "allocating the compute channel's error notifier" ;;
+        23) echo "allocating the compute channel (PASCAL_CHANNEL_GPFIFO_A)" ;;
+        24) echo "allocating the compute object (PASCAL_COMPUTE_B)" ;;
+        25) echo "mapping the compute channel's USERD (NV_ESC_RM_MAP_MEMORY on the channel)" ;;
+        26) echo "UVM_REGISTER_CHANNEL (compute)" ;;
+        27) echo "allocating the copy channel's error notifier" ;;
+        28) echo "allocating the copy channel (PASCAL_CHANNEL_GPFIFO_A)" ;;
+        29) echo "allocating the copy object (PASCAL_DMA_COPY_B)" ;;
+        30) echo "mapping the copy channel's USERD" ;;
+        31) echo "UVM_REGISTER_CHANNEL (copy)" ;;
+        32) echo "scheduling the channel group" ;;
+        33) echo "allocating local memory or the code arena (VRAM)" ;;
+        34) echo "allocating the init push buffer (system memory)" ;;
+        *) echo "unknown step $1" ;;
+    esac
+}
+
+status_text() { # RM status (hex digits) -> NVIDIA's name for it (nv_status.tsv: decimal, name, text, from nvstatuscodes.h)
+    local v=$((16#$1))
+    awk -F'\t' -v v="$v" '$1 == v { print $2 " (" $3 ")"; found = 1 } END { if (!found) print "status " v }' nv_status.tsv
+}
+
+explain() {     # explain <output> <exit code>: what went wrong
+    local out=$1 rc=$2 line code status
+    if [ "$rc" = 124 ]; then
+        line=$(printf '%s\n' "$out" | grep "gpu_init step" | tail -n 1)
+        echo "  HUNG after $LIMIT s. Last gpu_init step reported: ${line:-none (the hang is after gpu_init: a semaphore wait in the test itself)}"
+        echo "  A hang at a semaphore wait means the card never ran the push buffer: the GPPut write (USERD mapping),"
+        echo "  the GPFIFO entry or the channel's scheduling is the first suspect."
+        return
+    fi
+    line=$(printf '%s\n' "$out" | grep -m1 "gpu_init failed")
+    if [ -n "$line" ]; then
+        # two 16-digit hex numbers, as the tests print them (with or without a space between)
+        code=$(printf '%s\n' "$line" | sed -n 's/.*stage\/status 0x\([0-9a-fA-F]\{16\}\) *0x\([0-9a-fA-F]\{16\}\).*/\1/p')
+        status=$(printf '%s\n' "$line" | sed -n 's/.*stage\/status 0x\([0-9a-fA-F]\{16\}\) *0x\([0-9a-fA-F]\{16\}\).*/\2/p')
+        if [ -n "$code" ]; then
+            code=$(( -(16#$code) ))                             # the negative stage code, as a positive number
+            echo "  $line"
+            echo "  failed at step $code: $(stage_text "$code"); RM said $(status_text "$status")"
+            return
+        fi
+    fi
+    echo "  exit $rc; output:"
+    printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /'
+}
+
+run() {         # run <title> <expected text> <program> [args]
+    local title=$1 want=$2 out rc
+    shift 2
+    echo "== $title" | tee -a "$log"
+    if [ -n "${FAKERM:-}" ]; then
+        out=$(FAKERM_CARDS=$CARDS timeout "$LIMIT" "$FAKERM" "fakerm_$(basename "$1").jsonl" "$@" -v 2>&1); rc=$?
+    else
+        out=$(timeout "$LIMIT" "$@" -v 2>&1); rc=$?
+    fi
+    printf '%s\n' "$out" >> "$log"
+    if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "$want"; then
+        echo "  ok: $(printf '%s\n' "$out" | grep "$want" | tail -n 1)" | tee -a "$log"
+    else
+        explain "$out" "$rc" | tee -a "$log"
+        fails=$((fails + 1))
+    fi
+}
+
+{
+    echo "first light, $(date '+%Y-%m-%d %H:%M:%S'), kit $(cat KIT_VERSION 2>/dev/null)"
+    if [ -z "${FAKERM:-}" ]; then
+        echo "driver: $(head -n 1 /proc/driver/nvidia/version 2>/dev/null)"
+        echo "cards: $(nvidia-smi -L 2>/dev/null | grep -c GPU)"
+    else
+        echo "dry run on the fake driver ($CARDS cards)"
+    fi
+} | tee "$log"
+run "one card: init, a VRAM round trip, the smoke kernel" "launch ok" ./gp10x_driver_test
+run "$CARDS cards in one process: init each, a round trip and a launch on each, a chain through all" "chain ok" ./gp10x_multi_test
+run "the CPU-free hop through $CARDS cards" "hop ok" ./gp10x_hop_test
+for m in ./gp10x_module_test_*; do
+    [ -x "$m" ] && run "compiled kernels: $(basename "$m" | sed 's/gp10x_module_test_//')" "module launches ok" "$m"
+done
+echo "== $fails step(s) failed; the full output is in $log" | tee -a "$log"
+exit $((fails > 0))

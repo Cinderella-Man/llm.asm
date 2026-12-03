@@ -16,7 +16,7 @@ default rel
 %define N_CARDS 9
 %endif
 
-extern gpu_init, gpu_select, gpu_alloc, gpu_share, gpu_submit_copy, gpu_wait_u64, g_gpu_cur
+extern gpu_init, gpu_select, gpu_alloc, gpu_share, gpu_submit_copy, gpu_wait_u64, g_gpu_cur, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
 extern gp10x_push_copy, gp10x_push_sem_release, gp10x_push_sem_acquire_geq
 
@@ -27,6 +27,7 @@ extern gp10x_push_copy, gp10x_push_sem_release, gp10x_push_sem_acquire_geq
 
 section .rodata
 s_init:     db "gpu_init failed on card ", 0
+s_stage:    db " stage/status ", 0
 s_alloc:    db "gpu_alloc failed", 10, 0
 s_share:    db "gpu_share failed on card ", 0
 s_bad:      db "hop mismatch", 10, 0
@@ -46,6 +47,14 @@ p_out:      resq 1
 section .text
 global _start
 _start:
+    mov     rax, [rsp]                          ; argc; "-v": gpu_init reports its steps on stderr
+    cmp     rax, 2
+    jb      .quiet
+    mov     rax, [rsp + 16]
+    cmp     word [rax], '-v'
+    jne     .quiet
+    mov     dword [g_gpu_verbose], 1
+.quiet:
     and     rsp, -16
     xor     r12d, r12d
 .init:
@@ -212,8 +221,22 @@ _start:
     jmp     .exit
 
 .init_fail:
+    mov     rbx, rax
     lea     rdi, [s_init]
-    jmp     .card_fail
+    call    sys_write_str
+    mov     edi, r12d
+    call    sys_print_u64
+    lea     rdi, [s_stage]
+    call    sys_write_str
+    mov     rdi, rbx
+    call    sys_print_hex64
+    mov     rbx, [g_gpu_cur]
+    mov     edi, [rbx + GPU_LAST_ERR]
+    call    sys_print_hex64
+    lea     rdi, [s_nl]
+    call    sys_write_str
+    mov     edi, 1
+    jmp     .exit
 .share_fail:
     lea     rdi, [s_share]
 .card_fail:

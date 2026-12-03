@@ -181,6 +181,10 @@ static const NvU8 fake_uuid[16] = {0x11, 0x06, 0x09, 0x00, 0xde, 0xad, 0xbe, 0xe
 // the cards (FAKERM_CARDS, default 1). Card k in PCI order sits on bus k + 1; the driver numbers devices the other
 // way round (minor and device instance ncards-1-k), so a layer that takes the driver's order for PCI order shows.
 static int ncards = 1;
+// faults on request, to test what reports them: FAKERM_FAIL_CLASS=<hex> refuses that class as RM refuses an unknown
+// one; FAKERM_NO_KICK=1 never runs any channel (a card that does not see GPPut)
+static NvU32 fail_class;
+static int no_kick;
 static int card_minor(int k) { return ncards - 1 - k; }
 static NvU32 card_gpuid(int k) { return 0x1000 + 0x100 * (NvU32)k; }
 static void card_uuid(int k, NvU8 *u) { memcpy(u, fake_uuid, 16); u[15] = (NvU8)k; }
@@ -222,6 +226,10 @@ static NvU32 rm_alloc(uint64_t arg) {
     if (!parent) { violation("%s: unknown parent 0x%x", cls_name(o21.hClass), o21.hObjectParent);
                    status = NV_ERR_INVALID_OBJECT_PARENT; goto done; }
     o.card = parent->card;
+    if (fail_class && o21.hClass == fail_class) {
+        logj("{\"ev\":\"injected\",\"what\":\"class 0x%x refused\"}", fail_class);
+        status = NV_ERR_INVALID_CLASS; goto done;
+    }
     int ok = pascal_parent_ok(o21.hClass, parent->cls);
     if (ok < 0) { violation("class 0x%x %s does not exist on a GP10x card", o21.hClass, cls_name(o21.hClass));
                   status = NV_ERR_INVALID_CLASS; goto done; }
@@ -898,6 +906,7 @@ static void run_channel(struct obj *ch) {
 // channels run last-made first: work that must wait for another card's (or channel's) earlier work then finds it not
 // done, so only semaphores can order it (a front end that happened to run cards in order would hide a missing wait)
 static void front_end(void) {
+    if (no_kick) return;
     for (int i = nobj - 1; i >= 0; i--)
         if (objs[i].cls == PASCAL_CHANNEL_GPFIFO_A) run_channel(&objs[i]);
 }
@@ -930,6 +939,8 @@ int main(int argc, char **argv) {
     int exit_code = -1;
     int timeout = getenv("FAKERM_TIMEOUT") ? atoi(getenv("FAKERM_TIMEOUT")) : 60;
     if (getenv("FAKERM_CARDS")) ncards = atoi(getenv("FAKERM_CARDS"));
+    if (getenv("FAKERM_FAIL_CLASS")) fail_class = (NvU32) strtoul(getenv("FAKERM_FAIL_CLASS"), NULL, 16);
+    no_kick = getenv("FAKERM_NO_KICK") && atoi(getenv("FAKERM_NO_KICK"));
     if (ncards < 1 || ncards > 16) ncards = 1;
     for (;;) {
         pid_t w = waitpid(child, &st, WNOHANG);
