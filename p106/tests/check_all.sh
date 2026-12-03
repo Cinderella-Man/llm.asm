@@ -6,6 +6,7 @@
 #        prompt and grammar oracles)>] \
 #       [CHAT_TEMPLATE=<a Qwen3.5 chat template, e.g. the fork's models/templates/Qwen3.5-4B.jinja (the grammar oracle)>] \
 #       [FLASHNEXT_VOCAB=... FLASHNEXT_PROMPTS=... FLASHNEXT_IDS=... (Flash-Next's own vocabulary, check_flashnext_tok.sh)] \
+#       [MASK_ORACLE_DIR=... AGENT_BODIES=... (with FLASHNEXT_VOCAB: the grammar mask against Miner Llama's, check_mask.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
@@ -61,6 +62,7 @@ check kernel_tests     "OGKM CUBINS"         p106/tests/fakerm/check_kernel_test
 check grammar_oracle   "LLAMA_TREE CHAT_TEMPLATE" p106/tests/grammar/check_grammar_oracle.sh
 check gbnf             "LLAMA_TREE"          p106/tests/gbnf/check_gbnf.sh
 check flashnext_tok    "FLASHNEXT_VOCAB FLASHNEXT_PROMPTS FLASHNEXT_IDS" p106/tests/bpe/check_flashnext_tok.sh
+check mask             "MASK_ORACLE_DIR FLASHNEXT_VOCAB AGENT_BODIES" p106/tests/gbnf/check_mask.sh
 check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
 check hazards          "LISTINGS"            hazards
 check dual             "LISTINGS"            p106/tests/check_dual.sh

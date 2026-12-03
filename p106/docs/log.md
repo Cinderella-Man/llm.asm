@@ -814,3 +814,14 @@ list types the fill-in-the-middle tokens control and has 7 more (audio, speech);
 **PASS**, the control vocabulary differs on all 334; `check_grammar_oracle.sh` with the real special tokens and the
 real template: **PASS**. **What did not work at first:** the copied metadata kept the shard's `split.*` keys, so the
 loader looked for the other two files; they are now dropped from the copy.
+
+## 2026-12-03 08:25–08:35: the grammar's full-row mask, the same as Miner Llama's sampler with Flash-Next's vocabulary
+
+**What:** `gbnf_mask` in `gp10x_gbnf.asm`: `llama_grammar_apply_impl` and `llama_grammar_reject_candidates` over the
+whole vocabulary. Reference: Miner Llama's own grammar sampler through its library (`tests/gbnf/mask_oracle.cpp`),
+with Flash-Next's own vocabulary. Write-up: [grammar.md](grammar.md), "The full-row mask".
+
+**Tests:** `tests/gbnf/check_mask.sh` (`mask_test.py`): recorded agent-check replies with their tool calls and random
+grammars, every text tokenized by Miner Llama's tokenizer; every step's mask over all 248,320 tokens the same; four
+planted mistakes caught. **PASS.** The first step of a reply refuses 407 tokens, as the rig's server did (C1080 in
+`llms-on-crypto-mining-rigs`).

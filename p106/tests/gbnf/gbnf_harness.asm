@@ -6,12 +6,14 @@
 ;   stacks, one line each: "s rule:offset ...", bottom first; --accept: the file is a grammar, a line "%%%%" and a
 ;   text in pieces cut at byte 1; the stacks after taking them one after another; --tokens: the same, with lines
 ;   "<token id> <its text in hex>" after the "%%%%" line, each token taken in turn; --partial: after the start-up,
-;   for every character element that starts a class, one digit per split state of a fixed list: could it match ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
+;   for every character element that starts a class, one digit per split state of a fixed list: could it match;
+;   --mask <pieces.bin>: a grammar, "%%%%", token ids one a line; per step the full-row mask ("m <step> <refused>
+;   <fnv1a of the refused ids>"), then the token taken, or "stop <step>" if refused; pieces.bin as mask_oracle --dump ("ok <stacks> partial <value> <n_remain>" and the stack lines), or "reject")
 ; ============================================================================
 bits 64
 default rel
 
-extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str, gbnf_accept_token, gbnf_match_partial
+extern gbnf_parse, gbnf_init, gbnf_stacks, gbnf_accept_str, gbnf_accept_token, gbnf_match_partial, gbnf_mask
 
 %define CAP_ELEMS   (4 << 20)
 %define CAP_RULES   (1 << 20)
@@ -30,6 +32,8 @@ s_error:    db "error", 10, 0
 s_cap:      db "capacity", 10, 0
 s_partial:  db " partial ", 0
 s_okp:      db "ok", 10, 0
+s_stop:     db "stop ", 0
+s_throw:    db "throw ", 0
 ; split states (value, n_remain): invalid, overlong, the starts and middles of real 2-, 3- and 4-byte characters
 %define NSTATES 20
 align 4
@@ -39,7 +43,7 @@ s_reject:   db "reject", 10, 0
 
 section .bss
 alignb 16
-g:          resb 304
+g:          resb 384
 elems:      resq CAP_ELEMS
 rules:      resq CAP_RULES
 syms:       resb 16 * CAP_SYMS
@@ -55,6 +59,23 @@ cur:        resq CAP_SDESC
 nxt:        resq CAP_SDESC
 opq:        resq CAP_SDESC
 piece:      resb 65536
+%define CAP_VOCAB   (1 << 18)
+%define CAP_VTEXT   (8 << 20)
+%define CAP_MA      (8 << 20)
+%define CAP_MCP     (4 << 20)
+vt:         resq 4                              ; n, offsets, flags, text
+voffs:      resd CAP_VOCAB + 1
+vflags:     resb CAP_VOCAB
+vtext:      resb CAP_VTEXT
+refused:    resb CAP_VOCAB
+ma:         resd CAP_MA
+md:         resq CAP_SDESC
+ml:         resb 64 * 4096
+mc:         resb 16 * CAP_VOCAB
+mcp:        resd CAP_MCP
+toks:       resd 65536
+ntoks:      resq 1
+mstep:      resq 1
 input:      resq 1
 text:       resb CAP_TEXT + 1
 obuf:       resb 65536
@@ -66,6 +87,83 @@ doinit:     resb 1
 
 section .text
 global _start
+
+; rdi = pieces.bin (u32 n; per token u8 end-of-generation, u32 length, the bytes) -> vt, voffs, vflags, vtext; eax = 0
+load_pieces:
+    push    rbx
+    mov     eax, 2
+    xor     esi, esi
+    syscall
+    test    eax, eax
+    js      .bad
+    mov     ebx, eax
+    lea     r8, [vtext]                         ; read the whole file into vtext's far end first
+    mov     r9, CAP_VTEXT / 2
+    lea     r10, [r8 + r9]                      ; (the file there, the pieces packed from the start)
+    xor     r11d, r11d
+.rd:
+    xor     eax, eax
+    mov     edi, ebx
+    lea     rsi, [r10 + r11]
+    mov     rdx, r9
+    sub     rdx, r11
+    jz      .bad
+    syscall
+    test    rax, rax
+    jl      .bad
+    jz      .rdd
+    add     r11, rax
+    jmp     .rd
+.rdd:
+    mov     eax, 3
+    mov     edi, ebx
+    syscall
+    mov     ecx, [r10]                          ; n
+    cmp     ecx, CAP_VOCAB
+    ja      .bad
+    mov     [vt], rcx
+    lea     rax, [voffs]
+    mov     [vt + 8], rax
+    lea     rax, [vflags]
+    mov     [vt + 16], rax
+    lea     rax, [vtext]
+    mov     [vt + 24], rax
+    lea     rsi, [r10 + 4]
+    xor     edx, edx                            ; token
+    xor     edi, edi                            ; text written
+.p:
+    cmp     edx, ecx
+    jae     .pd
+    lea     rax, [voffs]
+    mov     [rax + rdx * 4], edi
+    movzx   eax, byte [rsi]
+    lea     r8, [vflags]
+    mov     [r8 + rdx], al
+    mov     r9d, [rsi + 1]
+    add     rsi, 5
+    lea     r8, [vtext]
+.pc:
+    test    r9d, r9d
+    jz      .pn
+    mov     al, [rsi]
+    mov     [r8 + rdi], al
+    inc     rsi
+    inc     edi
+    dec     r9d
+    jmp     .pc
+.pn:
+    inc     edx
+    jmp     .p
+.pd:
+    lea     rax, [voffs]
+    mov     [rax + rdx * 4], edi
+    xor     eax, eax
+    pop     rbx
+    ret
+.bad:
+    mov     eax, 1
+    pop     rbx
+    ret
 
 ; al = a hex digit -> eax = its value
 hexval:
@@ -190,6 +288,21 @@ _start:
     lea     rax, [opq]
     mov     [rbx + 280], rax
     mov     qword [rbx + 288], CAP_SDESC
+    lea     rax, [ma]
+    mov     [rbx + 304], rax
+    mov     qword [rbx + 312], CAP_MA
+    lea     rax, [md]
+    mov     [rbx + 320], rax
+    mov     qword [rbx + 328], CAP_SDESC
+    lea     rax, [ml]
+    mov     [rbx + 336], rax
+    mov     qword [rbx + 344], 4096
+    lea     rax, [mc]
+    mov     [rbx + 352], rax
+    mov     qword [rbx + 360], CAP_VOCAB
+    lea     rax, [mcp]
+    mov     [rbx + 368], rax
+    mov     qword [rbx + 376], CAP_MCP
     mov     r12, [rsp]                          ; argc
     lea     r13, [rsp + 8]                      ; argv
     and     rsp, -16
@@ -225,9 +338,20 @@ _start:
     jmp     .file
 .pa:
     cmp     dword [rax], '--pa'
-    jne     .file
+    jne     .mk
     mov     byte [doinit], 5
     inc     r14
+    jmp     .file
+.mk:
+    cmp     dword [rax], '--ma'
+    jne     .file
+    mov     byte [doinit], 6
+    inc     r14
+    mov     rdi, [r13 + r14 * 8]                ; the pieces file
+    inc     r14
+    call    load_pieces
+    test    eax, eax
+    jnz     .end
 .file:
     cmp     r14, r12
     jae     .end
@@ -263,6 +387,8 @@ _start:
     mov     [input], rdx                        ; (none: the empty string at the end)
     cmp     byte [doinit], 3
     jb      .split_done
+    cmp     byte [doinit], 5
+    je      .split_done
 .split:
     cmp     rax, rdx
     jae     .split_done
@@ -301,6 +427,8 @@ _start:
     jnz     .err
     mov     eax, [rootid]
     mov     [g + 128], eax
+    cmp     byte [doinit], 6
+    je      .masks
     cmp     byte [doinit], 5
     je      .partial
     cmp     byte [doinit], 2
@@ -432,6 +560,142 @@ _start:
     test    eax, eax
     jnz     .err
     jmp     .tline
+.masks:                                         ; "ok", then per step the mask and the token
+    lea     rdi, [g]
+    call    gbnf_stacks
+    cmp     eax, 2
+    je      .cap
+    test    eax, eax
+    jnz     .err
+    mov     rsi, [input]                        ; the token ids
+    xor     ecx, ecx
+.mt:
+    cmp     byte [rsi], 0
+    je      .mtd
+    mov     r8, rsi
+    xor     eax, eax
+.mtn:
+    movzx   edx, byte [rsi]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .mte
+    imul    eax, eax, 10
+    add     eax, edx
+    inc     rsi
+    jmp     .mtn
+.mte:
+    cmp     rsi, r8
+    jne     .mtk
+    inc     rsi                                 ; not a digit: skipped
+    jmp     .mt
+.mtk:
+    lea     rdx, [toks]
+    mov     [rdx + rcx * 4], eax
+    inc     ecx
+.mts:
+    cmp     byte [rsi], 10
+    jne     .mt
+    inc     rsi
+    jmp     .mt
+.mtd:
+    mov     [ntoks], rcx
+    lea     rdi, [s_okp]
+    call    out_str
+    mov     qword [mstep], 0
+.ms:
+    lea     rdi, [g]
+    lea     rsi, [vt]
+    lea     rdx, [refused]
+    call    gbnf_mask
+    cmp     eax, 2
+    je      .cap
+    test    eax, eax
+    jnz     .err
+    mov     al, 'm'                             ; m <step> <refused> <hash>
+    call    out_ch
+    mov     al, ' '
+    call    out_ch
+    mov     rax, [mstep]
+    call    out_u64
+    mov     al, ' '
+    call    out_ch
+    xor     ecx, ecx                            ; count and FNV-1a over the refused ids' bytes
+    xor     ebp, ebp
+    mov     r15d, 2166136261
+    lea     rsi, [refused]
+.mh:
+    cmp     rcx, [vt]
+    jae     .mhd
+    cmp     byte [rsi + rcx], 0
+    je      .mhn
+    inc     ebp
+    mov     eax, ecx
+    mov     edx, 4
+.mhb:
+    movzx   r8d, al
+    xor     r15d, r8d
+    imul    r15d, r15d, 16777619
+    shr     eax, 8
+    dec     edx
+    jnz     .mhb
+.mhn:
+    inc     rcx
+    jmp     .mh
+.mhd:
+    mov     eax, ebp
+    call    out_u64
+    mov     al, ' '
+    call    out_ch
+    mov     eax, r15d
+    call    out_u64
+    mov     al, 10
+    call    out_ch
+    mov     rax, [mstep]
+    cmp     rax, [ntoks]
+    jae     .next
+    lea     rdx, [toks]
+    mov     ebx, [rdx + rax * 4]                ; the step's token
+    lea     rdx, [refused]
+    cmp     byte [rdx + rbx], 0
+    jne     .mstop
+    lea     rdx, [vflags]
+    test    byte [rdx + rbx], 1
+    jnz     .next                               ; an end of generation ends it
+    lea     rdx, [voffs]                        ; its text, NUL-terminated
+    mov     esi, [rdx + rbx * 4]
+    mov     ecx, [rdx + rbx * 4 + 4]
+    sub     ecx, esi
+    lea     rax, [vtext]
+    add     rsi, rax
+    lea     rdi, [piece]
+    rep     movsb
+    mov     byte [rdi], 0
+    lea     rdi, [g]
+    mov     esi, ebx
+    lea     rdx, [piece]
+    call    gbnf_accept_token
+    cmp     eax, 2
+    je      .cap
+    test    eax, eax
+    jnz     .mthrow
+    inc     qword [mstep]
+    jmp     .ms
+.mstop:
+    lea     rdi, [s_stop]
+    call    out_str
+    mov     rax, [mstep]
+    call    out_u64
+    mov     al, 10
+    call    out_ch
+    jmp     .next
+.mthrow:
+    lea     rdi, [s_throw]
+    call    out_str
+    mov     rax, [mstep]
+    call    out_u64
+    mov     al, 10
+    call    out_ch
+    jmp     .next
 .partial:                                       ; "ok", then per class start "p <rule>:<offset> <digits>"
     lea     rdi, [s_okp]
     call    out_str

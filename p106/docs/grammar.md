@@ -172,10 +172,31 @@ last). Left out and counted: up to 4 tests a mode that the fork's own code does 
 stacks thousands deep cost memory quadratically. The fork's vectors do the same within its memory; the port's engine
 needs shared stacks (each stack a link to its parent) before long repetitions are safe (QUEUES LA36).
 
-Not yet ported: the end-of-generation check (`llama_grammar_accept_impl`: allowed only when a stack is empty), the
-one-token check and the full-row mask (`llama_grammar_apply_impl` / `llama_grammar_reject_candidates`, a level per code
-point over the candidates), and the sampler's use (prefill, resample with its own draw); next, against the fork's code
-the same way.
+## The full-row mask (2026-12-03)
+
+`gbnf_mask` (same file) is `llama_grammar_apply_impl` over the whole vocabulary: an end-of-generation token
+(Flash-Next has five: `<|endoftext|>`, `<|im_end|>`, `<|fim_pad|>`, `<|repo_name|>`, `<|file_sep|>`) is refused unless
+some stack is empty; a token with no text or whose text starts with a NUL byte (244 in Flash-Next's vocabulary) is
+refused; every other token's text is decoded from the grammar's split-character state, and the port of
+`llama_grammar_reject_candidates` decides: a level per code point, each stack narrowing the refusals of the one before
+(a token stack takes a token by id, or after characters only if they used it all; an opaque token is never taken as
+text; a token ending inside a character passes if finishing it could match). The one-token check after the card's
+draw is the same function on one candidate. A token's text is what the grammar sees: Miner Llama's
+`llama_token_to_piece` with special tokens spelled out.
+
+**Test:** `tests/gbnf/check_mask.sh` against Miner Llama's grammar sampler itself (`mask_oracle.cpp`: the v5 build's
+`libllama`, `llama_sampler_init_grammar`, `llama_sampler_apply` over the whole row, `llama_sampler_accept`, as the
+server drives it) with Flash-Next's own vocabulary: at every step the number of refused tokens and a hash of which.
+Cases: the agent check's grammar on recorded replies (the generation prompt, reasoning, content, tool calls in the
+Qwen3-Coder layout, `<|im_end|>`), every text tokenized by Miner Llama's tokenizer, and random grammars on texts of
+their own literals. 620 cases, 4,180 full-row masks over all 248,320 tokens the same step by step, 89 cases ending at a
+token both refuse; four planted mistakes caught (end of generation allowed without an empty stack, a token stack taking
+a token after characters took part of it, a split character not checked against the class, opaque tokens taken as
+text). At the start of a reply the mask refuses 407 tokens, the number counted on the rig's server (registry row C1080 of `llms-on-crypto-mining-rigs`); 2,583
+instructions, none the Celeron lacks. **PASS** (08:31).
+
+Left for LA27: the sampler's use (the generation prompt fed first, the one-token check after the card's draw, the
+full-row mask and host resample with its own draw), and shared stacks (LA36).
 
 **Test (the reference):** `tests/grammar/check_grammar_oracle.sh` (in `check_all.sh`, inputs `LLAMA_TREE` and `CHAT_TEMPLATE`): the
 oracle's grammar for the public request equals the v5 server's byte for byte, not lazy, no triggers, preserved tokens

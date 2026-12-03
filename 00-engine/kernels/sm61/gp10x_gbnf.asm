@@ -13,7 +13,7 @@
 ;
 ; gbnf_parse(rdi = the text, NUL-terminated; rsi = struct GBNF below) -> rax = 0, or 1 a syntax error, 2 a table
 ; full, 3 an undefined rule, 4 a limit passed (n_rules is then 0; G_ERRPOS the position). The caller gives the
-; tables and their capacities (struct GBNF, 304 bytes).
+; tables and their capacities (struct GBNF, 384 bytes).
 ; ============================================================================
 bits 64
 default rel
@@ -74,6 +74,16 @@ default rel
 %define G_OPQ           280     ; the token ids the grammar names, as sorted merged ranges: u32 low, u32 high
 %define G_OPQ_CAP       288
 %define G_N_OPQ         296
+%define G_MA            304     ; the mask's candidate lists (u32 indexes into the candidates)
+%define G_MA_CAP        312
+%define G_MD            320     ; the mask's stack lists (descriptors, as G_STACKS)
+%define G_MD_CAP        328
+%define G_ML            336     ; the mask's levels (64 bytes each)
+%define G_ML_CAP        344
+%define G_MC            352     ; the mask's candidates (16 bytes each: id | opaque << 31, first code point, split state)
+%define G_MC_CAP        360
+%define G_MCP           368     ; the candidates' code points (u32, each candidate's ending with 0)
+%define G_MCP_CAP       376
 
 section .rodata
 s_root:     db "root"
@@ -2616,4 +2626,604 @@ gbnf_match_partial:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; ============================================================================ the mask
+; gbnf_mask(rdi = struct GBNF with stacks, rsi = a vocabulary: u64 n, u32 offsets[n + 1] into the text, u8 flags[n]
+; (bit 0: ends a generation), the text; as four qwords: n, offsets, flags, text; rdx = u8 refused[n], written)
+; -> rax = 0, or 2 a table full, 6 a stack left on a non-terminal. As llama_grammar_apply_impl over the whole row: an
+; end-of-generation token is refused unless some stack is empty; a token with no text, or whose text starts with a NUL
+; byte, is refused; every other token's text is decoded from the grammar's split-character state, and
+; llama_grammar_reject_candidates decides: each stack narrows the refusals of the one before, a level per code point
+; (a token stack takes a token by id, or after characters only if they used it up; an opaque token is never taken as
+; text; a token ending inside a character passes if finishing it could match).
+global gbnf_mask
+
+%define VT_N        0
+%define VT_OFFS     8
+%define VT_FLAGS    16
+%define VT_TEXT     24
+
+%define LV_STK      0               ; first descriptor in G_MD
+%define LV_NSTK     8
+%define LV_I        16
+%define LV_CUR      24              ; first index in G_MA
+%define LV_NCUR     32
+%define LV_REJ      40
+%define LV_NREJ     48
+%define LV_SPOOL    56              ; the stack pool's size when the level began (given back at its end)
+%define LV_SIZE     64
+
+section .bss
+alignb 8
+mk_vt:      resq 1
+mk_out:     resq 1
+mk_ncand:   resq 1
+mk_atop:    resq 1                  ; G_MA in use
+mk_dtop:    resq 1                  ; G_MD in use
+mk_nlev:    resq 1
+mk_spool0:  resq 1
+mk_nstk:    resq 1                  ; advance_stack's count for a new level's stacks
+mk_step_r:  resq 1                  ; reject_step: refusals written
+mk_step_n:  resq 1                  ;              next written
+mk_top:     resq 1                  ;              the stack's top entry
+mk_toptype: resq 1
+
+section .text
+gbnf_mask:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [err_rsp], rsp
+    mov     r15, rdi
+    mov     [mk_vt], rsi
+    mov     [mk_out], rdx
+    mov     rax, [r15 + G_N_SPOOL]
+    mov     [mk_spool0], rax
+    ; allow end-of-generation if some stack is empty
+    xor     ebp, ebp
+    mov     rcx, [r15 + G_N_STACKS]
+    mov     rdx, [r15 + G_STACKS]
+.ae:
+    test    rcx, rcx
+    jz      .aed
+    cmp     dword [rdx + 4], 0
+    jne     .aen
+    mov     ebp, 1
+    jmp     .aed
+.aen:
+    add     rdx, 8
+    dec     rcx
+    jmp     .ae
+.aed:
+    ; the candidates
+    xor     r12d, r12d                          ; token id
+    xor     r13d, r13d                          ; candidates
+    xor     r14d, r14d                          ; code points written
+.tok:
+    mov     rsi, [mk_vt]
+    cmp     r12, [rsi + VT_N]
+    jae     .cands_done
+    mov     rdi, [mk_out]
+    mov     byte [rdi + r12], 0
+    mov     rax, [rsi + VT_FLAGS]
+    test    byte [rax + r12], 1
+    jz      .notend
+    test    ebp, ebp
+    jnz     .tn                                 ; allowed, and not a grammar candidate
+    mov     byte [rdi + r12], 1
+    jmp     .tn
+.notend:
+    mov     rax, [rsi + VT_OFFS]
+    mov     ecx, [rax + r12 * 4 + 4]
+    mov     edx, [rax + r12 * 4]
+    sub     ecx, edx                            ; length
+    jz      .refuse
+    mov     rax, [rsi + VT_TEXT]
+    lea     rsi, [rax + rdx]                    ; the text
+    cmp     byte [rsi], 0
+    je      .refuse
+    ; decode into the code points area
+    lea     rax, [r14 + rcx + 1]
+    cmp     rax, [r15 + G_MCP_CAP]
+    ja      capacity_error
+    cmp     r13, [r15 + G_MC_CAP]
+    jae     capacity_error
+    mov     rdi, [r15 + G_MCP]
+    lea     rdi, [rdi + r14 * 4]
+    mov     r8d, [r15 + G_PVALUE]
+    mov     r9d, [r15 + G_PREMAIN]
+    call    decode_cand                         ; -> eax value, edx n_remain, rdi past the 0
+    mov     r10, [r15 + G_MC]
+    mov     r11, r13
+    shl     r11, 4
+    add     r10, r11
+    mov     r11d, r12d
+    push    rax
+    push    rdx
+    call    is_opaque_id                        ; r12d -> eax 0/1 (keeps r10, r11)
+    shl     eax, 31
+    or      r11d, eax
+    pop     rdx
+    pop     rax
+    mov     [r10], r11d
+    mov     [r10 + 4], r14d
+    mov     [r10 + 8], eax
+    mov     [r10 + 12], edx
+    mov     rax, rdi
+    sub     rax, [r15 + G_MCP]
+    shr     rax, 2
+    mov     r14, rax
+    inc     r13
+    jmp     .tn
+.refuse:
+    mov     rdi, [mk_out]
+    mov     byte [rdi + r12], 1
+.tn:
+    inc     r12
+    jmp     .tok
+.cands_done:
+    mov     [mk_ncand], r13
+    call    reject_candidates
+    ; the refused candidates (level 0's list) into the output
+    mov     rax, [r15 + G_ML]
+    mov     rcx, [rax + LV_NCUR]
+    mov     rdx, [rax + LV_CUR]
+    mov     rsi, [r15 + G_MA]
+    lea     rsi, [rsi + rdx * 4]
+    mov     rdi, [mk_out]
+.out:
+    test    rcx, rcx
+    jz      .done
+    mov     eax, [rsi]
+    shl     rax, 4
+    add     rax, [r15 + G_MC]
+    mov     eax, [rax]
+    and     eax, 0x7fffffff
+    mov     byte [rdi + rax], 1
+    add     rsi, 4
+    dec     rcx
+    jmp     .out
+.done:
+    mov     rax, [mk_spool0]                    ; the mask's stacks are given back
+    mov     [r15 + G_N_SPOOL], rax
+    xor     eax, eax
+    jmp     gbnf_ret
+
+; r12d = a token id -> eax = 1 if the grammar names it (opaque); keeps everything else but rcx, rdx
+is_opaque_id:
+    xor     eax, eax
+    mov     rdx, [r15 + G_OPQ]
+    mov     rcx, [r15 + G_N_OPQ]
+.l:
+    test    rcx, rcx
+    jz      .r
+    cmp     r12d, [rdx]
+    jb      .n
+    cmp     r12d, [rdx + 4]
+    ja      .n
+    mov     eax, 1
+    ret
+.n:
+    add     rdx, 8
+    dec     rcx
+    jmp     .l
+.r:
+    ret
+
+; rsi = text, ecx = its length (it also ends at a NUL byte), r8d / r9d = the split state before it, rdi = where the
+; code points go -> they and a 0 written, rdi past the 0, eax / edx = the split state after (llama_grammar_decode_utf8)
+decode_cand:
+    push    rbx
+    push    rdi                                 ; [rsp]: where this candidate's code points start
+    lea     r11, [rsi + rcx]                    ; the end
+    mov     ebx, r9d                            ; n_remain as it came in
+    mov     eax, r8d                            ; value
+    mov     edx, r9d                            ; n_remain
+.cont:
+    cmp     rsi, r11
+    jae     .contd
+    movzx   ecx, byte [rsi]
+    test    ecx, ecx
+    jz      .contd
+    test    edx, edx
+    jle     .contd
+    mov     r10d, ecx
+    shr     r10d, 6
+    cmp     r10d, 2
+    jne     .invalid
+    shl     eax, 6
+    and     ecx, 0x3f
+    add     eax, ecx
+    inc     rsi
+    dec     edx
+    jmp     .cont
+.contd:
+    test    ebx, ebx
+    jle     .main
+    test    edx, edx
+    jnz     .main
+    mov     [rdi], eax
+    add     rdi, 4
+.main:
+    cmp     rsi, r11
+    jae     .end
+    movzx   ecx, byte [rsi]
+    test    ecx, ecx
+    jz      .end
+    mov     r10d, ecx
+    shr     r10d, 4
+    lea     rdx, [utf8_len]
+    movzx   edx, byte [rdx + r10]
+    dec     edx                                 ; n_remain
+    js      .invalid
+    push    rcx
+    mov     ecx, 7
+    sub     ecx, edx
+    mov     r10d, 1
+    shl     r10d, cl
+    dec     r10d
+    pop     rcx
+    and     ecx, r10d
+    mov     eax, ecx
+    inc     rsi
+.more:
+    cmp     rsi, r11
+    jae     .md
+    movzx   ecx, byte [rsi]
+    test    ecx, ecx
+    jz      .md
+    test    edx, edx
+    jle     .md
+    shl     eax, 6
+    and     ecx, 0x3f
+    add     eax, ecx
+    inc     rsi
+    dec     edx
+    jmp     .more
+.md:
+    test    edx, edx
+    jnz     .main
+    mov     [rdi], eax
+    add     rdi, 4
+    jmp     .main
+.end:
+    mov     dword [rdi], 0
+    add     rdi, 4
+    add     rsp, 8
+    pop     rbx
+    ret
+.invalid:                                       ; nothing but the 0, the state "invalid"
+    pop     rdi
+    mov     dword [rdi], 0
+    add     rdi, 4
+    xor     eax, eax
+    mov     edx, -1
+    pop     rbx
+    ret
+
+section .bss
+alignb 8
+mk_roff:    resq 1                  ; reject_step: where its refusals start in G_MA
+mk_noff:    resq 1                  ;              where its next list is written first
+mk_smark:   resq 1                  ;              the stack pool before the stack after
+mk_depth:   resq 1
+
+section .text
+; rdi = destination index, rsi = source index (destination <= source), rcx = how many: u32s moved within G_MA
+ma_move:
+    push    rsi
+    push    rdi
+    mov     rax, [r15 + G_MA]
+    lea     rdi, [rax + rdi * 4]
+    lea     rsi, [rax + rsi * 4]
+    rep     movsd
+    pop     rdi
+    pop     rsi
+    ret
+
+; the candidates in [mk_ncand] against the grammar's stacks -> level 0's list (G_ML + LV_CUR / LV_NCUR): the refused
+reject_candidates:
+    mov     rcx, [r15 + G_N_STACKS]             ; level 0's stacks: the grammar's
+    cmp     rcx, [r15 + G_MD_CAP]
+    ja      capacity_error
+    mov     [mk_dtop], rcx
+    mov     rsi, [r15 + G_STACKS]
+    mov     rdi, [r15 + G_MD]
+    rep     movsq
+    mov     rcx, [mk_ncand]                     ; its candidates: all
+    lea     rax, [rcx * 3]
+    cmp     rax, [r15 + G_MA_CAP]
+    ja      capacity_error
+    mov     rdi, [r15 + G_MA]
+    xor     eax, eax
+.all:
+    cmp     rax, rcx
+    jae     .alld
+    mov     [rdi + rax * 4], eax
+    inc     rax
+    jmp     .all
+.alld:
+    mov     [mk_atop], rcx
+    mov     r12, [r15 + G_ML]
+    cmp     qword [r15 + G_ML_CAP], 1
+    jb      capacity_error
+    mov     qword [r12 + LV_STK], 0
+    mov     rax, [r15 + G_N_STACKS]
+    mov     [r12 + LV_NSTK], rax
+    mov     qword [r12 + LV_I], 0
+    mov     qword [r12 + LV_CUR], 0
+    mov     [r12 + LV_NCUR], rcx
+    mov     qword [r12 + LV_NREJ], 0
+    mov     rax, [r15 + G_N_SPOOL]
+    mov     [r12 + LV_SPOOL], rax
+    mov     qword [mk_nlev], 1
+.loop:
+    mov     rax, [mk_nlev]
+    dec     rax
+    shl     rax, 6
+    mov     r12, [r15 + G_ML]
+    add     r12, rax                            ; the level in progress
+    mov     rax, [r12 + LV_I]
+    cmp     rax, [r12 + LV_NSTK]
+    jae     .finish
+    cmp     qword [r12 + LV_NCUR], 0
+    je      .finish
+    call    reject_step
+    test    eax, eax
+    jnz     .deeper
+    mov     rdi, [r12 + LV_CUR]                 ; this stack is done: its refusals are the list for the next one
+    mov     rsi, [mk_roff]
+    mov     rcx, [mk_step_r]
+    call    ma_move
+    mov     rcx, [mk_step_r]
+    mov     [r12 + LV_NCUR], rcx
+    add     rdi, rcx
+    mov     [mk_atop], rdi
+    inc     qword [r12 + LV_I]
+    jmp     .loop
+.deeper:                                        ; the next code point: a level of its own
+    mov     rax, [mk_roff]
+    mov     [r12 + LV_REJ], rax
+    mov     rax, [mk_step_r]
+    mov     [r12 + LV_NREJ], rax
+    mov     rax, [mk_nlev]
+    cmp     rax, [r15 + G_ML_CAP]
+    jae     capacity_error
+    inc     qword [mk_nlev]
+    lea     r13, [r12 + LV_SIZE]
+    mov     rax, [mk_dtop]
+    mov     [r13 + LV_STK], rax
+    mov     rcx, [mk_nstk]
+    mov     [r13 + LV_NSTK], rcx
+    add     rax, rcx
+    mov     [mk_dtop], rax
+    mov     qword [r13 + LV_I], 0
+    mov     rax, [mk_roff]
+    add     rax, [mk_step_r]
+    mov     [r13 + LV_CUR], rax
+    mov     rcx, [mk_step_n]
+    mov     [r13 + LV_NCUR], rcx
+    add     rax, rcx
+    mov     [mk_atop], rax
+    mov     qword [r13 + LV_NREJ], 0
+    mov     rax, [mk_smark]
+    mov     [r13 + LV_SPOOL], rax
+    jmp     .loop
+.finish:
+    cmp     qword [mk_nlev], 1
+    je      .ret
+    lea     r13, [r12 - LV_SIZE]                ; the parent: its refusals for this stack and the child's, in its list
+    mov     rdi, [r13 + LV_CUR]
+    mov     rsi, [r13 + LV_REJ]
+    mov     rcx, [r13 + LV_NREJ]
+    call    ma_move
+    add     rdi, [r13 + LV_NREJ]
+    mov     rsi, [r12 + LV_CUR]
+    mov     rcx, [r12 + LV_NCUR]
+    call    ma_move
+    mov     rax, [r13 + LV_NREJ]
+    add     rax, [r12 + LV_NCUR]
+    mov     [r13 + LV_NCUR], rax
+    add     rax, [r13 + LV_CUR]
+    mov     [mk_atop], rax
+    mov     qword [r13 + LV_NREJ], 0
+    mov     rax, [r12 + LV_STK]                 ; the child's stacks given back
+    mov     [mk_dtop], rax
+    mov     rax, [r12 + LV_SPOOL]
+    mov     [r15 + G_N_SPOOL], rax
+    dec     qword [mk_nlev]
+    inc     qword [r13 + LV_I]
+    jmp     .loop
+.ret:
+    ret
+
+; r12 = the level: its stack LV_I against its candidates at code point depth (nlev - 1) -> refusals at [mk_roff]
+; ([mk_step_r] of them) and, when eax = 1, the candidates that go on ([mk_step_n], right after) and the next
+; level's stacks (G_MD from [mk_dtop], [mk_nstk] of them); as llama_grammar_reject_step
+reject_step:
+    mov     rax, [mk_nlev]
+    dec     rax
+    mov     [mk_depth], rax
+    mov     rax, [mk_atop]
+    mov     [mk_roff], rax
+    add     rax, [r12 + LV_NCUR]
+    mov     [mk_noff], rax
+    add     rax, [r12 + LV_NCUR]
+    cmp     rax, [r15 + G_MA_CAP]
+    ja      capacity_error
+    mov     qword [mk_step_r], 0
+    mov     qword [mk_step_n], 0
+    mov     rax, [r12 + LV_STK]
+    add     rax, [r12 + LV_I]
+    mov     rdx, [r15 + G_MD]
+    mov     r14d, [rdx + rax * 8]               ; the stack's first entry
+    mov     ebp, [rdx + rax * 8 + 4]            ; its length
+    mov     qword [mk_toptype], -1
+    test    ebp, ebp
+    jz      .scan
+    lea     rax, [r14 + rbp - 1]
+    mov     rdx, [r15 + G_SPOOL]
+    mov     rdx, [rdx + rax * 8]
+    mov     [mk_top], rdx
+    mov     edi, edx
+    shr     rdx, 32
+    call    elem_at
+    mov     eax, eax
+    mov     [mk_toptype], rax
+.scan:
+    xor     r13d, r13d
+.c:
+    cmp     r13, [r12 + LV_NCUR]
+    jae     .cd
+    mov     rax, [r12 + LV_CUR]
+    add     rax, r13
+    mov     rdx, [r15 + G_MA]
+    mov     r8d, [rdx + rax * 4]                ; the candidate's index
+    mov     r9, r8
+    shl     r9, 4
+    add     r9, [r15 + G_MC]                    ; its record
+    mov     eax, [r9 + 4]
+    add     rax, [mk_depth]
+    mov     rdx, [r15 + G_MCP]
+    mov     ebx, [rdx + rax * 4]                ; its code point at this depth (0: none left)
+    mov     r10d, [r9 + 12]                     ; its split state's n_remain
+    mov     rax, [mk_toptype]
+    cmp     rax, -1
+    je      .empty
+    cmp     eax, T_TOK
+    je      .tok
+    cmp     eax, T_TOK_NOT
+    je      .tok
+    test    dword [r9], 0x80000000              ; a character element: an opaque token never
+    jnz     .rej
+    test    ebx, ebx
+    jnz     .chr
+    test    r10d, r10d
+    jz      .cn                                 ; used up, nothing split: taken here
+    push    r8
+    push    r9
+    mov     rdi, r15
+    mov     rsi, [mk_top]
+    mov     edx, [r9 + 8]
+    mov     ecx, r10d
+    call    gbnf_match_partial
+    pop     r9
+    pop     r8
+    test    eax, eax
+    jz      .rej
+    jmp     .cn
+.chr:
+    push    r8
+    mov     rdx, [mk_top]
+    call    match_char
+    pop     r8
+    test    eax, eax
+    jz      .rej
+    mov     rax, [mk_noff]                      ; goes on to the next code point
+    add     rax, [mk_step_n]
+    mov     rdx, [r15 + G_MA]
+    mov     [rdx + rax * 4], r8d
+    inc     qword [mk_step_n]
+    jmp     .cn
+.empty:                                         ; an empty stack: only a token used up, nothing split
+    test    ebx, ebx
+    jnz     .rej
+    test    r10d, r10d
+    jnz     .rej
+    jmp     .cn
+.tok:
+    cmp     qword [mk_depth], 0
+    je      .tok0
+    test    ebx, ebx                            ; characters took part of it: only if they took all of it
+    jnz     .rej
+    test    r10d, r10d
+    jnz     .rej
+    jmp     .cn
+.tok0:
+    test    r10d, r10d
+    js      .rej
+    mov     eax, [r9]
+    and     eax, 0x7fffffff
+    mov     [tk_id], rax
+    push    r8
+    mov     rdx, [mk_top]
+    call    match_token
+    pop     r8
+    test    eax, eax
+    jz      .rej
+    jmp     .cn
+.rej:
+    mov     rax, [mk_roff]
+    add     rax, [mk_step_r]
+    mov     rdx, [r15 + G_MA]
+    mov     [rdx + rax * 4], r8d
+    inc     qword [mk_step_r]
+.cn:
+    inc     r13
+    jmp     .c
+.cd:
+    mov     rax, [mk_toptype]
+    cmp     rax, -1
+    je      .no
+    cmp     eax, T_TOK
+    je      .no
+    cmp     eax, T_TOK_NOT
+    je      .no
+    mov     rdi, [mk_roff]                      ; the next list right after the refusals
+    add     rdi, [mk_step_r]
+    mov     rsi, [mk_noff]
+    mov     rcx, [mk_step_n]
+    call    ma_move
+    mov     rax, [r15 + G_N_SPOOL]              ; the stack after the class: without the top, then the element after
+    mov     [mk_smark], rax
+    xor     ebx, ebx
+    mov     rdx, [mk_top]
+    call    match_char                          ; rdx = the element after the class
+    mov     r10, rdx
+    mov     r8, [r15 + G_N_SPOOL]
+    xor     r9d, r9d
+.cp:
+    lea     eax, [rbp - 1]
+    cmp     r9d, eax
+    jae     .cpd
+    mov     rax, [r15 + G_SPOOL]
+    lea     rcx, [r14 + r9]
+    mov     rax, [rax + rcx * 8]
+    call    spool_push
+    inc     r9d
+    jmp     .cp
+.cpd:
+    push    r8
+    mov     edi, r10d
+    mov     rdx, r10
+    shr     rdx, 32
+    call    elem_at
+    cmp     eax, T_ALT
+    jbe     .noafter
+    mov     rax, r10
+    call    spool_push
+.noafter:
+    pop     rax                                 ; its first entry
+    mov     rdx, [r15 + G_N_SPOOL]
+    sub     rdx, rax
+    mov     rcx, [mk_dtop]                      ; advanced into the next level's stacks
+    mov     rdi, [r15 + G_MD]
+    lea     rdi, [rdi + rcx * 8]
+    mov     [dst_list], rdi
+    mov     qword [mk_nstk], 0
+    lea     rdi, [mk_nstk]
+    mov     [dst_np], rdi
+    mov     rdi, [r15 + G_MD_CAP]
+    sub     rdi, rcx
+    mov     [dst_cap], rdi
+    call    advance_stack
+    mov     eax, 1
+    ret
+.no:
+    xor     eax, eax
     ret
