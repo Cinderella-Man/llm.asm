@@ -7,6 +7,13 @@ cd "$root"
 tmp=$(mktemp -d)
 fail=0
 p106/rig/build_first_light.sh "$tmp" || exit 1
+# every program in the kit, as linked, uses only the Celeron's instructions
+for f in "$tmp"/first_light/*; do
+    file -b "$f" | grep -q ELF || continue
+    r=$(python3 -I scripts/check_isa.py --profile kbl "$f" | head -n 1)
+    case "$r" in *", 0 not on a Kaby Lake Celeron") ;; *) echo "FAIL  $r"; fail=1 ;; esac
+done
+[ "$fail" = 0 ] && echo "ok    every program in the kit uses only the Celeron's instructions"
 cflags=(-O1 -w -include "$OGKM/src/common/sdk/nvidia/inc/cpuopsys.h")
 for d in src/common/sdk/nvidia/inc kernel-open/common/inc kernel-open/nvidia-uvm src/nvidia/arch/nvalloc/unix/include src/common/inc; do
     cflags+=(-I "$OGKM/$d")

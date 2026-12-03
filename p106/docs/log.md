@@ -549,3 +549,9 @@ extend the one before. **What did not work at first:** the chat layer takes the 
 not nlohmann's; `common.cpp` needs `src/*.h`. On the way it was checked again where special tokens are parsed: the
 server joins the template's parts and tokenizes the whole prompt with special parsing on
 ([pretokenizer.md](pretokenizer.md)).
+
+## 2026-12-03 05:03–05:07: the kit's programs scanned as linked; the README and the plan follow the night
+
+**What:** `rig/check_first_light.sh` scans every program in the kit, as linked, with `check_isa.py --profile kbl`
+(10 programs, from 423 to 3,357 instructions each: none outside the Kaby Lake Celeron's). The README's overview names
+tonight's host parity work, the timing programs and benches, and the prompt oracle. **PASS.**

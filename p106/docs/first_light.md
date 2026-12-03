@@ -6,7 +6,8 @@ timing programs (LA23), the model load and the n-gram table bench for the model 
 runner that runs them under a time limit and says in plain terms what failed, and NVIDIA's status names. On the fake
 driver the whole kit passes (with the model step on a 149-tensor, three-shard model), a refused class is reported as
 the step and status it is, and a card that never runs its channel is reported as a hang at the semaphore wait it is
-(`p106/rig/check_first_light.sh`).
+(`p106/rig/check_first_light.sh`, which also scans every program in the kit, as linked, for instructions the
+Celeron lacks: none).
 
 ## Build, copy, run
 
