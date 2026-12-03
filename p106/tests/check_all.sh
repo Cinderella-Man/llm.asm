@@ -36,6 +36,7 @@ check split            ""                    p106/tests/split/check_split.sh
 check ple              ""                    p106/tests/ple/check_ple.sh
 check rng              ""                    p106/tests/rng/check_rng.sh
 check expf             ""                    p106/tests/expf/check_expf.sh
+check spec             ""                    p106/tests/spec/check_spec.sh
 check taper            ""                    p106/tests/taper/check_taper.sh
 check host_costs       ""                    p106/bench/check_host_costs.sh
 check timing           "OGKM"                p106/bench/check_timing.sh

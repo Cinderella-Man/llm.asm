@@ -30,5 +30,5 @@ the agent check's replies can be compared token for token with Miner Llama's, no
 | negative control: the low generator output dropped | refused (first difference at value 159) |
 | host ISA | 110 instructions, none outside the Kaby Lake Celeron's |
 
-Still to match for token-for-token sampling: which draws the speculative path takes (`--spec-draft-sampling
-probabilistic`: the transactional draws for rejected tokens), and the seed the server uses.
+The speculative path's own draws (the draft's host sampler, the verifier's accept and reject draws, and their seeds)
+are in [spec_draws.md](spec_draws.md).

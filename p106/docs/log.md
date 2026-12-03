@@ -406,3 +406,18 @@ take their softmax through it, so the speculative draws need it exact. Details: 
 the rig's CPU model identical; glibc's own FMA build differs on 2 inputs (so the check sees one bit, and the rig's
 choice of build matters); a port with one term changed is refused. **PASS.** **What did not work at first:** NASM
 refuses a RIP-relative address with an index register (`[rel tab + rcx*8]`); the table address goes through `lea`.
+
+## 2026-12-03 03:30–03:40: the speculative step's host part, bit for bit (part of LA40)
+
+**What:** `00-engine/kernels/sm61/gp10x_spec.asm`: the MTP draft's host sampler (top_k(10) with libstdc++'s heap
+partial sort, temperature, dist with glibc's `expf`), the verifier's token-by-token rejection (accept with probability
+min(1, p/q), else one draw from the residual; `LLAMA_SPEC_REJECT_STOP`), and their seeds (the request's seed XOR
+0x85ebca6b for the draft, XOR 0x9e3779b9 for the verifier). `gp10x_rng.asm` gained the double and float uniform
+draws they use. Details: [spec_draws.md](spec_draws.md).
+
+**Tests:** `tests/spec/check_spec.sh` against the fork's own six functions, copied verbatim from the v5 build's commit
+with stubs for the context: 20,000 draft samples and 20,000 verify steps identical (ties, −inf logits, grammar masks,
+end-of-generation stops, generators mid-stream), 4,000 more under the rig's CPU model; four controls refused; the
+sampler-draws check still passes. **PASS.** **What did not work at first:** one control (the residual walk stopping at
+u < 0 instead of u ≤ 0) was accepted: random inputs never make u exactly 0, so it could not tell; replaced by a
+control the inputs do exercise (the grammar's rescaling left out).

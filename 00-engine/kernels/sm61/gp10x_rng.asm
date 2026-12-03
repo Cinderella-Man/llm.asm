@@ -10,6 +10,11 @@
 ;   gp10x_uniform(rdi = MT state) -> xmm0 (float)                    float(uniform_real_distribution<double>(0,1)(rng)):
 ;                                                                    libstdc++'s generate_canonical<double, 53>: two
 ;                                                                    outputs, g1 + g2 * 2^32 in double, / 2^64, below 1
+;   gp10x_uniform_d(rdi = MT state) -> xmm0 (double)                 the same draw, kept in double (the host dist
+;                                                                    sampler's uniform_real_distribution<double>)
+;   gp10x_uniform_f(rdi = MT state) -> xmm0 (float)                  uniform_real_distribution<float>(0,1)(rng):
+;                                                                    generate_canonical<float, 24>: one output, to
+;                                                                    float, / 2^32, below 1 (the verifier's draws)
 ;   gp10x_pos_seed(edi = seed, esi = position) -> eax                 llama_sampler_pos_seed (splitmix64)
 ;   gp10x_pos_uniform(rdi = MT state (scratch), esi = seed, edx = position) -> xmm0   llama_sampler_pos_uniform
 ; SSE2 only. Clobbers rax, rcx, rdx, rsi, r8-r11, xmm0-xmm2.
@@ -22,7 +27,7 @@ default rel
 %define MT_INDEX    (MT_N * 4)          ; u32 after the 624 words
 %define MT_SIZE     (MT_N * 4 + 8)
 
-global gp10x_mt_seed, gp10x_mt_next, gp10x_uniform, gp10x_pos_seed, gp10x_pos_uniform
+global gp10x_mt_seed, gp10x_mt_next, gp10x_uniform, gp10x_uniform_d, gp10x_uniform_f, gp10x_pos_seed, gp10x_pos_uniform
 
 section .rodata
 align 8
@@ -30,6 +35,9 @@ two32:      dq 0x41f0000000000000       ; 2^32
 two_m64:    dq 0x3bf0000000000000       ; 2^-64
 one:        dq 0x3ff0000000000000       ; 1.0
 below_one:  dq 0x3fefffffffffffff       ; nextafter(1.0, 0.0)
+two32_f:    dd 0x4f800000               ; 2^32 (float)
+one_f:      dd 0x3f800000               ; 1.0f
+below_one_f: dd 0x3f7fffff              ; nextafterf(1.0f, 0.0f)
 
 section .text
 gp10x_mt_seed:
@@ -110,6 +118,11 @@ gp10x_mt_next:
     ret
 
 gp10x_uniform:
+    call    gp10x_uniform_d
+    cvtsd2ss xmm0, xmm0                 ; (float)
+    ret
+
+gp10x_uniform_d:
     call    gp10x_mt_next
     mov     r10d, eax                   ; g1 (zero-extended)
     call    gp10x_mt_next
@@ -123,7 +136,17 @@ gp10x_uniform:
     jb      .ok
     movsd   xmm0, [rel below_one]
 .ok:
-    cvtsd2ss xmm0, xmm0                 ; (float)
+    ret
+
+gp10x_uniform_f:
+    call    gp10x_mt_next
+    mov     eax, eax
+    cvtsi2ss xmm0, rax                  ; float(g), rounded to nearest (g * 1.0f added to 0.0f: the same)
+    divss   xmm0, [rel two32_f]         ; / 2^32 in float (exact)
+    ucomiss xmm0, [rel one_f]
+    jb      .ok
+    movss   xmm0, [rel below_one_f]     ; g rounded up to 2^32
+.ok:
     ret
 
 gp10x_pos_seed:
