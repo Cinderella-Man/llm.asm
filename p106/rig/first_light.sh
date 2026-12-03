@@ -133,6 +133,9 @@ fi
 if [ -n "${MODEL:-}" ]; then
     LIMIT=${LOAD_LIMIT:-3600} run "the model on $CARDS cards, every tensor read back: $(basename "$MODEL")" "all verified" \
         ./gp10x_load_test "$MODEL"
+    # the n-gram table's rows from the SSD: 2,000 tokens a method (no cards involved)
+    LIMIT=600 run "the n-gram table's row reads from the SSD (rows only, cold faults, madvise ahead, warm)" "warm:" \
+        ./table_reads "$MODEL" 2000
 fi
 echo "== $fails step(s) failed; the full output is in $log" | tee -a "$log"
 exit $((fails > 0))

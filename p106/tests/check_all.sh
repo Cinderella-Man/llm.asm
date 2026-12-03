@@ -42,6 +42,7 @@ check pretok           "LLAMA_SRC"           p106/tests/pretok/check_pretok.sh
 check bpe              "LLAMA_SRC GGUFPY"    p106/tests/bpe/check_bpe.sh
 check taper            ""                    p106/tests/taper/check_taper.sh
 check host_costs       ""                    p106/bench/check_host_costs.sh
+check table_reads      "GGUFPY"              p106/bench/check_table_reads.sh
 check timing           "OGKM"                p106/bench/check_timing.sh
 check gguf             "GGUFPY"              p106/tests/gguf/check_gguf.sh
 check kernel_meta      "CUBINS"              p106/tests/check_kernel_meta.sh

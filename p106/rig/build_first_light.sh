@@ -57,6 +57,10 @@ python3 -I p106/tools/sm61/gen_timing.py --variable "$tmp/vtiming.asm" > /dev/nu
 nasm -f elf64 -Werror $inc -o "$tmp/vtiming.o" "$tmp/vtiming.asm"
 nasm -f elf64 -Werror $inc -o "$tmp/vhost.o" p106/bench/sm61_vtiming.asm
 ld -static -nostdlib -o "$kit/sm61_vtiming" "$tmp/vhost.o" "$tmp/vtiming.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# LA31r/LA32r ride along: what reading the n-gram table's rows from the SSD costs (with MODEL, after the load)
+nasm -f elf64 -Werror $inc -o "$tmp/gp10x_ple.o" 00-engine/kernels/sm61/gp10x_ple.asm
+nasm -f elf64 -Werror -o "$tmp/table_reads.o" p106/bench/table_reads.asm
+ld -static -nostdlib -o "$kit/table_reads" "$tmp/table_reads.o" "$tmp/gguf_p106.o" "$tmp/gp10x_ple.o"
 # QUEUES LA14 rides along: the host's own costs (run_host_costs.sh, as root, on its own)
 nasm -f elf64 -Werror -o "$tmp/host_costs.o" p106/bench/host_costs.asm
 ld -static -nostdlib -o "$kit/host_costs" "$tmp/host_costs.o"

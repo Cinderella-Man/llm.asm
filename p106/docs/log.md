@@ -472,3 +472,14 @@ unchanged), `bpe_test.py`, `bpe_ref.py`. Details: [pretokenizer.md](pretokenizer
 agent-check texts agree with a transcription of llama.cpp's merge loop; two changed engines refused. **PASS.** **What
 did not work at first:** gguf-py needs a `yaml` stub to import in the image, and `python3 -I` leaves the script's own
 folder off the import path.
+
+## 2026-12-03 04:28–04:34: what reading the n-gram table costs, ready for the rig (LA31r, LA32r)
+
+**What:** `p106/bench/table_reads.asm`: per token, Flash-Next's 16 table rows computed with `gp10x_ple.asm` from the
+model's own `qwen4exp.ple.*` keys and read from the mapped table four ways (rows only, cold faults, madvise ahead as
+Miner Llama prefetches, warm), with percentiles; in the first-light kit's model step. Details:
+[table_reads.md](table_reads.md).
+
+**Tests:** `bench/check_table_reads.sh`: on a test model from gguf-py every row read is the right one (96,000 of
+96,000; 14,400 under the rig's CPU model); a table shifted by one row is caught. **PASS.** **What did not work at
+first:** NASM takes no 64-bit immediate into memory (the generator's seed goes through a register).
