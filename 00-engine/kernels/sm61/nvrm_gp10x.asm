@@ -30,6 +30,8 @@
 ;                                                                   stays 0, so targets stay below 2^32)
 ;   gpu_dma_copy(rdi = dst_va, rsi = src_va, rdx = size_bytes)
 ;   gpu_select(edi = gpu_index) -> void: later calls act on that card (P106: up to GPU_MAX_CARDS cards in one process)
+;   gpu_share(rdi = GPU VA, rsi = size, edx = hMemory, ecx = other card) -> rax = 0 or <0 (P106): a CPU-mapped
+;       system-memory allocation of the selected card made visible to another card at the same GPU address
 ;   g_gpu - card 0's context struct (GPU_CODE_VA: the code arena, SET_PROGRAM_REGION's base); g_gpus - all cards'
 ;   contexts, GPU_CTX_SIZE apart; g_gpu_cur - the selected card's context
 ; ============================================================================
@@ -42,10 +44,7 @@ default rel
 
 extern gp10x_push_compute_init, gp10x_push_sem_release
 
-; --- P106: PASCAL_DMA_COPY_B methods (clc1b5.h)
-%define NVC1B5_LAUNCH_DMA                       0x0300
-%define NVC1B5_OFFSET_IN_UPPER                  0x0400
-%define NVC1B5_LINE_LENGTH_IN                   0x0418
+; --- P106: PASCAL_DMA_COPY_B methods are in gp10x_launch.inc (clc1b5.h)
 %define NVC1B5_DMA_COPY_PITCH_NP                0x00000182  ; NON_PIPELINED(2) | SRC_PITCH(1<<7) | DST_PITCH(1<<8)
 
 %include "nvrm_gp10x.inc"                     ; allocation flags, context layout (shared with the module loader)
@@ -92,6 +91,7 @@ g_dev_path:     resb 32                         ; "/dev/nvidiaX\0"
 section .text
 global gpu_init
 global gpu_select
+global gpu_share
 global gpu_alloc
 global gpu_submit_compute
 global gpu_submit_copy
@@ -422,6 +422,122 @@ map_userd:
     add     rsp, NVOS33FD_SIZE + 8
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+; P106: gpu_share(rdi = GPU VA, rsi = size, edx = hMemory, ecx = other card index) -> rax = 0, or -1 dup, -2 map, -3 UVM
+; A system-memory allocation of the selected card (gpu_alloc with GPU_ALLOC_SYSMEM) becomes visible to another card
+; at the same GPU address: the memory object is duplicated under that card's device (NV_ESC_RM_DUP_OBJECT; RM shares a
+; system-memory descriptor across devices, memCopyConstruct in mem.c; VRAM would need peer access), mapped into that
+; card's VA space (NV_ESC_RM_MAP_MEMORY_DMA) and, in the shared UVM address space, for that card's GPU
+; (UVM_MAP_EXTERNAL_ALLOCATION; the external range already exists). The selected card stays selected.
+gpu_share:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 72
+    mov     r12, rdi                    ; va
+    mov     r13, rsi                    ; size
+    mov     r14d, edx                   ; hMemory (owner's)
+    mov     rbp, [rel g_gpu_cur]        ; the owner, selected again at the end
+    mov     edi, ecx
+    call    gpu_select
+    mov     rbx, [rel g_gpu_cur]        ; the other card
+
+    mov     rdi, rsp
+    mov     rcx, NVOS55_SIZE
+    call    zero_mem
+    mov     eax, [rbx + GPU_HROOT]
+    mov     [rsp + NVOS55_HCLIENT], eax
+    mov     [rsp + NVOS55_HCLIENTSRC], eax
+    mov     eax, [rbx + GPU_HDEVICE]
+    mov     [rsp + NVOS55_HPARENT], eax
+    mov     [rsp + NVOS55_HOBJECTSRC], r14d
+    mov     edi, [rbx + GPU_FD_CTL]
+    mov     rsi, IOCTL_NV_RM_DUP_OBJECT
+    mov     rdx, rsp
+    call    do_ioctl
+    test    rax, rax
+    js      .dup_fail
+    mov     eax, [rsp + NVOS55_STATUS]
+    mov     [rbx + GPU_LAST_ERR], eax
+    test    eax, eax
+    jnz     .dup_fail
+    mov     r15d, [rsp + NVOS55_HOBJECT]    ; the duplicate, under the other card's device
+
+    mov     rdi, rsp
+    mov     rcx, NVOS46_SIZE
+    call    zero_mem
+    mov     eax, [rbx + GPU_HROOT]
+    mov     [rsp + NVOS46_HCLIENT], eax
+    mov     eax, [rbx + GPU_HDEVICE]
+    mov     [rsp + NVOS46_HDEVICE], eax
+    mov     eax, [rbx + GPU_HVIRTMEM]
+    mov     [rsp + NVOS46_HDMA], eax
+    mov     [rsp + NVOS46_HMEMORY], r15d
+    mov     [rsp + NVOS46_LENGTH], r13
+    mov     dword [rsp + NVOS46_FLAGS], NVOS46_FLAGS_MAP
+    mov     [rsp + NVOS46_DMAOFFSET], r12
+    mov     edi, [rbx + GPU_FD_CTL]
+    mov     rsi, IOCTL_NV_RM_MAP_MEMORY_DMA
+    mov     rdx, rsp
+    call    do_ioctl
+    test    rax, rax
+    js      .map_fail
+    mov     eax, [rsp + NVOS46_STATUS]
+    mov     [rbx + GPU_LAST_ERR], eax
+    test    eax, eax
+    jnz     .map_fail
+
+    lea     rdi, [rel g_uvm_mapext]
+    mov     rcx, UVM_MAPEXT_SIZE
+    call    zero_mem
+    lea     rdi, [rel g_uvm_mapext]
+    mov     [rdi + UVM_MAPEXT_BASE], r12
+    mov     [rdi + UVM_MAPEXT_LENGTH], r13
+    mov     rax, [rbx + GPU_UUID]
+    mov     [rdi + UVM_MAPEXT_ATTRS], rax
+    mov     rax, [rbx + GPU_UUID + 8]
+    mov     [rdi + UVM_MAPEXT_ATTRS + 8], rax
+    mov     dword [rdi + UVM_MAPEXT_ATTR_MTYPE], 1  ; ReadWrite
+    mov     qword [rdi + UVM_MAPEXT_ATTR_CNT], 1
+    mov     eax, [rbx + GPU_FD_CTL]
+    mov     [rdi + UVM_MAPEXT_RMFD], eax
+    mov     eax, [rbx + GPU_HROOT]
+    mov     [rdi + UVM_MAPEXT_HCLIENT], eax
+    mov     [rdi + UVM_MAPEXT_HMEMORY], r15d
+    mov     edi, [rbx + GPU_FD_UVM]
+    mov     rsi, IOCTL_UVM_MAP_EXTERNAL_ALLOCATION
+    lea     rdx, [rel g_uvm_mapext]
+    call    do_ioctl
+    test    rax, rax
+    js      .uvm_fail
+    lea     rdi, [rel g_uvm_mapext]
+    mov     eax, [rdi + UVM_MAPEXT_STATUS]
+    mov     [rbx + GPU_LAST_ERR], eax
+    test    eax, eax
+    jnz     .uvm_fail
+    xor     eax, eax
+    jmp     .ret
+.dup_fail:
+    mov     rax, -1
+    jmp     .ret
+.map_fail:
+    mov     rax, -2
+    jmp     .ret
+.uvm_fail:
+    mov     rax, -3
+.ret:
+    mov     [rel g_gpu_cur], rbp
+    add     rsp, 72
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
     pop     rbx
     ret
 

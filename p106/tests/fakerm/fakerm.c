@@ -117,7 +117,7 @@ struct obj {
     NvU64 size; int sysmem; uint64_t cpu;                 // cpu: address the program mapped it at (0: none)
     uint8_t *shadow;                                      // VRAM nobody maps: kept here
     // channel
-    NvU64 ring_va; NvU32 ring_entries; NvU32 chid; uint64_t userd_cpu; NvU32 get; NvU32 dw; int blocked;
+    NvU64 ring_va; NvU32 ring_entries; NvU32 chid; uint64_t userd_cpu; NvU32 get; NvU32 dw, k; int blocked;
     NvU32 subch_cls[8]; NvHandle ctxshare, hvaspace;
     int uvm_registered;
     int card;                                             // the card (index in PCI order) the object belongs to
@@ -447,6 +447,37 @@ static NvU32 rm_map_dma(uint64_t arg) {
     return status;
 }
 
+// NV_ESC_RM_DUP_OBJECT: a memory object under another device of the same client. RM shares a system-memory
+// descriptor across devices (memCopyConstruct); VRAM may go to another card only with peer access
+// (vidmemCheckCopyPermissions), which these cards do not have
+static NvU32 rm_dup(uint64_t arg) {
+    NVOS55_PARAMETERS p;
+    NvU32 status = NV_OK;
+    rd(arg, &p, sizeof p);
+    struct obj *src = find(p.hObjectSrc), *par = find(p.hParent);
+    NvHandle h = 0;
+    if (!is_client(p.hClient) || !is_client(p.hClientSrc)) { violation("dup: client handles"); status = NV_ERR_INVALID_CLIENT; }
+    else if (!par || par->cls != NV01_DEVICE_0) { violation("dup: parent is not a device"); status = NV_ERR_INVALID_OBJECT_PARENT; }
+    else if (!src || (src->cls != NV01_MEMORY_SYSTEM && src->cls != NV01_MEMORY_LOCAL_USER)) {
+        violation("dup of a non-memory object"); status = NV_ERR_INVALID_OBJECT_HANDLE; }
+    else if (src->cls == NV01_MEMORY_LOCAL_USER && src->card != par->card) {
+        violation("dup of card %d's VRAM to card %d: needs peer access", src->card, par->card); status = NV_ERR_NOT_SUPPORTED; }
+    else if (nobj == MAXOBJ) status = NV_ERR_INSUFFICIENT_RESOURCES;
+    else {
+        struct obj o = *src;                               // the same pages (and CPU mapping), another device
+        o.h = h = p.hObject ? p.hObject : next_handle++;
+        o.parent = p.hParent;
+        o.card = par->card;
+        objs[nobj++] = o;
+        p.hObject = h;
+    }
+    p.status = status;
+    wr(arg, &p, sizeof p);
+    logj("{\"ev\":\"dup\",\"of\":\"%s\",\"from_card\":%d,\"to_card\":%d,\"status\":%u}", src ? cls_name(src->cls) : "",
+         src ? src->card : -1, par ? par->card : -1, status);
+    return status;
+}
+
 static NvU32 rm_free(uint64_t arg) {
     NVOS00_PARAMETERS p;
     rd(arg, &p, sizeof p);
@@ -559,6 +590,7 @@ static long nv_ioctl(int fd, unsigned long req, uint64_t arg) {
     case NV_ESC_RM_MAP_MEMORY: WANT(nv_ioctl_nvos33_parameters_with_fd); rm_map_memory(arg); return 0;
     case NV_ESC_RM_MAP_MEMORY_DMA: WANT(NVOS46_PARAMETERS); rm_map_dma(arg); return 0;
     case NV_ESC_RM_FREE: WANT(NVOS00_PARAMETERS); rm_free(arg); return 0;
+    case NV_ESC_RM_DUP_OBJECT: WANT(NVOS55_PARAMETERS); if (fds[f].kind != FD_CTL) violation("dup not on nvidiactl"); rm_dup(arg); return 0;
     }
     violation("unknown escape 0x%x", nr);
     return -EINVAL;
@@ -740,7 +772,9 @@ sem: {
 static int method(struct obj *ch, int subch, NvU32 m, NvU32 v) {
     struct engine *e = &eng[ch - objs];
     NvU32 cls = m < 0x100 ? PASCAL_CHANNEL_GPFIFO_A : ch->subch_cls[subch];
-    logj("{\"ev\":\"method\",\"ch\":%u,\"subch\":%d,\"cls\":%u,\"m\":%u,\"v\":%u}", ch->chid, subch, cls, m, v);
+    if (!(ch->blocked && m == NVC06F_SEMAPHORED))
+        logj("{\"ev\":\"method\",\"card\":%d,\"ch\":%u,\"subch\":%d,\"cls\":%u,\"m\":%u,\"v\":%u}", ch->card, ch->chid,
+             subch, cls, m, v);
     if (m == 0) {                                          // SET_OBJECT: the class must be an object of this channel
         int ok = 0;
         for (int i = 0; i < nobj; i++)
@@ -771,6 +805,12 @@ static int method(struct obj *ch, int subch, NvU32 m, NvU32 v) {
             if (op == NVC06F_SEMAPHORED_OPERATION_ACQUIRE || op == NVC06F_SEMAPHORED_OPERATION_ACQ_GEQ) {
                 if (gpu_rd(ch->card, a, &cur, 4)) return 1;
                 int met = op == NVC06F_SEMAPHORED_OPERATION_ACQUIRE ? cur == e->sem[2] : (int32_t)(cur - e->sem[2]) >= 0;
+                if (!met && !ch->blocked)
+                    logj("{\"ev\":\"acquire_wait\",\"card\":%d,\"ch\":%u,\"va\":%llu,\"want\":%u,\"have\":%u}", ch->card,
+                         ch->chid, (unsigned long long)a, e->sem[2], cur);
+                if (met && ch->blocked)
+                    logj("{\"ev\":\"acquire_met\",\"card\":%d,\"ch\":%u,\"va\":%llu}", ch->card, ch->chid, (unsigned long long)a);
+                ch->blocked = !met;
                 return met;
             }
             violation("semaphore operation %u", op);
@@ -829,8 +869,8 @@ static void run_channel(struct obj *ch) {
         if (ent[0] & 1) violation("conditional GPFIFO fetch");
         uint32_t *w = malloc(4ull * (len ? len : 1));
         if (gpu_rd(ch->card, pb, w, 4ull * len)) { free(w); ch->get = (ch->get + 1) % ch->ring_entries; continue; }
-        logj("{\"ev\":\"gpfifo\",\"card\":%d,\"ch\":%u,\"entry\":%u,\"pb\":%llu,\"dwords\":%u}", ch->card, ch->chid, ch->get, (unsigned long long)pb, len);
-        NvU32 i = ch->dw;
+        if (ch->dw == 0 && ch->k == 0) logj("{\"ev\":\"gpfifo\",\"card\":%d,\"ch\":%u,\"entry\":%u,\"pb\":%llu,\"dwords\":%u}", ch->card, ch->chid, ch->get, (unsigned long long)pb, len);
+        NvU32 i = ch->dw, k0 = ch->k;                     // where a blocked acquire left this entry
         while (i < len) {
             NvU32 h = w[i], op = h >> 29, cnt = (h >> 16) & 0x1fff, subch = (h >> 13) & 7, maddr = (h & 0xfff) << 2;
             NvU32 start = i;
@@ -841,20 +881,24 @@ static void run_channel(struct obj *ch) {
             }
             if (op != 1 && op != 3 && op != 5) { violation("method header 0x%08x (opcode %u)", h, op); break; }
             if (i + cnt >= len) { violation("method count beyond the push buffer"); break; }
-            for (NvU32 k = 0; k < cnt; k++) {
+            for (NvU32 k = k0; k < cnt; k++) {
                 NvU32 m = op == 1 ? maddr + 4 * k : op == 3 ? maddr : maddr + (k ? 4 : 0);
-                if (!method(ch, subch, m, w[i + 1 + k])) { violation("acquire inside a multi-method header"); break; }
+                if (!method(ch, subch, m, w[i + 1 + k])) { ch->dw = start; ch->k = k; free(w); return; }
             }
+            k0 = 0;
             i += 1 + cnt;
         }
         ch->dw = 0;
+        ch->k = 0;
         free(w);
         ch->get = (ch->get + 1) % ch->ring_entries;
     }
 }
 
+// channels run last-made first: work that must wait for another card's (or channel's) earlier work then finds it not
+// done, so only semaphores can order it (a front end that happened to run cards in order would hide a missing wait)
 static void front_end(void) {
-    for (int i = 0; i < nobj; i++)
+    for (int i = nobj - 1; i >= 0; i--)
         if (objs[i].cls == PASCAL_CHANNEL_GPFIFO_A) run_channel(&objs[i]);
 }
 

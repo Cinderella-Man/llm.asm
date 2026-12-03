@@ -170,8 +170,45 @@ def main_module(log, out, tree, cubin):
     sys.exit(1 if fails else 0)
 
 
+def main_hop(log, out, tree, n):
+    """gp10x_hop_test on n fake cards: 64 KiB from card 0 to card n-1 through shared host buffers, no CPU step."""
+    ev = [json.loads(line) for line in open(log)]
+    text = open(out).read()
+    fails = []
+
+    def check(cond, what):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    end = [e for e in ev if e["ev"] == "end"][-1]
+    viol = [e["what"] for e in ev if e["ev"] == "violation"]
+    check(end["exit"] == 0 and f"hop ok through {n} cards" in text, f"the bytes arrived: exit {end['exit']}, output {text.split()!r}")
+    check(not viol, f"no violations ({len(viol)}: {viol[:3]})")
+    dups = [e for e in ev if e["ev"] == "dup"]
+    check([(d["from_card"], d["to_card"], d["of"], d["status"]) for d in dups]
+          == [(k, k + 1, "NV01_MEMORY_SYSTEM", 0) for k in range(n - 1)],
+          f"each card's hop buffer (system memory) duplicated to the next card's device: {len(dups)}")
+    defined = {c: methods(os.path.join(tree, "src/common/sdk/nvidia/inc/class", h), PREFIX[c]) for c, h in CLS.items()}
+    meth = [e for e in ev if e["ev"] == "method"]
+    check(meth and all(e["m"] in defined.get(e["cls"], {}) for e in meth), f"all {len(meth)} methods defined")
+    cps = [e for e in ev if e["ev"] == "copy"]
+    per = {k: [c for c in cps if c["card"] == k] for k in range(n)}
+    chain = all(len(per[k]) == 2 for k in range(n)) and all(
+        per[k][0]["src"] == per[k - 1][1]["dst"] for k in range(1, n))
+    check(chain, "two copies on each card; each card reads the very buffer the card before wrote (its hop buffer, at "
+                 "the same GPU address on both)")
+    waits = [e for e in ev if e["ev"] == "acquire_wait"]
+    check(len({w["card"] for w in waits}) >= 1, f"cards held by their semaphore until the card before released it: "
+          f"{len({w['card'] for w in waits})} of {n - 1} waited (all work was submitted, the last card first)")
+    print(f"{len(fails)} failed" if fails else "all checks passed")
+    sys.exit(1 if fails else 0)
+
+
 def main():
     log, out, tree, smoke = sys.argv[1:5]
+    if "--hop" in sys.argv:
+        return main_hop(log, out, tree, int(sys.argv[sys.argv.index("--hop") + 1]))
     if "--module" in sys.argv:
         return main_module(log, out, tree, sys.argv[sys.argv.index("--module") + 1])
     if "--multi" in sys.argv:

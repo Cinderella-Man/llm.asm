@@ -41,6 +41,7 @@ def records(rng):
         out.append(struct.pack("<IQI", 4, rng.getrandbits(40) & ~3, rng.getrandbits(32)))
         out.append(struct.pack("<IQI", 5, rng.getrandbits(40) & ~3, rng.getrandbits(32)))
         out.append(struct.pack("<IQI", 6, rng.getrandbits(40) & ~3, rng.randint(1, (1 << 21) - 1)))
+        out.append(struct.pack("<IQQI", 9, rng.getrandbits(49), rng.getrandbits(49), rng.getrandbits(32)))
     return b"".join(out)
 
 
@@ -51,7 +52,7 @@ def main():
     b = subprocess.run([oracle], input=data, capture_output=True, check=True).stdout
     if a == b:
         print(f"qmd_push_test: PASS ({len(a)} bytes identical: 4,000 QMDs, 2,000 QMDs with extra constant buffers, "
-              f"500 each of init, launch, release, acquire and GPFIFO records)")
+              f"500 each of init, launch, release, acquire, GPFIFO and copy records)")
         return 0
     i = next(i for i in range(min(len(a), len(b))) if a[i] != b[i]) if len(a) == len(b) else min(len(a), len(b))
     print(f"qmd_push_test: FAIL: lengths {len(a)} and {len(b)}, first difference at byte {i}")

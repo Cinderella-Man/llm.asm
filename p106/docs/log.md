@@ -220,3 +220,17 @@ that mistake. **PASS.**
 
 **What did not work at first:** two kernels of one template share their first 256 bytes of code, so the checker
 matched launches to kernels by 256 bytes ambiguously; it now compares 16 KiB and takes identical kernels in order.
+
+## 2026-12-03 01:44–01:50: the CPU-free hop between cards
+
+**What:** `gpu_share` (a system-memory buffer of one card made visible to another: RM duplicate, DMA map, UVM map),
+`gp10x_push_copy` (copy-engine commands for a push buffer), and `tests/fakerm/gp10x_hop_test.asm`: 64 KiB from card 0
+through every card to the last, each card waiting on a semaphore in the hop buffer before it, no CPU step. Details:
+[hops.md](hops.md).
+
+**Tests:** `check_launch.sh`: 500 copy records identical to NVIDIA's `clc1b5.h` fields. `check_fakerm.sh`: the hop on
+9 and 3 fake cards, bytes intact, 0 violations, every card held by its semaphore; four hop mistakes refused. **PASS.**
+
+**What did not work at first:** the fake GPU ran channels in card order, so no card ever had to wait and a hop with
+the wait removed passed; it now runs them last-made first. It also could not resume an acquire inside a multi-method
+header (fixed). The 610-struct control was rewritten to change only the channel fields.

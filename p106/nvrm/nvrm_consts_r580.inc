@@ -33,3 +33,15 @@
 ; There is no usermode doorbell before Volta: writing GPPut is the submission.
 %define USERD_C06F_GPGET        136
 %define USERD_C06F_GPPUT        140
+
+; NV_ESC_RM_DUP_OBJECT with NVOS55_PARAMETERS (28 bytes; the same in 580 and 610): a system-memory object of one card
+; duplicated under another card's device, so both can map the same pages (the CPU-free hop between cards)
+%define IOCTL_NV_RM_DUP_OBJECT  0xc01c4634  ; _IOWR('F', 0x34, NVOS55_PARAMETERS)
+%define NVOS55_SIZE             28
+%define NVOS55_HCLIENT          0
+%define NVOS55_HPARENT          4
+%define NVOS55_HOBJECT          8
+%define NVOS55_HCLIENTSRC       12
+%define NVOS55_HOBJECTSRC       16
+%define NVOS55_FLAGS            20
+%define NVOS55_STATUS           24

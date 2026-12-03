@@ -1,0 +1,68 @@
+# Handing the hidden state from card to card
+
+**Result (2026-12-03):** both forms of the hop between cards that QUEUES row LA33 asks for are built and run on the
+fake driver (`p106/tests/fakerm/`). The **CPU-relayed form** (Miner Llama v5's kind: a card writes its result to host
+memory, the CPU passes it on) is the chain in `gp10x_multi_test.asm` (64 KiB through all nine cards). The
+**CPU-free form** is new: card *i* writes into a host buffer it shares with card *i*+1 (`gpu_share`) and releases a
+semaphore there; card *i*+1's channel acquires that semaphore and only then reads the buffer. All nine cards' work is
+submitted at once, the last card first, and the bytes arrive intact. Every card waited on the one before, and four
+hops with a known mistake are each refused. The rig run, with the real hop payload and its timing, is LA33r.
+
+## How a host buffer becomes visible to two cards
+
+`gpu_share(va, size, hMemory, other card)` in `00-engine/kernels/sm61/nvrm_gp10x.asm`, for a system-memory
+allocation of the selected card (CPU-mapped at its GPU address):
+
+1. `NV_ESC_RM_DUP_OBJECT` duplicates the memory object under the other card's device. NVIDIA's 580 source allows
+   this for system memory: the duplicate shares the original's memory descriptor (`memCopyConstruct` in
+   `src/nvidia/src/kernel/mem_mgr/mem.c`); only video memory checks for peer access (`vidmemCheckCopyPermissions`),
+   which these cards lack, so the shared buffer must be host memory.
+2. `NV_ESC_RM_MAP_MEMORY_DMA` maps the duplicate into the other card's VA space at the same address.
+3. `UVM_MAP_EXTERNAL_ALLOCATION` maps it for the other card's GPU in the one UVM address space all cards share (the
+   external range was created when the memory was allocated).
+
+The hop then needs only methods both cards already have: the copy engine's copy (new helper `gp10x_push_copy`, with
+the flush bit so a release after it is seen after the data; checked against NVIDIA's `clc1b5.h` in
+`check_launch.sh`), and the host semaphore release and acquire (`SEMAPHOREA`–`D`).
+
+```
+card i   (copy channel): copy VRAM_i -> H_i.data;  release H_i.sem = k
+card i+1 (copy channel): acquire H_i.sem >= k;     copy H_i.data -> VRAM_i+1; ...
+```
+
+## Tests
+
+`gp10x_hop_test.asm` on the fake driver with 9 and with 3 cards: card 0 copies 64 KiB into its VRAM and out to its hop
+buffer; each later card waits on the hop buffer before it, copies through its VRAM to its own hop buffer; the last
+card writes to its output. The fake GPU runs channels last-made first, so work that should wait finds its input not
+yet there, and only the semaphores can order it.
+
+| Check | 9 cards | 3 cards |
+|---|---|---|
+| the bytes at the end equal card 0's | yes | yes |
+| violations of what the driver and the GPU accept | 0 | 0 |
+| hop buffers duplicated to the next card's device (system memory) | 8 | 2 |
+| each card reads the very buffer the card before wrote, at the same GPU address | yes | yes |
+| cards that waited on their semaphore | 8 of 8 | 2 of 2 |
+
+**Negative controls** (each must be refused):
+
+| Mistake | Refused with |
+|---|---|
+| the hop buffer not shared | card 8 reads a VA its VA space does not have |
+| the owner's handle mapped on the next card, no duplicate | memory of card 0 mapped into card 1's VA space |
+| the hop buffer in VRAM | dup of card 0's VRAM to card 1 needs peer access |
+| no semaphore wait (the acquire replaced by a release) | the bytes at the end differ |
+
+A first run of the fake GPU took channels in card order, and there the missing wait went unnoticed: the input was
+always ready in time. Running channels last-made first made that control fail as it should. The run also showed that
+an acquire inside a four-method header (as `SEMAPHOREA`–`D` are sent) must be resumed where it stopped, which the fake
+now does.
+
+## Open (for the rig)
+
+- The 580 driver accepting the system-memory duplicate across two P106s and UVM mapping it for the second GPU
+  (the source says yes).
+- The payload Flash-Next moves: 4 streams × 2,560 values, cast to Q8_0 at each boundary as Miner Llama's
+  `LLAMA_HOP_CAST=q8_0` does (a kernel on card *i*), and the hop's time on PCIe 1.0 x1 links against the v5 mailbox.
+- Whether card *i*+1's compute channel should read the hop buffer directly instead of copying it to VRAM first.

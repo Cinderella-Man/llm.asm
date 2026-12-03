@@ -24,6 +24,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | Hazard checker for hand-scheduled sm_61 code, rules learned from the compiler's (`tools/sm61/sched.py`) | done 2026-12-03 | [docs/sm61_hazards.md](docs/sm61_hazards.md) |
 | Every compiled kernel's launch needs (registers, barriers, memory, constant banks, parameters, globals), read from the cubins (`tools/sm61/kernel_meta.py`) | done 2026-12-03 | [docs/kernel_meta.md](docs/kernel_meta.md) |
 | Module loader: compiled kernels as module images, loaded per card with global data and relocated banks; launches with banks 0, 2, 3, 4 (`tools/sm61/gen_module.py`, `00-engine/kernels/sm61/gp10x_module.asm`) | done 2026-12-03 on a fake driver | [docs/module_loader.md](docs/module_loader.md) |
+| The hop between cards: CPU-relayed and CPU-free (a shared host buffer and a semaphore, `gpu_share`, `gp10x_push_copy`) | done 2026-12-03 on a fake driver with 9 and 3 cards | [docs/hops.md](docs/hops.md) |
 | Pascal driver layer: objects, memory, channels, USERD, submission, up to 12 cards in one process (`00-engine/kernels/sm61/nvrm_gp10x.asm`, `tests/fakerm/`) | done 2026-12-03 on a fake driver with 1, 3 and 9 cards (not yet on a card) | [docs/driver_gp10x.md](docs/driver_gp10x.md) |
 
 ## How the port works

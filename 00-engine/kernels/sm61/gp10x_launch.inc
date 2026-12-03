@@ -53,6 +53,13 @@
 %define NVC1C0_SET_PROGRAM_REGION_A                 0x1608
 %define NVC1C0_INVALIDATE_SHADER_CACHES_NO_WFI      0x1698
 
+; ---- PASCAL_DMA_COPY_B methods (clc1b5.h)
+%define NVC1B5_LAUNCH_DMA                           0x0300
+%define NVC1B5_OFFSET_IN_UPPER                      0x0400
+%define NVC1B5_LINE_LENGTH_IN                       0x0418
+; LAUNCH_DMA: DATA_TRANSFER_TYPE NON_PIPELINED (2), FLUSH_ENABLE (1 << 2), SRC and DST MEMORY_LAYOUT PITCH (1 << 7, 1 << 8)
+%define NVC1B5_LAUNCH_COPY_FLUSHED                  0x00000186
+
 ; ---- PASCAL_CHANNEL_GPFIFO_A methods and fields (clc06f.h)
 %define NVC06F_SEMAPHOREA                   0x0010
 %define NVC06F_SEMAPHORED_OPERATION_ACQUIRE 0x00000001

@@ -15,6 +15,7 @@
 #include "clc1c0.h"
 #include "clc06f.h"
 #include "cl906f.h"
+#include "clc1b5.h"
 
 #define LO(f) (0 ? f)
 #define HI(f) (1 ? f)
@@ -28,6 +29,7 @@ static void set_bits(uint32_t *w, int lo, int hi, uint32_t v) {
 #define INCR(subc, mthd, n) (DRF(NV906F_DMA_INCR_OPCODE, NV906F_DMA_INCR_OPCODE_VALUE) | DRF(NV906F_DMA_INCR_COUNT, n) | \
                              DRF(NV906F_DMA_INCR_SUBCHANNEL, subc) | DRF(NV906F_DMA_INCR_ADDRESS, (mthd) >> 2))
 #define SUBC_COMPUTE 1
+#define SUBC_COPY 4
 
 struct lp { uint32_t prog, gx, gy, gz, bx, by, bz, smem, regs, bars, local, ver; uint64_t cb0; uint32_t cb0size, pad;
             uint64_t rel; uint32_t payload, pad2; };
@@ -138,6 +140,19 @@ int main(void) {
                           DRF(NVC06F_GP_ENTRY1_LEVEL, NVC06F_GP_ENTRY1_LEVEL_MAIN);
             uint64_t e = ((uint64_t)e1 << 32) | e0;
             fwrite(&e, 8, 1, stdout);
+        } else if (tag == 9) {                  /* one copy on the copy subchannel (clc1b5.h) */
+            uint64_t dst, src; uint32_t len;
+            if (fread(&dst, 8, 1, stdin) != 1 || fread(&src, 8, 1, stdin) != 1 || fread(&len, 4, 1, stdin) != 1) return 2;
+            put(INCR(SUBC_COPY, NVC1B5_OFFSET_IN_UPPER, 4));
+            put(DRF(NVC1B5_OFFSET_IN_UPPER_UPPER, src >> 32)); put(DRF(NVC1B5_OFFSET_IN_LOWER_VALUE, (uint32_t)src));
+            put(DRF(NVC1B5_OFFSET_OUT_UPPER_UPPER, dst >> 32)); put(DRF(NVC1B5_OFFSET_OUT_LOWER_VALUE, (uint32_t)dst));
+            put(INCR(SUBC_COPY, NVC1B5_LINE_LENGTH_IN, 1)); put(DRF(NVC1B5_LINE_LENGTH_IN_VALUE, len));
+            put(INCR(SUBC_COPY, NVC1B5_LAUNCH_DMA, 1));
+            put(DRF(NVC1B5_LAUNCH_DMA_DATA_TRANSFER_TYPE, NVC1B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINED) |
+                DRF(NVC1B5_LAUNCH_DMA_FLUSH_ENABLE, NVC1B5_LAUNCH_DMA_FLUSH_ENABLE_TRUE) |
+                DRF(NVC1B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT, NVC1B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH) |
+                DRF(NVC1B5_LAUNCH_DMA_DST_MEMORY_LAYOUT, NVC1B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH));
+            flush();
         } else {
             return 3;
         }
