@@ -1,0 +1,126 @@
+"""Check a fakerm log of gp10x_driver_test against what a Pascal card's driver and GPU accept.
+
+    python3 -I check_fakerm.py LOG PROGRAM_OUTPUT OGKM_TREE SMOKE_BIN
+
+LOG is fakerm's JSON lines; PROGRAM_OUTPUT the test program's stdout; OGKM_TREE a checkout of open-gpu-kernel-modules
+580.178.04 (its class headers name the methods); SMOKE_BIN the smoke kernel's bytes (the code the launch must point
+at). Prints what it checked; exits 1 on the first group that fails.
+"""
+import json
+import os
+import re
+import sys
+
+CLS = {0xc06f: "clc06f.h", 0xc1c0: "clc1c0.h", 0xc1b5: "clc1b5.h"}
+PREFIX = {0xc06f: "NVC06F_", 0xc1c0: "NVC1C0_", 0xc1b5: "NVC1B5_"}
+
+
+def methods(path, prefix):
+    """Method offsets a class header defines: a hex define that also has bit-field defines under its name."""
+    hexdefs, fields = {}, set()
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.match(r"#define\s+(%s\w+)\s+\(?0x([0-9A-Fa-f]+)\)?\s*$" % prefix, line)
+        if m:
+            hexdefs[m.group(1)] = int(m.group(2), 16)
+        m = re.match(r"#define\s+(%s\w+)\s+\d+:\d+" % prefix, line)
+        if m:
+            name = m.group(1)
+            for i in range(len(name)):
+                if name[i] == "_":
+                    fields.add(name[:i])
+    return {v: n[len(prefix):] for n, v in hexdefs.items() if n in fields and v % 4 == 0 and v < 0x4000}
+
+
+def main():
+    log, out, tree, smoke = sys.argv[1:5]
+    ev = [json.loads(line) for line in open(log)]
+    text = open(out).read()
+    fails = []
+
+    def check(cond, what):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    end = [e for e in ev if e["ev"] == "end"][-1]
+    viol = [e["what"] for e in ev if e["ev"] == "violation"]
+    check(end["exit"] == 0 and "copy ok" in text and "launch ok" in text,
+          f"the program ran to the end: exit {end['exit']}, output {text.split()!r}")
+    check(not viol, f"no violations of what a Pascal card's driver or GPU accepts ({len(viol)}: {viol[:3]})")
+
+    allocs = [e for e in ev if e["ev"] == "alloc"]
+    want = ["NV01_ROOT_CLIENT", "NV01_DEVICE_0", "NV20_SUBDEVICE_0", "NV01_MEMORY_VIRTUAL", "FERMI_VASPACE_A",
+            "KEPLER_CHANNEL_GROUP_A", "FERMI_CONTEXT_SHARE_A", "NV01_MEMORY_LOCAL_USER", "NV01_MEMORY_SYSTEM",
+            "PASCAL_CHANNEL_GPFIFO_A", "PASCAL_COMPUTE_B", "NV01_MEMORY_SYSTEM", "PASCAL_CHANNEL_GPFIFO_A",
+            "PASCAL_DMA_COPY_B", "NV01_MEMORY_LOCAL_USER", "NV01_MEMORY_LOCAL_USER", "NV01_MEMORY_SYSTEM",
+            "NV01_MEMORY_SYSTEM", "NV01_MEMORY_LOCAL_USER", "NV01_MEMORY_SYSTEM", "NV01_MEMORY_SYSTEM"]
+    got = [a["cls"] for a in allocs]
+    check(got == want, f"the {len(want)} objects, in order, all Pascal classes: {got}")
+    check(all(a["status"] == 0 for a in allocs), "every allocation accepted")
+
+    chans = [e for e in ev if e["ev"] == "alloc_params" and e["cls"] == "PASCAL_CHANNEL_GPFIFO_A"]
+    check(len(chans) == 2 and all(c["hUserdMemory"] == 0 and c["gpFifoEntries"] == 65536 for c in chans),
+          "both channels: the driver's USERD (hUserdMemory 0), 65,536 GPFIFO entries")
+    cs = [e for e in ev if e["ev"] == "alloc_params" and e["cls"] == "FERMI_CONTEXT_SHARE_A"]
+    check(len(cs) == 1 and cs[0]["flags"] == 0, "context share on subcontext 0 (SYNC)")
+
+    ctl = [(e["cmd"], e["on"], e["status"]) for e in ev if e["ev"] == "control"]
+    check([c[:2] for c in ctl] == [(0x00000205, "NV01_ROOT_CLIENT"), (0x2080200a, "NV20_SUBDEVICE_0"),
+                                   (0x2080014a, "NV20_SUBDEVICE_0"), (0xa06c0101, "KEPLER_CHANNEL_GROUP_A")]
+          and all(c[2] == 0 for c in ctl),
+          "controls: GPU id info, perf boost, GID, channel-group schedule; no work submit token: "
+          + ", ".join(f"0x{c[0]:08x}" for c in ctl))
+
+    umaps = [e for e in ev if e["ev"] == "map" and e["of"] == "PASCAL_CHANNEL_GPFIFO_A"]
+    ummaps = [e for e in ev if e["ev"] == "mmap" and e["of"] == "PASCAL_CHANNEL_GPFIFO_A"]
+    check(len(umaps) == 2 and all(m["length"] == 512 and m["status"] == 0 for m in umaps)
+          and sorted(m["inpage"] for m in ummaps) == [0x600, 0xc00],
+          "USERD of both channels mapped (512 bytes), at in-page offsets 0x600 and 0xc00")
+
+    # GPU VAs of the objects, from the DMA maps (same order as the memory allocations)
+    dmas = [e for e in ev if e["ev"] == "map_dma"]
+    mems = [a for a in allocs if a["cls"].startswith("NV01_MEMORY_") and a["cls"] != "NV01_MEMORY_VIRTUAL"]
+    check(len(dmas) == len(mems) and all(d["status"] == 0 and d["of"] == m["cls"] for d, m in zip(dmas, mems)),
+          f"every memory object mapped into the GPU VA space ({len(dmas)})")
+    va = [d["va"] for d in dmas]
+    # ring buffer, two error notifiers, local memory, code arena, init push buffer, then the test's four buffers
+    code_va, src, vram, back, work = va[4], va[6], va[7], va[8], va[9]
+
+    defined = {c: methods(os.path.join(tree, "src/common/sdk/nvidia/inc/class", h), PREFIX[c]) for c, h in CLS.items()}
+    meth = [e for e in ev if e["ev"] == "method"]
+    bad = sorted({(e["cls"], e["m"]) for e in meth if e["m"] not in defined.get(e["cls"], {})})
+    used = sorted({f"{CLS.get(e['cls'], hex(e['cls']))[:-2].upper()}.{defined.get(e['cls'], {}).get(e['m'], hex(e['m']))}"
+                   for e in meth})
+    check(meth and not bad, f"all {len(meth)} methods are defined by NVIDIA's Pascal class headers "
+          f"({len(used)} kinds: {', '.join(used)}){'; undefined: ' + str(bad) if bad else ''}")
+    so = {(e["subch"], e["v"]) for e in meth if e["m"] == 0}
+    check(so == {(1, 0xc1c0), (4, 0xc1b5)}, f"SET_OBJECT: compute on subchannel 1, copy on 4 ({sorted(so)})")
+
+    cps = [e for e in ev if e["ev"] == "copy"]
+    check([(c["src"], c["dst"], c["bytes"], c["lines"], c["launch_dma"]) for c in cps]
+          == [(src, vram, 65536, 1, 0x182), (vram, back, 65536, 1, 0x182)],
+          "two copies of 65,536 bytes: system memory to VRAM and back, pitch layout, non-pipelined")
+
+    la = [e for e in ev if e["ev"] == "launch"]
+    kernel = open(smoke, "rb").read()
+    check(len(la) == 1, "one launch")
+    if la:
+        L = la[0]
+        expect = {"program": code_va, "program_offset": 0, "code_readable": 1, "code0": kernel[:8].hex(),
+                  "grid": [2, 1, 1], "block": [64, 1, 1], "regs": 8, "smem": 0, "barriers": 1, "cb0": work + 0x100,
+                  "cb0_size": 0x150, "cb0_block": [64, 1, 1], "cb0_grid": [2, 1, 1],
+                  "cb0_windows": [0xfe000000, 0xff000000], "param0": work + 0x8000, "param1": 7,
+                  "qmd_version": [2, 1], "release0": 1, "release0_size": 1, "sm_global_caching": 1, "qmd_va": work}
+        diff = {k: (L.get(k), v) for k, v in expect.items() if L.get(k) != v}
+        check(not diff, "the QMD, decoded with NVIDIA's V02_01 fields: program in the code arena at the smoke "
+              "kernel's first bytes, grid 2 x 64, 8 registers, constant bank 0 with block, grid, windows and both "
+              f"parameters, release0 one word{'; differ: ' + str(diff) if diff else ''}")
+    rel = [e for e in ev if e["ev"] == "sem_release"]
+    check(end["releases"] == len(rel) + 1 and len(rel) == 5,
+          f"semaphores: {len(rel)} host releases (two inits, two copies, after the launch) and the QMD's release0")
+    print(f"{len(fails)} failed" if fails else "all checks passed")
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

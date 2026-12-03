@@ -143,3 +143,20 @@ share.
 recorded tensor sizes (`attn_qkv` 10,240 × 2,560, `ssm_out` 2,560 × 6,144); every CUDA file named exists in the fork
 at `2d839da1d` (one wrong guess, a `sampling*.cu`, was replaced by the real source: the on-card sampler is a ggml
 graph from `src/llama-sampler.cpp`). Which kernels run, and their times, need the rig's census (QUEUES LA03).
+
+## 2026-12-03 00:55–01:11: the Pascal driver layer, on a fake driver
+
+**What:** `00-engine/kernels/sm61/nvrm_gp10x.asm`, upstream's Ampere driver layer with the Pascal changes: the 580
+driver's channel parameters, Pascal's classes, no usermode doorbell or submit token (`GPPut` is the kick), the
+driver's own USERD mapped per channel (client USERD is Volta and later, found in NVIDIA's 580 source), GPFIFO entries
+at main level, `SEMAPHOREA`–`D`, subcontext 0, a 16 MiB code arena as `SET_PROGRAM_REGION`, Mesa's GP100 compute
+setup. Details: [driver_gp10x.md](driver_gp10x.md).
+
+**Tests:** `tests/fakerm/check_fakerm.sh`: a fake NVIDIA driver and GPU front end (`fakerm.c`, under `ptrace`,
+compiled against NVIDIA's 580.178.04 headers) runs `tests/fakerm/gp10x_driver_test.asm`: init, a 64 KiB round trip
+through VRAM, one QMD launch with its semaphores. **PASS:** 0 violations, 21 objects in order, 49 methods all defined
+by the Pascal class headers, the QMD decoded by NVIDIA's macros as asked. Six negative controls (the Ampere layer, the
+610 struct, the USERD offset dropped, client USERD, an async subcontext, a wrong copy method) are each refused.
+
+**What did not work at first:** the checker's method list missed `clc1c0.h`'s methods (defined without parentheses);
+two control ids were guessed wrong in the checker (the fake itself takes them from NVIDIA's headers).
