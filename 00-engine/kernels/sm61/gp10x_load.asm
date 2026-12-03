@@ -49,7 +49,9 @@ global gp10x_load_model, g_ld_base
 %define LD_PLACE        24      ; u64: out int32[n_tensors]: card, -1 = host
 %define LD_VA           32      ; u64: out u64[n_tensors]: GPU address on that card (0 on the host)
 %define LD_CARD_BYTES   40      ; u64[16] out: bytes placed on each card
-%define LD_SIZE         168
+%define LD_ONLY         168     ; u32: 0 = load every card; k = load only card k - 1 (the layout is still the whole
+                                ;      model's; the other cards' tensors come back marked -2 and get no VRAM)
+%define LD_SIZE         176
 
 %define MAX_LAYERS      512
 %define MAX_TENSORS     8192                ; gguf_p106.asm's limit
@@ -392,6 +394,38 @@ gp10x_load_model:
     inc     r15d
     jmp     .off
 .placed:
+    ; ---- LD_ONLY: one card only (LA55's layer replay): the others get no bytes, their tensors are marked -2
+    mov     eax, [r12 + LD_ONLY]
+    test    eax, eax
+    jz      .all_cards
+    dec     eax                             ; the card to load
+    xor     ecx, ecx
+.only_c:
+    cmp     ecx, [r12 + LD_NCARDS]
+    jae     .only_t
+    cmp     ecx, eax
+    je      .only_cn
+    mov     qword [r12 + LD_CARD_BYTES + rcx * 8], 0
+.only_cn:
+    inc     ecx
+    jmp     .only_c
+.only_t:
+    xor     ecx, ecx
+    mov     rdx, [r12 + LD_PLACE]
+.only_tl:
+    lea     r10, [rel g_gguf]
+    cmp     ecx, [r10 + GM_NTENSORS]
+    jae     .all_cards
+    mov     r11d, [rdx + rcx * 4]
+    test    r11d, r11d
+    js      .only_tn
+    cmp     r11d, eax
+    je      .only_tn
+    mov     dword [rdx + rcx * 4], -2       ; on a card this call does not load
+.only_tn:
+    inc     ecx
+    jmp     .only_tl
+.all_cards:
     ; ---- per card: its VRAM, its staging buffer (two halves, then two push buffers and the semaphore)
     xor     r14d, r14d                      ; card
 .cards:

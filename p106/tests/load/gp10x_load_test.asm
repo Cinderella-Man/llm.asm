@@ -53,7 +53,7 @@ s_norb:     db " tensors placed, not read back (-n)", 10, 0
 
 section .bss
 alignb 16
-ld:         resb 168
+ld:         resb 176                            ; gp10x_load.asm's LD_SIZE (LD_ONLY 0: every card)
 place:      resd 8192
 vaddr:      resq 8192
 no_rb:      resd 1

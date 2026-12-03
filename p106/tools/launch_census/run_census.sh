@@ -4,7 +4,8 @@
 # the logged calls; one chat request with a short prompt, then the server stopped. Everything else is the preset.
 #   BIN=<engine tree with bin/llama-server> MODEL=<first shard> DRAFT=<MTP draft gguf> SETTINGS=<settings.env>
 #   LOGLIB=<liblaunchlog.so> OUT=<folder> [PORT=8099] [TOKENS=24] [LAUNCH_PARAMS=1: every parameter block]
-#   [ALLOCS=1: every allocation, in $OUT/allocs.tsv] run_census.sh
+#   [ALLOCS=1: every allocation, in $OUT/allocs.tsv] [SNAP_DIR=... SNAP_FIRST=... SNAP_LEN=... SNAP_PEEK=...: one
+#   card's buffers before and after a window of its launches, as launch_log.c says] run_census.sh
 set -u
 : "${BIN:?}" "${MODEL:?}" "${DRAFT:?}" "${SETTINGS:?}" "${LOGLIB:?}" "${OUT:?}"
 PORT=${PORT:-8099}

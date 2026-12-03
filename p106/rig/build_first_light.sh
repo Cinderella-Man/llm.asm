@@ -236,6 +236,8 @@ replay fillh 211 llama-server.124 $e "the half fill" "replay ok" -DK_FILLH
 replay gsig 224 llama-server.51 $e "the gated sigmoid" "replay ok" -DK_GSIG
 replay gsilu 331 llama-server.51 $e "the gated SiLU" "replay ok" -DK_GSILU
 replay clamp 58 llama-server.108 $e "the clamp" "replay ok" -DK_CLAMP
+replay bf16k 184 llama-server.13 $t/gp10x_replay_mmv_test.asm "the BF16 product <128, 4>, the indexer's key projection" \
+    "replay ok"
 cp p106/rig/replays.sh "$kit/replays/"
 python3 -I - "$OGKM/src/common/sdk/nvidia/inc/nvstatuscodes.h" > "$kit/nv_status.tsv" <<'PY'
 import re, sys

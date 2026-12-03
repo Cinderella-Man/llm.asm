@@ -8,7 +8,18 @@
 // cudaMallocManaged, cudaMallocHost, cudaHostAlloc, cudaHostRegister, cudaFree, the driver's cuMemAlloc,
 // cuMemAddressReserve, cuMemCreate and cuMemMap of ggml-cuda's virtual-memory pool): nanoseconds, the card, the
 // call, the address, the bytes, the result, so each region of the census's pointers gets its true base and size (LA54).
-//   LD_PRELOAD=liblaunchlog.so LAUNCH_LOG=<file.tsv> [ALLOC_LOG=<allocs.tsv>] llama-server ...
+// With SNAP_DIR=<folder> it also writes one card's device buffers before and after a window of its launches (LA55's
+// layer replay: the port runs the window's launches on the "before" buffers and must arrive at the "after" ones): the
+// card SNAP_DEV (0), every live cudaMalloc / cuMemAlloc buffer and cuMemMap'd range on it up to SNAP_MAX bytes (1 GiB:
+// the weights stay out, the port loads them from the file); the window starts at the SNAP_FIRST launch on that card,
+// "<name part>@<gx>,<gy>,<gz>#<n>" (the n-th launch whose name holds the part, with that grid), and spans SNAP_LEN
+// launches on it. Before each launch of the window whose name holds one of the comma-separated SNAP_PEEK parts it also
+// writes the SNAP_PEEK_BYTES (8,192) bytes its first pointer parameter points at (the router's logits, which cuBLAS
+// writes outside the census). SNAP_DIR/index.tsv lists every file: what, the launch's line in the launch log (from 1),
+// the address, the bytes, the file name. The device is synchronized for each dump, so the run is slower there; what it
+// computes is unchanged.
+//   LD_PRELOAD=liblaunchlog.so LAUNCH_LOG=<file.tsv> [ALLOC_LOG=<allocs.tsv>] [SNAP_DIR=... SNAP_FIRST=...
+//   SNAP_LEN=...] llama-server ...
 #define _GNU_SOURCE
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -23,6 +34,7 @@
 static FILE * out;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t t0;
+static uint64_t nlines;         // launch records written: the last one's line in the launch log
 
 static uint64_t now(void) {
     struct timespec ts;
@@ -93,7 +105,198 @@ static void record(int dev, const char * kind, const char * name, unsigned gx, u
         fprintf(out, "%llu\t%d\t%s\t%s\t%u,%u,%u\t%u,%u,%u\t%zu\t%p\t%s\n", (unsigned long long) (now() - t0), dev,
                 kind, name ? name : "?", gx, gy, gz, bx, by, bz, smem, stream, params ? params : "");
     }
+    nlines++;
     pthread_mutex_unlock(&mu);
+}
+
+// ---- the layer snapshot (SNAP_DIR) ----
+struct buf { uint64_t a, n; int dev; };
+static struct buf bufs[16384];
+static int nbufs;
+static int snap_on = -1, snap_dev, snap_n, snap_len, snap_seen, snap_left = -1, snap_peek_bytes = 8192;
+static unsigned snap_g[3];
+static uint64_t snap_max = 1ull << 30;
+static char snap_part[256], snap_peek[512];
+static const char * snap_dir;
+
+static int cur_device(void) {
+    static cudaError_t (*get_device)(int *);
+    if (!get_device) {
+        get_device = dlsym(RTLD_NEXT, "cudaGetDevice");
+    }
+    int d = -1;
+    if (get_device) {
+        get_device(&d);
+    }
+    return d;
+}
+
+static void track(uint64_t a, uint64_t n, int add) {
+    if (!a) {
+        return;
+    }
+    int dev = add ? cur_device() : -1;
+    pthread_mutex_lock(&mu);
+    if (add && nbufs < (int) (sizeof(bufs) / sizeof(bufs[0]))) {
+        bufs[nbufs++] = (struct buf) { a, n, dev };
+    } else if (!add) {
+        for (int i = 0; i < nbufs; i++) {
+            if (bufs[i].a == a) {
+                bufs[i] = bufs[--nbufs];
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&mu);
+}
+
+static void snap_init(void) {
+    snap_dir = getenv("SNAP_DIR");
+    const char * f = getenv("SNAP_FIRST");
+    snap_on = snap_dir && f;
+    if (!snap_on) {
+        return;
+    }
+    const char * e;
+    snap_dev = (e = getenv("SNAP_DEV")) ? atoi(e) : 0;
+    snap_len = (e = getenv("SNAP_LEN")) ? atoi(e) : 1;
+    if ((e = getenv("SNAP_MAX"))) {
+        snap_max = strtoull(e, NULL, 0);
+    }
+    if ((e = getenv("SNAP_PEEK_BYTES"))) {
+        snap_peek_bytes = atoi(e);
+    }
+    snprintf(snap_peek, sizeof(snap_peek), "%s", (e = getenv("SNAP_PEEK")) ? e : "");
+    const char * at = strchr(f, '@');
+    const char * hash = strchr(f, '#');
+    if (!at || !hash || hash < at || (size_t) (at - f) >= sizeof(snap_part)) {
+        snap_on = 0;
+        return;
+    }
+    memcpy(snap_part, f, at - f);
+    snap_part[at - f] = 0;
+    if (sscanf(at + 1, "%u,%u,%u", &snap_g[0], &snap_g[1], &snap_g[2]) != 3) {
+        snap_on = 0;
+        return;
+    }
+    snap_n = atoi(hash + 1);
+}
+
+// one device range into SNAP_DIR/<file>, through the runtime's own cudaMemcpy (not the logged one)
+static void snap_write(const char * what, uint64_t line, uint64_t a, uint64_t n) {
+    static cudaError_t (*copy)(void *, const void *, size_t, enum cudaMemcpyKind);
+    static unsigned char * stage;
+    const size_t chunk = 16u << 20;
+    if (!copy) {
+        copy = dlsym(RTLD_NEXT, "cudaMemcpy");
+    }
+    if (!stage) {
+        stage = malloc(chunk);
+    }
+    if (!copy || !stage) {
+        return;
+    }
+    char name[160], path[1024];
+    snprintf(name, sizeof(name), "%s_%llu_%llx.bin", what, (unsigned long long) line, (unsigned long long) a);
+    snprintf(path, sizeof(path), "%s/%s", snap_dir, name);
+    FILE * fo = fopen(path, "wb");
+    if (!fo) {
+        return;
+    }
+    int ok = 1;
+    for (uint64_t o = 0; o < n && ok; o += chunk) {
+        size_t m = n - o < chunk ? (size_t) (n - o) : chunk;
+        ok = copy(stage, (const void *) (uintptr_t) (a + o), m, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             fwrite(stage, 1, m, fo) == m;
+    }
+    fclose(fo);
+    snprintf(path, sizeof(path), "%s/index.tsv", snap_dir);
+    FILE * fi = fopen(path, "a");
+    if (fi) {
+        fprintf(fi, "%s\t%llu\t%#llx\t%llu\t%s\t%s\n", what, (unsigned long long) line, (unsigned long long) a,
+                (unsigned long long) n, name, ok ? "ok" : "copy failed");
+        fclose(fi);
+    }
+}
+
+static void snap_sync(void) {
+    static cudaError_t (*sync)(void);
+    if (!sync) {
+        sync = dlsym(RTLD_NEXT, "cudaDeviceSynchronize");
+    }
+    if (sync) {
+        sync();
+    }
+}
+
+// every buffer of the card, as the window starts or ends
+static void snap_all(const char * what, uint64_t line) {
+    static struct buf mine[16384];
+    int k = 0;
+    snap_sync();
+    pthread_mutex_lock(&mu);
+    for (int i = 0; i < nbufs; i++) {
+        if (bufs[i].dev == snap_dev && bufs[i].n <= snap_max) {
+            mine[k++] = bufs[i];
+        }
+    }
+    pthread_mutex_unlock(&mu);
+    for (int i = 0; i < k; i++) {
+        snap_write(what, line, mine[i].a, mine[i].n);
+    }
+}
+
+static int has_part(const char * name, const char * list) {
+    char one[128];
+    while (*list) {
+        size_t m = strcspn(list, ",");
+        if (m && m < sizeof(one)) {
+            memcpy(one, list, m);
+            one[m] = 0;
+            if (strstr(name, one)) {
+                return 1;
+            }
+        }
+        list += m + (list[m] == ',');
+    }
+    return 0;
+}
+
+// before a launch on the card: does the window start here, and does this launch's input need a peek
+static void snap_before(int dev, const char * name, dim3 g, void ** args) {
+    if (snap_on < 0) {
+        snap_init();
+    }
+    if (!snap_on || dev != snap_dev || !name) {
+        return;
+    }
+    uint64_t line;
+    pthread_mutex_lock(&mu);
+    line = nlines;
+    pthread_mutex_unlock(&mu);
+    if (snap_left < 0 && strstr(name, snap_part) && g.x == snap_g[0] && g.y == snap_g[1] && g.z == snap_g[2] &&
+        ++snap_seen == snap_n) {
+        snap_all("before", line);
+        snap_left = snap_len;
+    }
+    if (snap_left > 0 && snap_peek[0] && has_part(name, snap_peek) && args && args[0]) {
+        snap_sync();
+        snap_write("peek", line, (uint64_t) (uintptr_t) *(void **) args[0], (uint64_t) snap_peek_bytes);
+    }
+}
+
+// after it: does the window end here
+static void snap_after(int dev) {
+    if (!snap_on || dev != snap_dev || snap_left <= 0) {
+        return;
+    }
+    if (--snap_left == 0) {
+        uint64_t line;
+        pthread_mutex_lock(&mu);
+        line = nlines;
+        pthread_mutex_unlock(&mu);
+        snap_all("after", line);
+    }
 }
 
 static FILE * aout;
@@ -133,6 +336,9 @@ cudaError_t cudaMalloc(void ** p, size_t n) {
     REAL("cudaMalloc", cudaError_t, (void **, size_t));
     cudaError_t r = real(p, n);
     alloc_record("cudaMalloc", r == cudaSuccess ? (uint64_t) (uintptr_t) *p : 0, n, r);
+    if (r == cudaSuccess) {
+        track((uint64_t) (uintptr_t) *p, n, 1);
+    }
     return r;
 }
 
@@ -169,6 +375,7 @@ cudaError_t cudaFree(void * p) {
     cudaError_t r = real(p);
     if (p) {
         alloc_record("cudaFree", (uint64_t) (uintptr_t) p, 0, r);
+        track((uint64_t) (uintptr_t) p, 0, 0);
     }
     return r;
 }
@@ -177,6 +384,9 @@ CUresult cuMemAlloc_v2(CUdeviceptr * p, size_t n) {
     REAL("cuMemAlloc_v2", CUresult, (CUdeviceptr *, size_t));
     CUresult r = real(p, n);
     alloc_record("cuMemAlloc", r == CUDA_SUCCESS ? (uint64_t) *p : 0, n, r);
+    if (r == CUDA_SUCCESS) {
+        track((uint64_t) *p, n, 1);
+    }
     return r;
 }
 
@@ -199,6 +409,9 @@ CUresult cuMemMap(CUdeviceptr p, size_t n, size_t offset, CUmemGenericAllocation
     REAL("cuMemMap", CUresult, (CUdeviceptr, size_t, size_t, CUmemGenericAllocationHandle, unsigned long long));
     CUresult r = real(p, n, offset, h, f);
     alloc_record("cuMemMap", (uint64_t) p, n, r);
+    if (r == CUDA_SUCCESS) {
+        track((uint64_t) p, n, 1);
+    }
     return r;
 }
 
@@ -229,6 +442,27 @@ static void copy_record(const char * call, uint64_t dst, uint64_t bytes, int res
     pthread_mutex_unlock(&mu);
 }
 
+// a 2-D copy: the same columns, then the destination's and the source's pitch, the width and the height in bytes
+// and rows (layer_list.py replays it row by row)
+static void copy_record2(const char * call, uint64_t dst, uint64_t bytes, int result, uint64_t src, long kind,
+                         size_t dp, size_t sp, size_t w, size_t h) {
+    if (want_alloc < 0) {
+        alloc_record("start", 0, 0, 0);
+    }
+    if (!want_alloc || !aout) {
+        return;
+    }
+    int dev = cur_device();
+    pthread_mutex_lock(&mu);
+    if (!t0) {
+        t0 = now();
+    }
+    fprintf(aout, "%llu\t%d\t%s\t%#llx\t%llu\t%d\t%#llx\t%ld\t%zu\t%zu\t%zu\t%zu\n", (unsigned long long) (now() - t0),
+            dev, call, (unsigned long long) dst, (unsigned long long) bytes, result, (unsigned long long) src, kind, dp,
+            sp, w, h);
+    pthread_mutex_unlock(&mu);
+}
+
 cudaError_t cudaMemcpyAsync(void * dst, const void * src, size_t n, enum cudaMemcpyKind k, cudaStream_t s) {
     REAL("cudaMemcpyAsync", cudaError_t, (void *, const void *, size_t, enum cudaMemcpyKind, cudaStream_t));
     cudaError_t r = real(dst, src, n, k, s);
@@ -248,7 +482,8 @@ cudaError_t cudaMemcpy2DAsync(void * dst, size_t dp, const void * src, size_t sp
     REAL("cudaMemcpy2DAsync", cudaError_t, (void *, size_t, const void *, size_t, size_t, size_t, enum cudaMemcpyKind,
                                             cudaStream_t));
     cudaError_t r = real(dst, dp, src, sp, w, h, k, s);
-    copy_record("cudaMemcpy2DAsync", (uint64_t) (uintptr_t) dst, (uint64_t) w * h, r, (uint64_t) (uintptr_t) src, (long) k);
+    copy_record2("cudaMemcpy2DAsync", (uint64_t) (uintptr_t) dst, (uint64_t) w * h, r, (uint64_t) (uintptr_t) src, (long) k,
+                 dp, sp, w, h);
     return r;
 }
 
@@ -311,7 +546,10 @@ cudaError_t cudaLaunchKernel(const void * func, dim3 g, dim3 b, void ** args, si
         get_device(&dev);
     }
     record(dev, "rt", name, g.x, g.y, g.z, b.x, b.y, b.z, smem, s, params);
-    return real(func, g, b, args, smem, s);
+    snap_before(dev, name, g, args);
+    cudaError_t r = real(func, g, b, args, smem, s);
+    snap_after(dev);
+    return r;
 }
 
 static int driver_device(void) {

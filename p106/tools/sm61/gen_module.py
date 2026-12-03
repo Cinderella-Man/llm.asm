@@ -2,7 +2,10 @@
 """A NASM module image of one sm_61 cubin: its kernels as imported source, their launch needs, its global data,
 constant banks and relocations, in the layout gp10x_module.asm loads (p106/docs/module_loader.md).
 
-  gen_module.py <cubin> <imported .asm (import_cubin.py's output)> <symbol> <out.asm>
+  gen_module.py <cubin> <imported .asm (import_cubin.py's output)> <symbol> <out.asm> [--only <names file>]
+
+--only keeps just the kernels named in the file (one mangled name a line, exact or with the build's hashes taken
+out as census_table.norm does), so a program that launches a few kernels of many cubins fits the 16 MiB code arena.
 
 The image (all offsets from the image's start, 64-bit unless said):
   header   magic 'M61S' (u32), kernels (u32), relocations (u32), 0 (u32);
@@ -36,6 +39,13 @@ def db(data, indent="    "):
 
 def main():
     cubin, imported, sym, dst = sys.argv[1:5]
+    only = None
+    if "--only" in sys.argv:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../launch_census"))
+        from census_table import norm
+        want = {ln.strip() for ln in open(sys.argv[sys.argv.index("--only") + 1], encoding="utf-8") if ln.strip()}
+        want |= {norm(n) for n in want}
+        only = lambda n: n in want or norm(n) in want  # noqa: E731
     mod, kernels = kernel_meta.extract(cubin)
     src = open(imported, encoding="utf-8").read()
     # the imported functions, in order: '; ---- <name>' then 'sm61_fn<n>:' ... '%undef S61_KBASE'
@@ -45,7 +55,10 @@ def main():
         name = b.split("\n", 1)[0].strip()
         body = "; ---- " + b
         body = body.replace("sm61_fn", f"{sym}_fn")
-        funcs.append((name, body))
+        if only is None or only(name):
+            funcs.append((name, body))
+    if only is not None and not funcs:
+        sys.exit("--only: none of the named kernels is in this cubin")
     names = [n for n, _ in funcs]
     missing = [n for n in names if n not in kernels]
     if missing:

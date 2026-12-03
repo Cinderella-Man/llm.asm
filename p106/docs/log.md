@@ -1112,3 +1112,21 @@ half fills, the gated sigmoid and SiLU, the clamp.
 **Found:** all agree with the CPU, bit for bit except the gated ones (within 1e-5). 34 instances, 2,011 launches.
 
 **Tests:** on rig 2 every test **PASS** twice, every negative control refused; no new kernel-log error.
+
+## 2026-12-03 13:28–13:54: a whole layer of Flash-Next on the port, byte for byte Miner Llama's
+
+**What:**
+- `launch_log.c` snapshots one card's buffers before and after a window of launches (`SNAP_DIR`, `SNAP_FIRST`,
+  `SNAP_LEN`, `SNAP_PEEK`).
+- `layer_list.py` turns the window into the port's launch list.
+- `gen_module.py --only` builds modules of just the kernels needed.
+- `gp10x_load.asm` can load one card (`LD_ONLY`).
+- `gp10x_layer_test.asm` replays the list and compares every buffer; `rig/build_layer.sh` builds it.
+
+**Found:** census run r5 on rig 1 snapshotted layer 0 of the first 4-token verify pass on card 0 (87 launches). On rig
+1 the port's replay first differed in one buffer: four `cudaMemcpy2DAsync` copies of a convolution tap had been
+replayed as flat copies. Replayed row by row, all 11 buffers (633.6 MiB) are byte for byte Miner Llama's. The logger
+now records a 2-D copy's pitches. 50 of the pass's 87 kernel instances checked, 2,280 of its 2,690 launches.
+
+**Tests:** on rig 1 the layer replay **PASS** (every buffer the same), after three runs that showed and narrowed the
+copy problem; no kernel-log error; the census run's server answered normally.

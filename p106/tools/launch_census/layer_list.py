@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""The window of a snapshot census (launch_log.c with SNAP_DIR) as the port's launch list (LA55's layer replay): every
+launch on the snapshot's card between its "before" and "after" dumps, in order, with its kernel, grid, block, shared
+memory and parameter block, every pointer in the block resolved to one of the dumped buffers (or the card's weights,
+which the port loads from the file at Miner Llama's offsets) and an offset in it; the copies and fills on the card in
+the same span, in their place; and before each launch with a peek (SNAP_PEEK: bytes cuBLAS wrote outside the census)
+the load of those bytes. Writes a NASM include the port's gp10x_layer_test.asm reads, and per cubin the kernels it
+needs (for gen_module.py --only).
+
+  layer_list.py <launches.tsv> <allocs.tsv> <kernel_named.tsv> <snap dir> --cubins <dir> --out <dir> [--card 0]
+                [--max-bytes 1073741824] [--copy2d <dpitch>,<spitch>,<width>,<height>]
+
+A 2-D copy (cudaMemcpy2DAsync) is replayed row by row with the pitches, width and height the logger recorded after
+its usual columns; a log from before the logger recorded them needs --copy2d, which gives them for every 2-D copy of
+the window (the replay's comparison then shows whether they were right).
+
+A pointer is relocated as census_replay.py does it: every pointer-typed parameter, and inside struct parameters each
+8-byte-aligned word that lands in a buffer. A pointer-typed parameter outside every buffer (and not 0), a host-to-card
+copy inside the window (its bytes are not in the snapshot) or a kernel no cubin holds is reported, and the tool
+exits 1.
+"""
+import bisect
+import collections
+import os
+import re
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../sm61"))
+from census_params import fields  # noqa: E402
+from census_table import norm  # noqa: E402
+from elf_text import sections  # noqa: E402
+
+USER_LO, USER_HI = 0x100000000, 0x800000000000
+
+
+def main():
+    log, alog, table, snap = sys.argv[1:5]
+    a = sys.argv[5:]
+    cdir = a[a.index("--cubins") + 1]
+    out = a[a.index("--out") + 1]
+    card = int(a[a.index("--card") + 1]) if "--card" in a else 0
+    maxb = int(a[a.index("--max-bytes") + 1]) if "--max-bytes" in a else 1 << 30
+    c2d = [int(x) for x in a[a.index("--copy2d") + 1].split(",")] if "--copy2d" in a else None
+    os.makedirs(out, exist_ok=True)
+    # the snapshot's files
+    before, after, peeks = {}, {}, {}
+    lines = []
+    for ln in open(os.path.join(snap, "index.tsv"), encoding="utf-8"):
+        f = ln.rstrip("\n").split("\t")
+        what, line, addr, n, name, ok = f[0], int(f[1]), int(f[2], 16), int(f[3]), f[4], f[5]
+        if ok != "ok":
+            raise SystemExit(f"{name}: {ok}")
+        lines.append((what, line))
+        if what == "before":
+            before[addr] = (n, name)
+        elif what == "after":
+            after[addr] = (n, name)
+        elif what == "peek":
+            peeks[line] = (addr, n, name)
+    first = min(line for w, line in lines if w == "before")
+    last = max(line for w, line in lines if w == "after")
+    if set(before) != set(after) or any(before[k][0] != after[k][0] for k in before):
+        raise SystemExit("the before and after dumps are not the same buffers")
+    regs = sorted((addr, n) for addr, (n, _) in before.items())
+    starts = [r[0] for r in regs]
+    # the card's weights: its largest allocation over the snapshot's limit
+    wbase, wsize = 0, 0
+    for ln in open(alog, encoding="utf-8"):
+        f = ln.rstrip("\n").split("\t")
+        if len(f) >= 6 and f[2] in ("cudaMalloc", "cuMemAlloc") and f[5] == "0" and int(f[1]) == card \
+                and int(f[4]) > maxb and int(f[4]) > wsize:
+            wbase, wsize = int(f[3], 16), int(f[4])
+
+    def where(v):
+        j = bisect.bisect_right(starts, v) - 1
+        if j >= 0 and v < regs[j][0] + regs[j][1]:
+            return j, v - regs[j][0]
+        if wbase <= v < wbase + wsize:
+            return -1, v - wbase
+        return None
+
+    kern = {}
+    for ln in open(table, encoding="utf-8", errors="replace"):
+        f = ln.rstrip("\n").split("\t")
+        if len(f) >= 4:
+            kern.setdefault(norm(f[1]), fields(f[3]))
+    # the window's launches on the card (line numbers from 1)
+    ops, bad = [], []
+    t_first = t_last = None
+    for i, ln in enumerate(open(log, encoding="utf-8", errors="replace"), 1):
+        if i < first:
+            continue
+        if i > last:
+            break
+        f = ln.rstrip("\n").split("\t")
+        if len(f) < 9 or int(f[1]) != card:
+            continue
+        t = int(f[0])
+        t_first = t if t_first is None else t_first
+        t_last = t
+        raw, name = bytes.fromhex(f[8]), f[3]
+        rel, blank = [], bytearray(raw)
+        for fname, ty, o, sz in kern.get(norm(name), []):
+            if "*" in ty and sz == 8:
+                cands, typed = [o], True
+            elif sz >= 8 and not re.match(r"(const )?(unsigned |signed )?(int|long|float|double|short|char|bool|"
+                                          r"size_t|uint\d+_t|int\d+_t)$", ty):
+                cands, typed = range((o + 7) // 8 * 8, o + sz - 7, 8), False
+            else:
+                cands, typed = [], False
+            for w in cands:
+                if w + 8 > len(raw):
+                    continue
+                v = struct.unpack("<Q", raw[w:w + 8])[0]
+                if not v or not (typed or (USER_LO <= v < USER_HI and v & 3 == 0)):
+                    continue
+                hit = where(v)
+                if hit is None:
+                    if typed:
+                        bad.append(f"line {i} {name[:60]} parameter {fname} at {w}: {v:#x} in no buffer")
+                    continue
+                rel.append((w, hit[0], hit[1]))
+                blank[w:w + 8] = bytes(8)
+        if norm(name) not in kern:
+            bad.append(f"line {i}: {name[:80]} has no parameter layout")
+        if i in peeks:
+            paddr, pn, pname = peeks[i]
+            hit = where(paddr)
+            if hit is None:
+                bad.append(f"peek at line {i}: {paddr:#x} in no buffer")
+            else:
+                ops.append((t - 1, "peek", (hit[0], hit[1], pn, pname)))
+        gx, gy, gz = (int(x) for x in f[4].split(","))
+        bx, by, bz = (int(x) for x in f[5].split(","))
+        ops.append((t, "launch", (i, name, (gx, gy, gz), (bx, by, bz), int(f[6]), bytes(blank), rel)))
+    # the copies and fills in the window that touch the card's buffers
+    for ln in open(alog, encoding="utf-8"):
+        f = ln.rstrip("\n").split("\t")
+        if len(f) < 8 or not (f[2].startswith("cudaMemcpy") or f[2].startswith("cudaMemset")):
+            continue
+        t = int(f[0])
+        if not (t_first < t < t_last):
+            continue
+        dst, n = int(f[3], 16), int(f[4])
+        d = where(dst)
+        if f[2].startswith("cudaMemset"):
+            if d is not None:
+                ops.append((t, "fill", (d[0], d[1], n, int(f[7]) & 0xff)))
+            continue
+        s = where(int(f[6], 16))
+        if d is None:
+            continue                                    # out of the card: changes none of its buffers
+        if s is None:
+            bad.append(f"copy at {t}: {n} bytes from {int(f[6], 16):#x} (not a buffer of the card) into the card")
+            continue
+        if f[2] == "cudaMemcpy2DAsync":
+            pw = [int(x) for x in f[8:12]] if len(f) >= 12 else c2d
+            if pw is None:
+                bad.append(f"2-D copy at {t}: the log has no pitches (give --copy2d)")
+                continue
+            dp, sp, w, h = pw
+            if w * h != n:
+                bad.append(f"2-D copy at {t}: {w} x {h} is not its {n} bytes")
+                continue
+            ops.append((t, "copy2d", (d[0], d[1], s[0], s[1], n, dp, sp, w, h)))
+            continue
+        ops.append((t, "copy", (d[0], d[1], s[0], s[1], n)))
+    ops.sort(key=lambda o: o[0])
+    # the kernels per cubin
+    where_k = {}
+    for fn in sorted(os.listdir(cdir)):
+        if fn.endswith(".sm_61.cubin"):
+            for n, _ in sections(open(os.path.join(cdir, fn), "rb").read()):
+                if n.startswith(".text."):
+                    where_k.setdefault(norm(n[6:]), (fn[: -len(".sm_61.cubin")], n[6:]))
+    kidx, kerns, mods = {}, [], []
+    for _, kind, x in ops:
+        if kind != "launch":
+            continue
+        k = norm(x[1])
+        if k in kidx:
+            continue
+        if k not in where_k:
+            bad.append(f"no cubin holds {x[1][:80]}")
+            kidx[k] = -1
+            continue
+        cub, exact = where_k[k]
+        if cub not in mods:
+            mods.append(cub)
+        kidx[k] = len(kerns)
+        kerns.append((mods.index(cub), exact))
+    for m, cub in enumerate(mods):
+        with open(os.path.join(out, f"kernels_{cub}.txt"), "w", encoding="utf-8") as fo:
+            fo.write("\n".join(e for mi, e in kerns if mi == m) + "\n")
+    with open(os.path.join(out, "modules.txt"), "w", encoding="utf-8") as fo:
+        fo.write("\n".join(mods) + "\n")
+    # the include
+    L = ["; the layer replay's list: GENERATED by p106/tools/launch_census/layer_list.py, do not edit",
+         f"; snapshot {os.path.basename(os.path.normpath(snap))}, card {card}, launch log lines {first} to {last}",
+         f"%define LL_NREG {len(regs)}", f"%define LL_NMOD {len(mods)}", f"%define LL_NKERN {len(kerns)}",
+         f"%define LL_NOPS {len(ops)}", f"%define LL_WBYTES {wsize}"]
+    L += [f"extern llmod_{m}" for m in range(len(mods))]
+    L += ["section .rodata", "align 8", "ll_mods:"] + [f"    dq llmod_{m}   ; {c}" for m, c in enumerate(mods)]
+    L.append("ll_kern:                                ; module, name")
+    for i, (m, e) in enumerate(kerns):
+        L.append(f"    dq {m}, ll_kname{i}")
+    L.append("ll_reg:                                 ; bytes, the before and after files, the census address")
+    for j, (addr, n) in enumerate(regs):
+        L.append(f"    dq {n}, ll_rb{j}, ll_ra{j}, {addr:#x}")
+    L.append("ll_ops:                                 ; 64 bytes each")
+    blobs, rels, nrel = [], [], 0
+    counts = collections.Counter()
+    for o, (_, kind, x) in enumerate(ops):
+        counts[kind] += 1
+        if kind == "launch":
+            line, name, g, b, smem, blob, rel = x
+            L.append(f"    dd 0, {kidx[norm(name)]}, {g[0]}, {g[1]}, {g[2]}, {b[0]}, {b[1]}, {b[2]}, {smem}, {len(blob)}, "
+                     f"{len(rel)}, {line}   ; {re.sub(r'^_Z[N]?[0-9]+', '', name)[:48]}")
+            L.append(f"    dq ll_blob{o}, ll_rel{o}")
+            blobs.append((o, blob))
+            rels.append((o, rel))
+            nrel += len(rel)
+        elif kind == "copy":
+            dr, dd, sr, sd, n = x
+            L.append(f"    dd 1, 0, {dr}, {sr}, 0, 0, 0, 0")
+            L.append(f"    dq {dd}, {sd}, {n}, 0")
+        elif kind == "copy2d":
+            dr, dd, sr, sd, n, dp, sp, w, h = x
+            L.append(f"    dd 4, 0, {dr}, {sr}, {w}, {h}, {sp}, {dp}")
+            L.append(f"    dq {dd}, {sd}, {n}, 0")
+        elif kind == "fill":
+            dr, dd, n, v = x
+            L.append(f"    dd 3, {v}, {dr}, 0, 0, 0, 0, 0")
+            L.append(f"    dq {dd}, 0, {n}, 0")
+        else:
+            dr, dd, n, pname = x
+            L.append(f"    dd 2, 0, {dr}, 0, 0, 0, 0, 0")
+            L.append(f"    dq {dd}, ll_peek{o}, {n}, 0")
+    L.append("align 8")
+    for o, rel in rels:
+        L.append(f"ll_rel{o}:")
+        L += [f"    dd {w}, {r}" + "\n" + f"    dq {d}" for w, r, d in rel]
+    for o, blob in blobs:
+        L += ["align 8", f"ll_blob{o}:"]
+        for k in range(0, len(blob), 24):
+            L.append("    db " + ", ".join(f"0x{c:02x}" for c in blob[k:k + 24]))
+    for i, (m, e) in enumerate(kerns):
+        L.append(f'll_kname{i}: db "{e}", 0')
+    for j, (addr, n) in enumerate(regs):
+        L.append(f'll_rb{j}: db "{before[addr][1]}", 0')
+        L.append(f'll_ra{j}: db "{after[addr][1]}", 0')
+    for o, (_, kind, x) in enumerate(ops):
+        if kind == "peek":
+            L.append(f'll_peek{o}: db "{x[3]}", 0')
+    with open(os.path.join(out, "layer_list.inc"), "w", encoding="utf-8") as fo:
+        fo.write("\n".join(L) + "\n")
+    print(f"window: launch log lines {first} to {last} on card {card}: {counts['launch']} launches, {counts['copy']} "
+          f"copies, {counts['copy2d']} 2-D copies, {counts['fill']} fills, {counts['peek']} peeks; {nrel} pointers relocated; {len(regs)} buffers "
+          f"({sum(n for _, n in regs) / 2 ** 20:.1f} MiB), weights {wsize / 2 ** 20:.1f} MiB at {wbase:#x}; "
+          f"{len(kerns)} kernels from {len(mods)} cubins: {' '.join(mods)}")
+    for b in bad:
+        print("  problem:", b)
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

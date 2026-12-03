@@ -176,7 +176,13 @@ kernel. With the router's top-k (`topk_moe_cuda<512>`: the softmax over 512 expe
 shared expert's gate (`mul_mat_vec_f`, an F32 row times each token) 27 instances, 1,884 launches (248 of card 0's
 342). The tests from here on share their steps through `tests/fakerm/replay_common.inc`. The router's own F32 product (`ffn_gate_inp`, 2,560 × 512, for 4 tokens) is not in the census: on compute 6.1 Miner Llama sends an F32 product of more than 3 tokens to cuBLAS, whose launches do not pass through the logged calls ([first_light.md](first_light.md); QUEUES LA56). With
 seven small element-wise kernels (the float-to-int and half-to-float copies, the float and half fills, the gated
-sigmoid and SiLU, the clamp; `gp10x_replay_elem_test.asm`) 34 instances, 2,011 launches (265 of card 0's 342). `replay_block.py` makes any launch of
+sigmoid and SiLU, the clamp; `gp10x_replay_elem_test.asm`) 34 instances, 2,011 launches (265 of card 0's 342).
+
+**A whole layer replayed against Miner Llama's own buffers (13:53, rig 1, [layer_replay.md](layer_replay.md)):** a
+census run with the logger's snapshot (`SNAP_DIR`) recorded card 0's buffers before and after the first 4-token verify
+pass's layer 0. The port ran the layer's 87 launches and copies on the "before" buffers, and every one of the 11 buffers
+(633.6 MiB) came out byte for byte as Miner Llama's "after" buffers. With it, 50 of the pass's 87 kernel instances are
+checked, covering 2,280 of its 2,690 launches (311 of card 0's 342). `replay_block.py` makes any launch of
 the table into the include such a test reads.
 
 Card 8 has the same kinds plus the MTP draft model's own weights (`mul_mat_q<8>`, Q8_0) and compute buffer, and a
