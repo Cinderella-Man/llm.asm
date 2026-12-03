@@ -54,6 +54,7 @@ check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-se
                                              FILL_CUBIN="$CUBINS/llama-server.124.sm_61.cubin" \
                                              p106/tests/fakerm/check_fakerm.sh
 check loader           "OGKM GGUFPY"         p106/tests/load/check_load.sh
+check kernel_tests     "OGKM CUBINS"         p106/tests/fakerm/check_kernel_tests.sh
 check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
 check hazards          "LISTINGS"            hazards
 check dual             "LISTINGS"            p106/tests/check_dual.sh

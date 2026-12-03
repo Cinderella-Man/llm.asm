@@ -120,9 +120,13 @@ if [ -n "${FAKERM:-}" ]; then
     OK_RC=3 run "a compiled kernel with real data: fill_kernel<float> (dry run: launched, output not checked)" "was not written" ./gp10x_fill_test
     OK_RC=3 run "a compiled arithmetic kernel on real inputs: relu_sqr (dry run: launched, output not checked)" \
         "was not written" ./gp10x_unary_test
+    OK_RC=3 run "a compiled kernel with a 4-D index: scale_f32 (dry run: launched, output not checked)" \
+        "was not written" ./gp10x_scale_test
 else
     run "a compiled kernel with real data: fill_kernel<float>, 65,536 values read back" "output ok" ./gp10x_fill_test
     run "a compiled arithmetic kernel on real inputs: relu_sqr, 65,536 values against the CPU" "output ok" ./gp10x_unary_test
+    run "a compiled kernel with a 4-D index: scale_f32 into padded rows, every value where the CPU puts it" "output ok" \
+        ./gp10x_scale_test
 fi
 # LA23: fixed latencies by correctness, then variable-latency instructions by the clock (one thread each). The load
 # chains run last: each load reads a word holding its own address, so none can fault, but if one did it ends the run

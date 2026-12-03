@@ -660,3 +660,16 @@ tonight's parameter table gives them (x at 0x140, dst at 0x148, k at 0x150). Kit
 **Tests:** on the fake driver: 1 launch, 3 copies, 0 violations, "its output was not written" (exit 3, as a dry run
 must); the kit check passes with it. **PASS.** On a card it is the first check that one of Miner Llama's kernels
 computes what the CPU computes.
+
+## 2026-12-03 05:43–05:48: a compiled kernel with a 4-D index on real inputs, in the kit; its check self-tested
+
+**What:** `tests/fakerm/gp10x_scale_test.asm`: Miner Llama's `scale_f32<float>` (cubin 34) over a 64 × 6 × 5 × 34
+tensor written into rows padded to 72 floats, through its three fast-division constants (computed as ggml's
+`init_fastdiv_values` does) and six strides; every value checked where the CPU puts it, the padding checked untouched.
+Kit step 4c. A `-DSELFTEST` build emulates the kernel on the CPU from its own parameter block, so the reference, the
+constants and the check run on the fake driver too (`tests/fakerm/check_kernel_tests.sh`, in `check_all.sh`).
+
+**Tests:** the self-test build passes (65,280 values where the CPU puts them, padding untouched); one value off by its
+last bit is reported; the dry run launches once with no violation. **PASS.** **What did not work at first:** the
+first dimensions were powers of two, whose fast-division multipliers are trivial (1), so they would not have tested
+the constants; the tensor is 64 × 6 × 5 × 34 now.

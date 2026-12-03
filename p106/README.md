@@ -87,9 +87,9 @@ reports what fails in plain terms.
 OGKM=... GGUFPY=... CUBINS=... LISTINGS=... LLAMA_SRC=... LLAMA_TREE=... p106/tests/check_all.sh
 ```
 
-Twenty-five checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
+Twenty-six checks, about fifteen minutes on the build host (2026-12-03: all pass): host ISA, the host code on the Celeron,
 the importer, the launch layer, the layer split, the n-gram rows, the sampler draws, `expf`, the speculative step, the tokenizer's text split and merges, the micro-batch taper, the host-cost benchmark, the table-read benchmark, the timing kernels, the launch-cost and PCIe benchmarks, the GGUF reader, every kernel's launch needs and parameters, the
-fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the
+fake-driver suite (one, three and nine cards, the hop, compiled kernels, 18 negative controls), the loader, the kit's kernel tests, the
 first-light kit, and the hazard checker's baselines (latencies and dual issue).
 
 ## Build image
