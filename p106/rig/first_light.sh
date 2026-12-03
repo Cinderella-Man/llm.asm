@@ -120,11 +120,15 @@ if [ -n "${FAKERM:-}" ]; then
 else
     run "a compiled kernel with real data: fill_kernel<float>, 65,536 values read back" "output ok" ./gp10x_fill_test
 fi
-# LA23: the latency of IADD, FFMA, XMAD by correctness (one thread each, its own buffer)
+# LA23: fixed latencies by correctness, then variable-latency instructions by the clock (one thread each). The load
+# chains run last: each load reads a word holding its own address, so none can fault, but if one did it ends the run
 if [ -n "${FAKERM:-}" ]; then
     OK_RC=3 run "instruction latencies (dry run: launched, not run)" "nothing written" ./sm61_timing
+    OK_RC=3 run "variable-latency instructions (dry run: launched, not run)" "nothing written" ./sm61_vtiming
 else
-    run "instruction latencies: IADD, FFMA, XMAD (QUEUES LA23)" "latency" ./sm61_timing
+    run "instruction latencies by correctness: 14 fixed-latency instructions (QUEUES LA23)" "latency" ./sm61_timing
+    run "variable-latency instructions by the clock: MUFU, conversions, SHFL, BAR, shared and global loads (LA23)" \
+        "cycles a step" ./sm61_vtiming
 fi
 if [ -n "${MODEL:-}" ]; then
     LIMIT=${LOAD_LIMIT:-3600} run "the model on $CARDS cards, every tensor read back: $(basename "$MODEL")" "all verified" \

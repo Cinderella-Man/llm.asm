@@ -1,7 +1,8 @@
 # The P106's instruction latencies, measured on the card (QUEUES LA23)
 
-**What (2026-12-03):** `p106/tools/sm61/gen_timing.py` writes timing kernels with the port's own sm_61 macros and
-`p106/bench/sm61_timing.asm` runs them; both are in the first-light kit. The kernels are checked here (every one
+**What (2026-12-03):** `p106/tools/sm61/gen_timing.py` writes timing kernels with the port's own sm_61 macros;
+`p106/bench/sm61_timing.asm` runs the fixed-latency ones and `p106/bench/sm61_vtiming.asm` the variable-latency ones;
+all are in the first-light kit. The kernels are checked here (every one
 reads back through `nvdisasm` as the instructions and stalls intended); the latencies come from the rig.
 
 ## Method: latency by correctness
@@ -48,4 +49,40 @@ The learned distances of 2 cycles for IADD, IDP and ISCADD, against the usual 6 
 exactly what the card should settle: a learned minimum is what ptxas did (perhaps with a reader that reads late), not
 what the hardware needs. When the rig has measured them, the hazard checker's rules take the measured values where
 they differ. MUFU, conversions, shared and global loads and barriers are variable-latency and are timed with the
-clock instead (QUEUES LA23, the rest of its list).
+clock instead (below).
+
+## Variable-latency instructions: the time a dependent step takes
+
+A variable-latency result is guarded by the card's scoreboard, not by a stall count: the producer sets a write
+barrier, and a reader that waits on it is held until the result is written. So there is no smallest safe stall to
+find; what matters for scheduling is how long a dependent step takes. Per instruction, two single-thread kernels run a
+chain of 16 and of 32 dependent steps, each step waiting on barrier 0 (set by the step before) and setting it again,
+issued 2 cycles apart; the clock is read before the chain and after it (the second read waits for the last step).
+`(clock for 32 − clock for 16) / 16` is the time a step takes: the clock reads' own cost and anything the first step
+pays once (a cold cache line) cancel.
+
+| Instruction | Chain |
+|---|---|
+| MUFU.RCP, RSQ, SQRT, EX2, LG2, SIN, COS | `R0 = f(R0)` |
+| POPC, FLO.U32 | `R0 = f(R0)` |
+| I2F.F32.S32 then F2I.S32.F32.TRUNC | the round trip a step (two instructions) |
+| SHFL.IDX | from lane 0, the only thread |
+| BAR.SYNC 0 | one warp: the barrier's own cost |
+| LDS.U.32 | `R0 = shared[R0]`, word 0 holding 0 |
+| LDG.E, LDG.E.CI (VRAM) | `R2 = [R2:R3]`, the word holding its own address's low half: L2 hits (.E) and L1 hits (.E.CI) after the first |
+| LDG.E, LDG.E.CI (host memory) | the same word in host memory: what reading mapped host memory costs (the mailbox hop polls it) |
+
+The loads chase a pointer that points to itself, written by the host before the launches, so every load reads the
+address it was given; none can fault, and the load chains run last in the kit in case one does. The program prints
+`<op> <x.y> cycles a step (clock for 16 steps: a, for 32: b; result r)`.
+
+| Check (`p106/bench/check_timing.sh`, `check_vtiming.py`) | Result |
+|---|---|
+| the 34 kernels read back by `nvdisasm` | each chain has its 16 or 32 steps between the clock reads, every step setting barrier 0 and waiting on it (the barrier chain sets none), the second clock read waiting for the last step |
+| the hazard checker (rules learned from Miner Llama's code) | 0 findings |
+| control: the same kernels with the chain's waits removed | refused: 878 findings (784 reads before the write barrier's wait, 94 writes) |
+| the program on the fake driver | 34 launches, none run, "nothing written" (exit 3) |
+| host ISA | 186 instructions, none outside the Kaby Lake Celeron's |
+
+Left for LA23: SHF (no identity form in what the encoder learned), dual issue and register-bank conflicts, and the
+issue rate (throughput) of each class with many warps.

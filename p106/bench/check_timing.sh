@@ -76,4 +76,29 @@ want=$(python3 -I -c "import sys; sys.path.insert(0, 'p106/tools/sm61'); import 
 [ "$rc" = 3 ] && [ "$n" = "$want" ] && grep -q "nothing written" "$tmp/t.txt" \
     && echo "timing: PASS ($n kernels launched on the fake driver, none run, as expected)" \
     || { echo "timing: FAIL (exit $rc, $n launches)"; exit 1; }
+# the variable-latency kernels: chains with scoreboards, timed by the clock (sm61_vtiming.asm)
+python3 -I p106/tools/sm61/gen_timing.py --variable "$tmp/vtiming.asm"
+nasm -f bin $inc -o "$tmp/vtiming.bin" "$tmp/vtiming.asm"
+python3 -I p106/bench/check_vtiming.py "$tmp/vtiming.bin" "$tmp"
+# control: the same kernels with every chain step's wait removed must be refused (by the read-back and the checker)
+sed 's/S61C(2,1,0,7,1,0)/S61C(2,1,0,7,0,0)/g' "$tmp/vtiming.asm" > "$tmp/vnowait.asm"
+cmp -s "$tmp/vnowait.asm" "$tmp/vtiming.asm" && { echo "variable timing: the control changed nothing"; exit 1; }
+nasm -f bin $inc -o "$tmp/vnowait.bin" "$tmp/vnowait.asm"
+if python3 -I p106/bench/check_vtiming.py "$tmp/vnowait.bin" "$tmp" > "$tmp/vn.txt"; then
+    echo "variable timing: the control without waits was accepted"; exit 1
+fi
+echo "control (no waits in the chains): refused; $(grep 'hazard checker' "$tmp/vn.txt")"
+nasm -f elf64 -Werror $inc -o "$tmp/vtiming.o" "$tmp/vtiming.asm"
+nasm -f elf64 -Werror $inc -o "$tmp/vhost.o" p106/bench/sm61_vtiming.asm
+ld -static -nostdlib -o "$tmp/sm61_vtiming" "$tmp/vhost.o" "$tmp/vtiming.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+python3 -I scripts/check_isa.py --profile kbl "$tmp/vhost.o" | head -n 1
+set +e
+"$tmp/fakerm" "$tmp/v.jsonl" "$tmp/sm61_vtiming" > "$tmp/v.txt"; rc=$?
+set -e
+cat "$tmp/v.txt"
+n=$(grep -c '"ev":"launch"' "$tmp/v.jsonl")
+want=$(python3 -I -c "import sys; sys.path.insert(0, 'p106/tools/sm61'); import gen_timing; print(2 * len(gen_timing.VOPS))")
+[ "$rc" = 3 ] && [ "$n" = "$want" ] && grep -q "nothing written" "$tmp/v.txt" \
+    && echo "variable timing: PASS ($n kernels launched on the fake driver, none run, as expected)" \
+    || { echo "variable timing: FAIL (exit $rc, $n launches)"; exit 1; }
 rm -rf "$tmp"

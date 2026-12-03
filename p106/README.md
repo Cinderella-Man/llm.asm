@@ -30,7 +30,7 @@ This folder holds the port's tools, notes and logs. Engine code goes where upstr
 | The sampler's random draws, bit for bit with Miner Llama's (`00-engine/kernels/sm61/gp10x_rng.asm`) | done 2026-12-03 | [docs/sampler_draws.md](docs/sampler_draws.md) |
 | glibc's `expf` as the rig computes it, for the host samplers' softmax (`00-engine/kernels/sm61/gp10x_expf.asm`) | done 2026-12-03 on every float | [docs/host_expf.md](docs/host_expf.md) |
 | The speculative step's host part: the draft's sampler, the verifier's accept and reject draws, their seeds (`00-engine/kernels/sm61/gp10x_spec.asm`) | done 2026-12-03 | [docs/spec_draws.md](docs/spec_draws.md) |
-| Instruction latencies on the card, by correctness (LA23; `tools/sm61/gen_timing.py`, `bench/sm61_timing.asm`) | built 2026-12-03 (rig numbers to come) | [docs/instruction_timing.md](docs/instruction_timing.md) |
+| Instruction timings on the card: fixed latencies by correctness, variable-latency instructions and loads by the clock (LA23; `tools/sm61/gen_timing.py`, `bench/sm61_timing.asm`, `bench/sm61_vtiming.asm`) | built 2026-12-03 (rig numbers to come) | [docs/instruction_timing.md](docs/instruction_timing.md) |
 | The host's own costs on the Celeron, ready to run on the rig (LA14; `bench/host_costs.asm`) | built 2026-12-03 (rig numbers to come) | [docs/host_costs.md](docs/host_costs.md) |
 | The n-gram table rows each token reads (the host's share of layer 1) (`00-engine/kernels/sm61/gp10x_ple.asm`) | done 2026-12-03 | [docs/ngram_rows.md](docs/ngram_rows.md) |
 | Which card each layer goes to: llama.cpp's `-ts` split, bit for bit (`00-engine/kernels/sm61/gp10x_split.asm`) | done 2026-12-03 | [docs/layer_split.md](docs/layer_split.md) |

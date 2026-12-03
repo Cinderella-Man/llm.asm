@@ -421,3 +421,17 @@ end-of-generation stops, generators mid-stream), 4,000 more under the rig's CPU 
 sampler-draws check still passes. **PASS.** **What did not work at first:** one control (the residual walk stopping at
 u < 0 instead of u ≤ 0) was accepted: random inputs never make u exactly 0, so it could not tell; replaced by a
 control the inputs do exercise (the grammar's rescaling left out).
+
+## 2026-12-03 03:41–03:50: variable-latency instructions timed by the clock (LA23)
+
+**What:** `gen_timing.py --variable` (34 kernels: MUFU.RCP/RSQ/SQRT/EX2/LG2/SIN/COS, POPC, FLO, the I2F+F2I round
+trip, SHFL.IDX, BAR.SYNC, LDS, LDG.E and LDG.E.CI from VRAM and from host memory, each a chain of 16 and of 32
+dependent steps on scoreboard 0) and `bench/sm61_vtiming.asm`, which reports (clock for 32 − clock for 16) / 16 per
+instruction; the loads chase a word holding its own address, so none can fault. In the first-light kit after the
+fixed-latency step. Details: [instruction_timing.md](instruction_timing.md).
+
+**Tests:** `bench/check_timing.sh` (with `check_vtiming.py`): every chain read back as intended with its barriers;
+the hazard checker finds nothing; with the waits removed it finds 878 hazards (the control); 34 launches on the fake
+driver. The kit's dry run passes with the new step. **PASS.** **What did not work at first:** my read-back looked for
+the final wait on the clock read while the kernel put it on the NOP before it (moved to the clock read), and stripping
+a predicate with `lstrip` also ate POPC's P.

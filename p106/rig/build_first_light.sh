@@ -47,11 +47,16 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
         print(f"{int(m.group(2), 16)}\t{m.group(1)}\t{m.group(3)}")
 PY
 cp p106/rig/first_light.sh "$kit/"
-# QUEUES LA23 rides along: the latency of IADD, FFMA and XMAD on the card, by correctness
+# QUEUES LA23 rides along: fixed latencies on the card, by correctness (14 instructions)
 python3 -I p106/tools/sm61/gen_timing.py "$tmp/timing.asm" > /dev/null
 nasm -f elf64 -Werror $inc -o "$tmp/timing.o" "$tmp/timing.asm"
 nasm -f elf64 -Werror $inc -o "$tmp/thost.o" p106/bench/sm61_timing.asm
 ld -static -nostdlib -o "$kit/sm61_timing" "$tmp/thost.o" "$tmp/timing.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# and the variable-latency instructions, timed with the clock (MUFU, conversions, SHFL, BAR, LDS, LDG from VRAM and host)
+python3 -I p106/tools/sm61/gen_timing.py --variable "$tmp/vtiming.asm" > /dev/null
+nasm -f elf64 -Werror $inc -o "$tmp/vtiming.o" "$tmp/vtiming.asm"
+nasm -f elf64 -Werror $inc -o "$tmp/vhost.o" p106/bench/sm61_vtiming.asm
+ld -static -nostdlib -o "$kit/sm61_vtiming" "$tmp/vhost.o" "$tmp/vtiming.o" "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 # QUEUES LA14 rides along: the host's own costs (run_host_costs.sh, as root, on its own)
 nasm -f elf64 -Werror -o "$tmp/host_costs.o" p106/bench/host_costs.asm
 ld -static -nostdlib -o "$kit/host_costs" "$tmp/host_costs.o"
