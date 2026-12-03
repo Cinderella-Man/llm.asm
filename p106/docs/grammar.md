@@ -195,6 +195,13 @@ a token after characters took part of it, a split character not checked against 
 text). At the start of a reply the mask refuses 407 tokens, the number counted on the rig's server (registry row C1080 of `llms-on-crypto-mining-rigs`); 2,583
 instructions, none the Celeron lacks. **PASS** (08:31).
 
+Also on the quant machine (08:12): 212 cases (12 replies, 200 random grammars), 2,017 masks the same; and with a new
+seed (08:54): 310 cases, 1,736 masks the same. **A larger run was stopped** (60 replies of up to 400 tokens, 2,000
+random grammars, 08:25–08:53): Miner Llama's own sampler spent 28 minutes on one chunk of random grammars without
+finishing (the stack blow-up the soak also met), and the driver ran the fork's side of every chunk before the port's,
+so it compared nothing. The driver now gives each chunk 300 s and each case 60 s, and leaves out, counted, a case the
+fork's sampler does not finish.
+
 Left for LA27: the sampler's use (the generation prompt fed first, the one-token check after the card's draw, the
 full-row mask and host resample with its own draw), and shared stacks (LA36).
 

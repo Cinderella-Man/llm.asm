@@ -825,3 +825,7 @@ with Flash-Next's own vocabulary. Write-up: [grammar.md](grammar.md), "The full-
 grammars, every text tokenized by Miner Llama's tokenizer; every step's mask over all 248,320 tokens the same; four
 planted mistakes caught. **PASS.** The first step of a reply refuses 407 tokens, as the rig's server did (C1080 in
 `llms-on-crypto-mining-rigs`).
+A larger run (60 replies of up to 400 tokens, 2,000 random grammars) was stopped at 08:53: the fork's own sampler had
+spent 28 minutes on one chunk of random grammars, and the driver ran the fork's side of all chunks before the port's.
+`mask_test.py` now gives each chunk 300 s and each case 60 s and leaves such cases out, counted; a run with it (310
+cases, 1,736 masks) agrees.

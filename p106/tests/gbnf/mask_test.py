@@ -62,12 +62,21 @@ def replies(paths, n):
     return out[:n]
 
 
-def run(prog, args, files):
+def run(prog, args, files, limit=300):
     try:
-        p = subprocess.run([prog] + args + files, capture_output=True, timeout=3600)
+        p = subprocess.run([prog] + args + files, capture_output=True, timeout=limit)
         return p.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         return "timeout"
+
+
+def run_each(prog, args, files, limit=60):
+    """One run per case when a chunk did not finish: a case the program does not finish gives ["died"]."""
+    out = []
+    for f in files:
+        b = blocks(run(prog, args, [f], limit))
+        out.append(b[0] if len(b) == 1 else ["died"])
+    return out
 
 
 def blocks(text):
@@ -110,13 +119,24 @@ def main():
             open(p, "w", encoding="utf-8", errors="surrogateescape").write(c)
             paths.append(p)
         chunks = [paths[i:i + 25] for i in range(0, len(paths), 25)]
+
+        def both(ch):                                   # a chunk through the fork and the port, each with a time limit
+            o, h = blocks(run(oracle, [vocab], ch)), blocks(run(harness, ["--mask", pieces], ch))
+            if len(o) != len(ch):
+                o = run_each(oracle, [vocab], ch)
+            if len(h) != len(ch):
+                h = run_each(harness, ["--mask", pieces], ch)
+            return o, h
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-            fo = list(ex.map(lambda ch: run(oracle, [vocab], ch), chunks))
-            fh = list(ex.map(lambda ch: run(harness, ["--mask", pieces], ch), chunks))
+            res = list(ex.map(both, chunks))
     steps = stops = ok = err = 0
+    left = []
     k = 0
-    for ch, o, h in zip(chunks, fo, fh):
-        bo, bh = blocks(o), blocks(h)
+    for ch, (bo, bh) in zip(chunks, res):
+        for j in range(len(ch)):                    # cases the fork's own sampler does not finish: left out, counted
+            if bo[j] == ["died"]:
+                left.append(names[k + j])
+                bh[j] = ["died"]
         if len(bo) != len(ch) or len(bh) != len(ch):
             print(f"FAIL  output count: fork {len(bo)}, port {len(bh)}, cases {len(ch)} (from {names[k]})")
             sys.exit(1)
@@ -127,6 +147,9 @@ def main():
                         print(f"FAIL  {names[k]}: port {lx!r}, fork {ly!r}")
                         break
                 sys.exit(1)
+            if y == ["died"]:
+                k += 1
+                continue
             if y[0] == "ok":
                 ok += 1
                 steps += sum(1 for l in y if l.startswith("m "))
@@ -136,6 +159,8 @@ def main():
             k += 1
     print(f"ok    {len(cases)} cases ({len(reps)} recorded replies, {n_rand} random grammars), {steps} full-row masks over "
           f"the whole vocabulary the same, step by step; {stops} cases end at a token both refuse; {err} grammars both refuse")
+    if left:
+        print(f"      left out: {len(left)} cases the fork's own sampler did not finish within the time limit ({left[:5]})")
 
 
 if __name__ == "__main__":
