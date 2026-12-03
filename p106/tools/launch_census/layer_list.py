@@ -8,7 +8,12 @@ the load of those bytes. Writes a NASM include the port's gp10x_layer_test.asm r
 needs (for gen_module.py --only).
 
   layer_list.py <launches.tsv> <allocs.tsv> <kernel_named.tsv> <snap dir> --cubins <dir> --out <dir> [--card 0]
-                [--max-bytes 1073741824] [--copy2d <dpitch>,<spitch>,<width>,<height>]
+                [--max-bytes 1073741824] [--copy2d <dpitch>,<spitch>,<width>,<height>] [--prefix ll]
+
+--prefix names the include's symbols (<prefix>_ops ...) and defines (<PREFIX>_NOPS ...), so a program can hold the
+lists of several cards (the chained replay of a pass); the modules are named by their cubin (llmod_<n> for
+llama-server.<n>), the same in every list. The include also gives the hop's buffers around the window and the byte
+count it carries, and the copies from the card to the host right after the window (card 8's results).
 
 With --tensors (the model's tensor table, census_tensors.py's layout for --split), each peek also gets a router check
 (QUEUES LA56): before the peek, the same layer's shared-expert gate launch (mul_mat_vec_f, the next one in the window)
@@ -49,6 +54,8 @@ def main():
     card = int(a[a.index("--card") + 1]) if "--card" in a else 0
     maxb = int(a[a.index("--max-bytes") + 1]) if "--max-bytes" in a else 1 << 30
     c2d = [int(x) for x in a[a.index("--copy2d") + 1].split(",")] if "--copy2d" in a else None
+    px = a[a.index("--prefix") + 1] if "--prefix" in a else "ll"
+    PX = px.upper()
     lay_names = {}
     if "--tensors" in a:
         import census_tensors
@@ -201,15 +208,35 @@ def main():
     ops.sort(key=lambda o: o[0])
     if prev is not None and "k_hop_mb_recv" in prev[3]:
         hops["in"] = prev
-    for side, f in hops.items():                    # the hop's buffer word on the card (8-byte words of its block)
+    for side, f in list(hops.items()):              # the hop's buffer word on the card (8-byte words of its block)
         raw = bytes.fromhex(f[8])
+        nbytes = struct.unpack("<Q", raw[48:56])[0] if len(raw) >= 56 else 0     # hop_mb_args.nbytes
         for w in range(0, len(raw) - 7, 8):
             hit = where(struct.unpack("<Q", raw[w:w + 8])[0])
             if hit is not None and hit[0] >= 0:
-                hops[side] = (w, hit[0], hit[1])
+                hops[side] = (w, hit[0], hit[1], nbytes)
                 break
         else:
             hops[side] = None
+    # the card's results: its copies to the host after the window, until its next launch
+    results = []
+    t_next = None
+    for i, ln in enumerate(open(log, encoding="utf-8", errors="replace"), 1):
+        if i <= last:
+            continue
+        f = ln.rstrip("\n").split("\t")
+        if len(f) >= 9 and int(f[1]) == card and "keepalive" not in f[3]:
+            t_next = int(f[0])
+            break
+    for ln in open(alog, encoding="utf-8"):
+        f = ln.rstrip("\n").split("\t")
+        if len(f) < 8 or not f[2].startswith("cudaMemcpy") or f[7] != "2":
+            continue
+        t = int(f[0])
+        if t_last < t and (t_next is None or t < t_next):
+            hit = where(int(f[6], 16))
+            if hit is not None and hit[0] >= 0:
+                results.append((hit[0], hit[1], int(f[4])))
     # the router checks: before each peek, the next mul_mat_vec_f launch with the router's weights
     if lay_names:
         extra = []
@@ -273,8 +300,14 @@ def main():
         if h:
             L.append(f"%define LL_HOP{side.upper()}_REG {h[1]}    ; the hop's {side} buffer: word {h[0]} of its block")
             L.append(f"%define LL_HOP{side.upper()}_DELTA {h[2]}")
-    L += [f"extern llmod_{m}" for m in range(len(mods))]
-    L += ["section .rodata", "align 8", "ll_mods:"] + [f"    dq llmod_{m}   ; {c}" for m, c in enumerate(mods)]
+            L.append(f"%define LL_HOP{side.upper()}_BYTES {h[3]}")
+    L.append(f"%define LL_NRESULT {len(results)}")
+    modsym = [f"llmod_{re.sub(r'[^0-9A-Za-z]', '_', c.replace('llama-server.', ''))}" for c in mods]
+    L += [f"extern {m}" for m in modsym]
+    L += ["section .rodata", "align 8", "ll_mods:"] + [f"    dq {m}   ; {c}" for m, c in zip(modsym, mods)]
+    L.append("ll_results:                             ; region, delta, bytes: the copies to the host after the window")
+    L += [f"    dq {r}, {d}, {n}" for r, d, n in results]
+    L.append("    dq 0, 0, 0")
     L.append("ll_kern:                                ; module, name")
     for i, (m, e) in enumerate(kerns):
         L.append(f"    dq {m}, ll_kname{i}")
@@ -340,11 +373,18 @@ def main():
     L += [f"    dq ll_router{o}" for o, (_, kind, x) in enumerate(ops) if kind == "router"]
     L.append("    dq 0")
     L.append(f"%define LL_NROUTER {counts['router']}")
+    text = "\n".join(L) + "\n"
+    if px != "ll":
+        text = re.sub(r"\bll_", px + "_", text)
+        text = re.sub(r"\bLL_", PX + "_", text)
     with open(os.path.join(out, "layer_list.inc"), "w", encoding="utf-8") as fo:
-        fo.write("\n".join(L) + "\n")
+        fo.write(text)
+    with open(os.path.join(out, "modules_sym.txt"), "w", encoding="utf-8") as fo:
+        fo.write("\n".join(f"{c} {m}" for c, m in zip(mods, modsym)) + "\n")
     for side in ("in", "out"):
         h = hops.get(side)
-        print(f"hop {side}: " + (f"buffer {h[1]} + {h[2]} (word {h[0]} of the hop's block)" if h else "none"))
+        print(f"hop {side}: " + (f"buffer {h[1]} + {h[2]}, {h[3]} bytes (word {h[0]} of the hop's block)" if h else "none"))
+    print("results to the host after the window: " + (", ".join(f"buffer {r} + {d}, {n} bytes" for r, d, n in results) or "none"))
     print(f"window: launch log lines {first} to {last} on card {card}: {counts['launch']} launches, {counts['copy']} "
           f"copies, {counts['copy2d']} 2-D copies, {counts['fill']} fills, {counts['peek']} peeks, "
           f"{counts['router']} router checks; {nrel} pointers relocated; {len(regs)} buffers "

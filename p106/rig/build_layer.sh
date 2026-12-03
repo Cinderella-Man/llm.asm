@@ -23,7 +23,7 @@ while read -r c; do
     [ -n "$c" ] || continue
     python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
         "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
-    python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" "llmod_$m" "$tmp/$c.mod.asm" \
+    python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" "llmod_${c#llama-server.}" "$tmp/$c.mod.asm" \
         --only "$tmp/list/kernels_$c.txt"
     nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
     objs="$objs $tmp/$c.mod.o"
