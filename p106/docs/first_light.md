@@ -201,3 +201,11 @@ block and its op at build time: launch 15, `unary_op_kernel<&op_sigmoid, float>`
 bit the CPU's float; both in two runs each, and the kit's own scale test (its own parameters) passing in the same
 minute. Ten of the pass's 87 kernel instances replayed now, covering 1,005 of its 2,690 launches (140 of card
 0's 342).
+
+**The activation quantizer (11:11, rig 2, kit `7c4b5f6a`, `gp10x_replay_quant_test`):** `gp10x_quant_test` built with
+`-DREPLAY` takes the shape, the grid, the kernel's name and the parameter block from launch 7 of the census's pass
+(`quantize_q8_1`: 4 rows of 2,560 values, contiguous; checked at assembly time against the grid the test would compute)
+and moves only x and vy: all 11,520 output bytes right (each block's d and d · sum exactly the CPU's halves, every q
+roundf(x / d) within the reciprocal's error; 124 q at an exact tie, none rounded the other way), in both of two runs;
+the test's own shape passed again in the same minute. Eleven of the pass's 87 kernel instances replayed now, covering
+1,317 of its 2,690 launches (177 of card 0's 342).

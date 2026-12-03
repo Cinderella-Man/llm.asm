@@ -1026,3 +1026,12 @@ launches.
 of the verify pass replayed.
 
 **Tests:** on rig 2 both **PASS** twice; no kernel-log error.
+
+## 2026-12-03 11:08–11:12: the activation quantizer replayed
+
+**What:** `gp10x_quant_test -DREPLAY`: the census's launch 7 (`quantize_q8_1`) with its own block and the test's
+careful check (exact halves, q within the reciprocal's error, ties planted).
+
+**Found:** all 11,520 bytes right. Eleven kernel instances of the verify pass replayed, 1,317 of its 2,690 launches.
+
+**Tests:** on rig 2 **PASS** twice, the test's own shape again; no kernel-log error.

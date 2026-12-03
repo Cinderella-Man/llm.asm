@@ -19,6 +19,9 @@
 ;   written), with a correctly rounded reciprocal, into the read-back buffer, and the same check runs;
 ;   -DSELFTEST_BREAK also corrupts one byte; -DSELFTEST_ALT rounds exact ties toward zero instead (the other neighbour,
 ;   which the check must accept: "744 of them the other neighbour").
+;   -DREPLAY -DREPLAY_INC='"<include>"' (LA55): a launch of the census's replay table instead (replay_block.py): the
+;   shape, the grid and the parameter block exactly as Miner Llama's census recorded them, only x and vy moved to this
+;   test's buffers; the same inputs (ties planted in block 3 of each row) and the same check.
 ; Exit 0 and "quantize_q8_1 output ok: 69120 bytes ..." on a card. Exit 3 and "quantize_q8_1 launched; its output was
 ; not written" when nothing changed (the fake GPU). Exit 1 otherwise.
 ; ============================================================================
@@ -34,12 +37,28 @@ extern gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel, gp10x_module_fi
 extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
 extern test_module
 
+%ifdef REPLAY
+%include REPLAY_INC
+%define NE00        RB_W32_16                   ; the census's ne00, s01, ne0, ne1 and ne2 (its fast division's divisor)
+%define S01         RB_W32_24
+%define NE0         RB_W32_48
+%define NE1         RB_W32_56
+%define NE2         RB_W32_68
+%define NE3         1
+%if RB_NREL != 2 || RB_REL0_OFF != 0 || RB_REL1_OFF != 8 || RB_W32_32 != S01 * NE1 || RB_W32_40 != S01 * NE1 * NE2
+%error "the include is not a contiguous quantize_q8_1 launch with x at 0 and vy at 8"
+%endif
+%if RB_GRID_X != (NE0 + 255) / 256 || RB_GRID_Y != NE1 || RB_GRID_Z != NE2 * NE3 || RB_BLOCK_X != 256
+%error "the census's grid is not the one this test computes from the shape"
+%endif
+%else
 %define NE00        2500
 %define NE0         2560
 %define S01         2504
 %define NE1         4
 %define NE2         3
 %define NE3         2
+%endif
 %define ROWS        (NE1 * NE2 * NE3)
 %define NX          (S01 * ROWS)                ; source floats
 %define NBLK        (NE0 / 32 * ROWS)           ; output blocks
@@ -52,9 +71,16 @@ extern test_module
 %define W_SEM       0x1f00
 
 section .rodata
+%ifdef REPLAY
+%define name rb_name
+%assign NOUT_V NOUT
+%defstr NOUT_S NOUT_V
+%else
 name:       db "_Z13quantize_q8_1PKfPvlllllj5uint3", 0
+%define NOUT_S "69120"
+%endif
 s_fail:     db "quantize_q8_1 test failed at step ", 0
-s_ok:       db "quantize_q8_1 output ok: 69120 bytes (d and d * sum exactly the CPU's, every q roundf(x / d) within the reciprocal's error; ", 0
+s_ok:       db "quantize_q8_1 output ok: ", NOUT_S, " bytes (d and d * sum exactly the CPU's, every q roundf(x / d) within the reciprocal's error; ", 0
 s_ok2:      db " q near a rounding boundary, ", 0
 s_ok3:      db " of them the other neighbour)", 10, 0
 s_unrun:    db "quantize_q8_1 launched; its output was not written (no card ran it)", 10, 0
@@ -497,6 +523,15 @@ _start:
     lea     rsi, [lp]
     call    gp10x_fill_cbuf0
     lea     r8, [rbx + W_CB0 + 0x140]           ; the parameters, at the cubin's offsets
+%ifdef REPLAY
+    lea     rdi, [rbx + W_CB0 + 0x140]          ; the census's block, then its two pointers
+    lea     rsi, [rb_block]
+    mov     ecx, RB_BYTES
+    rep     movsb
+    lea     r8, [rbx + W_CB0 + 0x140]
+    mov     [r8 + RB_REL0_OFF], r12             ; x
+    mov     [r8 + RB_REL1_OFF], rbp             ; vy
+%else
     mov     [r8 + 0], r12                       ; x
     mov     [r8 + 8], rbp                       ; vy
     mov     qword [r8 + 16], NE00
@@ -508,6 +543,7 @@ _start:
     lea     rdi, [r8 + 60]
     mov     esi, NE2
     call    fastdiv
+%endif
     lea     rdi, [rbx + W_PB]
     mov     rsi, rbx
     call    gp10x_push_launch

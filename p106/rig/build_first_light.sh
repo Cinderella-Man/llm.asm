@@ -70,6 +70,13 @@ python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" 
 nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
 ld -static -nostdlib -o "$kit/gp10x_quant_test" "$tmp/qtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
+# and the same check on launch 7 of the census's verify pass (quantize_q8_1 with Miner Llama's own parameter block)
+python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 7 \
+    --cubin "$CUBINS/$c.sm_61.cubin" > "$tmp/replay_quant_block.inc"
+nasm -f elf64 -Werror $inc -I "$tmp/" -DREPLAY -DREPLAY_INC='"replay_quant_block.inc"' -o "$tmp/rqtest.o" \
+    p106/tests/fakerm/gp10x_quant_test.asm
+ld -static -nostdlib -o "$kit/gp10x_replay_quant_test" "$tmp/rqtest.o" "$tmp/gp10x_module.o" "$tmp/$c.mod.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o"
 # and the first launch replayed from the census (LA55): rms_norm_f32 with the census's own parameter block, only its
 # pointers moved to the test's buffers, every output compared with the CPU
 python3 -I p106/tools/launch_census/replay_block.py p106/docs/tables/replay_verify_pass.tsv.gz 1 > "$tmp/replay_block.inc"
