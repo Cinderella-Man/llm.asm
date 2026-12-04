@@ -19,10 +19,13 @@
 #        QEMU: own.bin reads the table from the encrypted test disks through its AHCI driver, qemu_disk_test.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
+# own_keyboard (own.bin's USB keyboard and line editor in QEMU, p106/own/qemu_kbd_test.sh) needs qemu-system-x86_64: it
+# runs in the QEMU image (p106/docker/Dockerfile.qemu, the build image plus QEMU) and is skipped in the build image.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 tmp=$(mktemp -d)
+QEMU_SYSTEM=$(command -v qemu-system-x86_64 || true)
 pass=0; failed=""; skipped=""
 check() {   # check <name> <needs (space-separated variable names)> <command...>
     local name=$1 needs=$2 v t0
@@ -85,5 +88,7 @@ check chat_resume      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-
 check own_xts          ""                    p106/tests/disk/check_xts.sh
 check own_readonly     ""                    p106/tests/disk/check_readonly.sh
 check own_disk         "DISK_IMAGES"         p106/own/qemu_disk_test.sh "$tmp/own_disk" "${DISK_IMAGES:-}"
+check own_build        ""                    p106/own/build.sh "$tmp/own"
+check own_keyboard     "QEMU_SYSTEM"         p106/own/qemu_kbd_test.sh "$tmp/own_kbd"
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]

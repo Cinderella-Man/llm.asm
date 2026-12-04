@@ -2717,6 +2717,7 @@ beep:                                           ; edx = PIT divisor, ecx = milli
 ; constant data
 %include "own_layer.asm"
 %include "own_disk.asm"                         ; LA91: the n-gram table read from the SSD
+%include "own_kbd.asm"                         ; the keyboard after the switch (LA93): stdin of the layer's program
 
 ; ============================================================================
 s_pass:     db "PASS", 0
@@ -2846,5 +2847,6 @@ sc_stack:       resb 65536
 sc_stack_top:
 cap_buf:        resb CAP_SIZE
     DISK_BSS                                    ; LA91 (own_disk.asm)
+KBD_BSS                                         ; the keyboard's state and the USB controller's structures (LA93)
 alignb 4096
 mem_end:

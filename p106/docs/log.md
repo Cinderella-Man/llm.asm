@@ -1729,3 +1729,33 @@ every row Linux read with the disk's, and serves those rows from RAM if the disk
 
 **Not covered:** the driver on the rig's controller and the real key: the rig tests (a disk-only dry run under Linux,
 then the switch) need the owner's OK for the key and the owner at the console to type the passphrase.
+
+## 2026-12-04 13:58–16:00: the keyboard in our own program, built and tested in QEMU (LA93)
+
+**What:** after the switch, `own.bin`'s layer answers the program's `read(0, ...)` with a line typed on the rig's USB
+keyboard ([own_keyboard.md](own_keyboard.md)). `own/own_xhci.asm` takes the xHCI controller over from the state the
+kexec leaves (PCI D0 and bus mastering, the firmware's ownership, halt, reset, its own device context array,
+scratchpad buffers, command ring and event ring, interrupts off and the event ring polled), looks at the USB 2 ports
+only (the USB 3 ports, where the rig's model sticks are, are never touched), handles hubs (their TTs for low and full
+speed devices), leaves anything but a boot keyboard unconfigured (descriptors read, slot disabled), and sets the boot
+keyboard up (Configure Endpoint, SET_CONFIGURATION, SET_PROTOCOL boot, SET_IDLE 0, 32 report transfers queued).
+`own/own_kbd.asm` turns the boot reports into keys (US layout, Shift, Ctrl, Caps Lock, a held key's repeat) and edits a
+line on the framebuffer console (prompt, cursor, arrows, Home/End, Backspace/Delete, history, Ctrl-U/K/C/D); a read
+returns at most one line with its newline, as a terminal in canonical mode does. USB is touched only at the program's
+first read of stdin after the switch: the reply test and every hosted run are unchanged.
+
+**Test, QEMU** (`own/qemu_kbd_test.sh`; `qemu-xhci`, `usb-kbd`, keys through the monitor's `sendkey`; the test program
+`own/qemu_kbd_echo.asm` reads its stdin through the layer 7 bytes at a time and prints each line back): four lines
+typed (Shift and punctuation; editing with Left, Backspace and End; Up for the history; Caps Lock and a key held 1.5 s)
+came back byte for byte, Ctrl-D ended the input, the program exited 0 and the end screen showed **PASS**, in four runs:
+the keyboard on a root port (high speed), behind a full speed hub, beside two USB sticks (the SuperSpeed one on a USB 3
+port never touched, the full speed one on the hub left unconfigured; QEMU's trace from own.bin's controller reset on:
+no mass-storage request to either), and with the controller's registers moved above 4 GiB before use, where rig 2's
+firmware puts them. `check_all.sh` builds own.bin (`own_build`) and runs the bench (`own_keyboard`, where QEMU is
+installed): all 38 checks pass on the tree with LA95's lists (in the QEMU image, with every input given); with LA91's
+disk driver merged in, `own_build`, `own_keyboard`, LA91's three checks and LA90's QEMU benches pass again.
+
+**Rig 2, read only:** its controller (Intel Sunrise Point-LP, xHCI 1.00, registers above 4 GiB, 32-byte contexts, 34
+scratchpad pages, USB 2 ports 1..12, USB 3 ports 13..16 with the sticks) and its keyboard (HP 03f0:6941, low speed,
+on root port 4, a boot interface with 8-byte reports every 10 ms) are within what the driver handles. The switch with
+the owner typing at the rig is next.

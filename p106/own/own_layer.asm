@@ -949,7 +949,7 @@ sys_read_at:
     mov     rbx, rax
     mov     eax, [rbx + FD_KIND]
     cmp     eax, FDK_CON
-    je      .eof
+    je      .con
     cmp     eax, FDK_FILE
     jne     .eio
     test    r14, r14
@@ -967,6 +967,17 @@ sys_read_at:
     test    ebp, ebp
     jz      .ret
     add     [rbx + FD_POS], rax
+    jmp     .ret
+.con:                                           ; stdin after the switch: a line typed on the keyboard (own_kbd.asm, LA93)
+    test    edi, edi
+    jnz     .eof
+    test    r14, r14
+    jns     .eof
+    cmp     byte [rel g_hosted], 0
+    jne     .eof
+    mov     rsi, r12
+    mov     rdx, r13
+    call    kbd_read
     jmp     .ret
 .eof:
     xor     eax, eax
@@ -1999,6 +2010,10 @@ reply_finish:
     NL
     COLOR   C_TEXT
     call    show_lines
+    call    kbd_end_screen                      ; LA93: -1, or the verdict of a program that read the keyboard (its exit
+    mov     [rel kbd_verdict], eax              ; code and its typed lines), which then has no reply to compare
+    test    eax, eax
+    jns     .noreply
     cmp     byte [rel preflight_stop], 0
     jne     .noreply
     call    show_reply
@@ -2014,6 +2029,12 @@ reply_finish:
     jne     .v
     cmp     byte [rel dk_failed], 0
     jne     .v
+    mov     eax, [rel kbd_verdict]              ; LA93: the keyboard's program
+    test    eax, eax
+    js      .nokbd
+    mov     [rel verdict], eax
+    jmp     .v
+.nokbd:
     cmp     byte [rel preflight_stop], 0
     jne     .ok
     cmp     dword [rel exit_code], 1
