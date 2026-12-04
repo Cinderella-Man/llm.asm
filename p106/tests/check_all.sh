@@ -15,6 +15,8 @@
 #        PINC=<r15's prompt_inputs.inc> (with OGKM: the port's own start state against the dumps, check_fresh.sh)] \
 #       [LISTS_WORK=<the censuses r15w1 r18a r18b r18c r19 r20a r20b r20c r20d with the cubin tables> (the lists made
 #        again, check_lists.sh)] \
+#       [DISK_IMAGES=<p106/own/disk_image.sh's output for 512 and 4096> (in the disk image, Dockerfile.disk, which has
+#        QEMU: own.bin reads the table from the encrypted test disks through its AHCI driver, qemu_disk_test.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
@@ -80,5 +82,8 @@ check dual             "LISTINGS"            p106/tests/check_dual.sh
 check chat_text        "FLASHNEXT_VOCAB CHAT_TEMPLATE CHAT_ORACLE MASK_ORACLE_DIR LLAMA_TREE" p106/tests/chat/check_chat_text.sh
 check chat_inputs      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_inputs.sh
 check chat_resume      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_resume.sh
+check own_xts          ""                    p106/tests/disk/check_xts.sh
+check own_readonly     ""                    p106/tests/disk/check_readonly.sh
+check own_disk         "DISK_IMAGES"         p106/own/qemu_disk_test.sh "$tmp/own_disk" "${DISK_IMAGES:-}"
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]

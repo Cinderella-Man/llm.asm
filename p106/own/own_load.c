@@ -34,6 +34,12 @@
 //                     and checked, the channels idle), nothing sent to the cards, so the hold stays usable for a switch
 //   --qemu <MiB>      the reply mode for the QEMU bench: no framebuffer, PCI or IOMMU read here, System RAM taken as
 //                     [1 MiB, <MiB> MiB), no kexec; with --save-segs <file> the segments written for qemu_entry
+//   --disk <map>      LA91: the files of table_map.py's map are read from the disk by own.bin itself after the switch
+//                     (AHCI, read commands only, AES-XTS as dm-crypt); --disk-key-stdin (the volume key from a pipe:
+//                     `cryptsetup luksDump --dump-volume-key` output; never into a file) or --disk-key-file (test
+//                     disks only); --disk-draft <file> ("context" and "feed" token lines: the next token's rows asked
+//                     for ahead); --disk-dev <path> (hosted: the raw sectors from this device or image, read only);
+//                     --disk-flags <n> (tests). p106/own/own_disk_load.c, p106/docs/own_disk.md
 //
 // What it reads: the firmware framebuffer from /sys/kernel/boot_params (the kernel's screen_info: it must be the EFI
 // or VESA linear framebuffer, and the display device it lives in must have no driver bound, since i915 switches the
@@ -46,6 +52,7 @@
 //   gcc -O2 -static -Wl,-Ttext-segment=0x10000000 -Wall -o own_load own_load.c
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -67,6 +74,7 @@
 #include <x86intrin.h>
 
 #include "own_params.h"
+#include "own_disk.h"                    // LA91: the disk record, FK_DISK files
 
 struct kexec_segment_ {
     const void * buf;
@@ -165,7 +173,8 @@ static uint64_t tsc_rate(void) {
 #define UNFIXED_VA 0x700000000000ull         // own_layer.asm: where the layer places mappings the program lets it place
 #define MAXBLOBFILE 4096
 
-struct bfile { char path[256]; uint32_t kind; uint64_t fsize; uint8_t * data; size_t dlen; struct own_range * rg; uint32_t nrg; };
+struct bfile { char path[256]; uint32_t kind; uint64_t fsize; uint8_t * data; size_t dlen; struct own_range * rg; uint32_t nrg;
+               struct own_extent * ext; uint32_t next; };    // ext: FK_DISK (LA91)
 static struct bfile bfiles[MAXBLOBFILE];
 static int nbfile;
 
@@ -418,7 +427,9 @@ static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
     for (int i = 0; i < argc; i++) off += strlen(argv[i]) + 1;
     off = (off + 4095) & ~(size_t) 4095;
     size_t total = off;
-    for (int i = 0; i < nbfile; i++) total += ((bfiles[i].dlen + 7) & ~(size_t) 7) + bfiles[i].nrg * sizeof(struct own_range);
+    for (int i = 0; i < nbfile; i++)
+        total += ((bfiles[i].dlen + 7) & ~(size_t) 7) + bfiles[i].nrg * sizeof(struct own_range) +
+                 bfiles[i].next * sizeof(struct own_extent);
     total = (total + 4095) & ~(size_t) 4095;
     uint8_t * b = calloc(1, total);
     struct own_blob * h = (struct own_blob *) b;
@@ -442,7 +453,7 @@ static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
         size_t data_at = off;
         memcpy(b + off, f->data, f->dlen);
         off += (f->dlen + 7) & ~(size_t) 7;
-        if (r->kind == FK_ROWS) {
+        if (r->kind == FK_ROWS || r->kind == FK_DISK) {
             r->n_range = f->nrg;
             r->data = off;
             for (uint32_t k = 0; k < f->nrg; k++) {
@@ -451,11 +462,19 @@ static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
                 memcpy(b + off, &g, sizeof(g));
                 off += sizeof(g);
             }
+            if (r->kind == FK_DISK) {                  // LA91: its extents
+                *(uint32_t *) ((uint8_t *) r + FR_XN) = f->next;
+                *(uint64_t *) ((uint8_t *) r + FR_XOFF) = off;
+                memcpy(b + off, f->ext, f->next * sizeof(struct own_extent));
+                off += f->next * sizeof(struct own_extent);
+            }
         } else r->data = data_at;
     }
     *outn = total;
     return b;
 }
+
+#include "own_disk_load.c"                // LA91: --disk, the key, the hosted raw reader
 
 // the program's image: its PT_LOAD segments laid out from the lowest address (page-aligned)
 struct elf_img { uint8_t * img; uint64_t lo, hi, entry, filesz; };
@@ -604,7 +623,8 @@ static void usage(void) {
                     "                [--save <file>] <own.bin> [--exec | --hosted]\n"
                     "       own_load [options] <own.bin> [--exec | --hosted] --reply <program> --state <file> [--tree <dir>]...\n"
                     "                [--file <path>]... [--rows <manifest>] [--vocab <gguf>] [--temp-stop <C>] [--out-dir <dir>]\n"
-                    "                [--qemu <MiB> --save-segs <file>] -- <the program's arguments>\n"
+                    "                [--qemu <MiB> --save-segs <file>] [--disk <map> (--disk-key-stdin | --disk-key-file <f>)\n"
+                    "                [--disk-draft <f>] [--disk-dev <raw, hosted>] [--disk-flags <n>]] -- <the program's arguments>\n"
                     "       own_load --unload\n");
 }
 
@@ -624,6 +644,7 @@ int main(int argc, char ** argv) {
             prog_argv = argv + a + 1;
             prog_argc = argc - a - 1;
             break;
+        } else if (disk_opt(argc, argv, &a)) {      // LA91
         } else if (!strcmp(s, "--reply") && a + 1 < argc) reply_path = argv[++a];
         else if (!strcmp(s, "--state") && a + 1 < argc) state_path = argv[++a];
         else if (!strcmp(s, "--rows") && a + 1 < argc) rows_path = argv[++a];
@@ -676,6 +697,14 @@ int main(int argc, char ** argv) {
     }
     if (qemu_mb && (!reply_path || exec || hosted || !segs_path)) {
         fprintf(stderr, "--qemu is for the reply mode with --save-segs, without --exec or --hosted\n");
+        return 2;
+    }
+    if (disk_map_path && (!reply_path || (disk_key_stdin && (segs_path || save_path)))) {
+        fprintf(stderr, "--disk is for the reply mode, and the real key (--disk-key-stdin) never goes into a file\n");
+        return 2;
+    }
+    if (disk_no_cards && !hosted) {
+        fprintf(stderr, "--no-cards is for a hosted dry run only\n");
         return 2;
     }
     if (reply_path && !dest_set) dest = 0x4000000;     // 64 MiB: above the reply program's image (0x400000 up)
@@ -778,7 +807,7 @@ int main(int argc, char ** argv) {
         }
         unsigned long vendor, cls;
         if (read_hex_file(names[i], "vendor", &vendor) && read_hex_file(names[i], "class", &cls) && vendor == 0x10de &&
-            (cls >> 8) == 0x0302 && nc < OWN_MAXCARD)
+            (cls >> 8) == 0x0302 && nc < OWN_MAXCARD && !disk_no_cards)
             cards[nc++] = names[i];
     }
     if (disp[0]) {
@@ -1051,6 +1080,7 @@ cards_done:
         for (int i = 0; i < nfile; i++) blob_add_data(files[i], files[i]);
         if (rows_path) blob_add_rows(rows_path);
         if (vocab_path) blob_add_vocab(vocab_path);
+        disk_load(qemu_mb != 0);                     // LA91
         char ** pa = calloc((size_t) prog_argc + 2, sizeof(char *));
         const char * base = strrchr(reply_path, '/');
         pa[0] = (char *) (base ? base + 1 : reply_path);
@@ -1158,6 +1188,7 @@ cards_done:
             }
             memcpy(m, elf.img, elf.hi - elf.lo);
             pb->blob = (uint64_t) (uintptr_t) blobm;
+            disk_hosted(blobm);                      // LA91
             static struct own_hcb hcb;
             hcb.write = hc_write;
             hcb.map_phys = hc_map_phys;
@@ -1228,6 +1259,7 @@ cards_done:
             return 1;
         }
         printf("segments written to %s: %lu, entry %#llx\n", segs_path, nseg, (unsigned long long) dest);
+        disk_wipe(blobm, blobn);
         return 0;
     }
     uint8_t * dis;
@@ -1236,8 +1268,10 @@ cards_done:
         fprintf(stderr, "kexec_load is disabled (/proc/sys/kernel/kexec_load_disabled)\n");
         return 1;
     }
-    if (syscall(SYS_kexec_load, (unsigned long) dest, nseg, segs, 0UL /* KEXEC_ARCH_DEFAULT */) != 0) {
-        fprintf(stderr, "kexec_load: %s\n", strerror(errno));
+    int kerr = syscall(SYS_kexec_load, (unsigned long) dest, nseg, segs, 0UL /* KEXEC_ARCH_DEFAULT */) != 0 ? errno : 0;
+    disk_wipe(blobm, blobn);                           // LA91: the kernel holds its own copy now
+    if (kerr) {
+        fprintf(stderr, "kexec_load: %s\n", strerror(kerr));
         return 1;
     }
     uint8_t * kl;

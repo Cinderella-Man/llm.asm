@@ -31,6 +31,7 @@ default rel
 org 0
 
 %include "own_params.inc"
+%include "own_disk.inc"                         ; LA91: the disk record, FK_DISK
 
 %define C_BG            0
 %define C_TEXT          1
@@ -2715,6 +2716,7 @@ beep:                                           ; edx = PIT divisor, ecx = milli
 ; ============================================================================
 ; constant data
 %include "own_layer.asm"
+%include "own_disk.asm"                         ; LA91: the n-gram table read from the SSD
 
 ; ============================================================================
 s_pass:     db "PASS", 0
@@ -2843,5 +2845,6 @@ alignb 16
 sc_stack:       resb 65536
 sc_stack_top:
 cap_buf:        resb CAP_SIZE
+    DISK_BSS                                    ; LA91 (own_disk.asm)
 alignb 4096
 mem_end:

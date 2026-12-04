@@ -6,11 +6,13 @@ for each reply pass the fed token's row of token_embd (shard 1) and its 16 n-gra
 Llama's reply tokens 1 to N_REPLY (the last token is drawn, never fed); if the port drew another token, its rows would
 not be in RAM and the reply test would stop with "the reply's input code failed" (the layer answers -EIO).
 
-  handover_rows.py <prompt_inputs.inc> <shard 1 path> <shard 3 path> [--check <ple harness>] > rows.txt
+  handover_rows.py <prompt_inputs.inc> <shard 1 path> <shard 3 path> [--check <ple harness>] [--draft <file>] > rows.txt
 
 Reads the build's prompt_inputs.inc (EMB_OFF, EMB_ROW, PLE_OFF, PLE_ROW, PLE_NGRAM_N, N_REPLY, seq_prompt, ml_reply,
 ple_rec). Writes "<path> <offset> <bytes>  # what" lines. --check runs p106/tests/ple/ple_harness (built by
-check_ple.sh's commands) on the same tokens and stops if a row id differs from this script's.
+check_ple.sh's commands) on the same tokens and stops if a row id differs from this script's. --draft <file> (LA91)
+also writes own_load's --disk-draft file: "context" (the prompt's last n_gram - 1 tokens) and "feed" (the tokens the
+reply passes feed, Miner Llama's reply 1 to N_REPLY), so own.bin asks for each next token's n-gram rows ahead.
 """
 import re
 import struct
@@ -64,6 +66,11 @@ def ple_rows(tok, preds, rec):
 def main():
     args = sys.argv[1:]
     harness = None
+    draft = None
+    if "--draft" in args:
+        i = args.index("--draft")
+        draft = args[i + 1]
+        del args[i:i + 2]
     if "--check" in args:
         i = args.index("--check")
         harness = args[i + 1]
@@ -99,6 +106,10 @@ def main():
         if got != want:
             raise SystemExit("handover_rows: the harness's rows differ from this script's")
         print(f"handover_rows: {len(feeds)} tokens' n-gram rows as gp10x_ple_rows gives them", file=sys.stderr)
+    if draft:
+        ctx = tseq[n_prompt - (ng - 1):n_prompt]
+        with open(draft, "w") as f:
+            f.write("context " + " ".join(map(str, ctx)) + "\nfeed " + " ".join(str(t) for t, _ in feeds) + "\n")
     print(f"# handover_rows.py {inc}: {n_reply} reply passes, {len(lines)} rows")
     print("\n".join(lines))
 

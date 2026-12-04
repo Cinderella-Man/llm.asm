@@ -152,6 +152,7 @@ reply_run:
     call    host_flush_text                     ; the card lines so far, then every line as it is written
     mov     byte [rel host_live], 1
 .stack:
+    call    disk_init                           ; LA91: the disk, when the loader handed over its map
     ; the program's stack, its arguments as Linux lays them out (argc, argv, 0, envp 0, auxv), RSP 16-aligned
     mov     rcx, STACK_BYTES
     call    va_alloc
@@ -407,6 +408,8 @@ layer_dispatch:
     je      .clock
     cmp     rax, 257
     je      .openat
+    cmp     rax, 221                            ; LA91: posix_fadvise (WILLNEED asks the disk ahead)
+    je      .fadvise
     ; not served: said (the first 16), -ENOSYS
     inc     dword [rel n_unserved]
     cmp     dword [rel n_unserved], 16
@@ -435,6 +438,13 @@ layer_dispatch:
     mov     rdx, [rbx + 24]
     mov     rcx, -1                             ; at the file position
     call    sys_read_at
+    jmp     .ret
+.fadvise:
+    mov     edi, [rbx + 8]
+    mov     rsi, [rbx + 16]
+    mov     rdx, [rbx + 24]
+    mov     ecx, [rbx + 32]
+    call    disk_fadvise
     jmp     .ret
 .pread:
     mov     edi, [rbx + 8]
@@ -977,6 +987,7 @@ sys_read_at:
 ; file_read(rsi = file record, rdi = buffer, rdx = bytes, rcx = offset) -> rax = bytes read (0 at the end), or -EIO
 ; (a FK_ROWS read that no range holds whole: said, the first 8 times)
 file_read:
+    call    disk_watch                          ; LA91: a token's row of token_embd: its n-gram rows asked for
     push    rbx
     push    r12
     push    r13
@@ -1003,6 +1014,15 @@ file_read:
     add     rsi, r14
     jmp     .copy
 .rows:
+    cmp     dword [rbx + FR_KIND], FK_DISK      ; LA91: read from the disk by own.bin (own_disk.asm)
+    jne     .rows2
+    mov     rsi, rbx
+    mov     rdi, r12
+    mov     rdx, r13
+    mov     rcx, r14
+    call    disk_file_read
+    jmp     .r
+.rows2:
     cmp     dword [rbx + FR_KIND], FK_ROWS
     jne     .eio
     mov     ecx, [rbx + FR_NRANGE]
@@ -1342,8 +1362,11 @@ sys_mmap:
     cmp     dword [rbx + FD_KIND], FDK_FILE
     jne     .ebadf
     mov     rbx, [rbx + FD_FILE]
+    cmp     dword [rbx + FR_KIND], FK_DISK      ; LA91: read from the disk by pread: absent too
+    je      .absent
     cmp     dword [rbx + FR_KIND], FK_ROWS
     jne     .data
+.absent:
     ; a file of which only rows were handed over (the shards): nothing mapped; a read through the mapping faults
     call    .where
     inc     dword [rel n_absent]
@@ -1980,12 +2003,16 @@ reply_finish:
     jne     .noreply
     call    show_reply
 .noreply:
+    call    disk_summary                        ; LA91: the disk's lines; 1 if a row read from it was wrong
+    mov     [rel dk_failed], al
     ; the verdict: the program's own (exit 0 when all 24 tokens are Miner Llama's)
     ; the verdict: the reply. PASS when the program ran to its end (exit 0, or 1: its own buffer and hop compares;
     ; with the port's own start state its hop lines compare against the receiving card's zeroed buffer, LA96) and its
     ; tokens are Miner Llama's in every place; the preflight passes at its stop
     mov     dword [rel verdict], 1
     cmp     byte [rel too_hot], 0
+    jne     .v
+    cmp     byte [rel dk_failed], 0
     jne     .v
     cmp     byte [rel preflight_stop], 0
     jne     .ok

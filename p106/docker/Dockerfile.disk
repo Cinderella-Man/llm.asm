@@ -1,0 +1,10 @@
+# The disk bench for own.bin's table reads (QUEUES LA91, p106/docs/own_disk.md): the QEMU image (Dockerfile.qemu,
+# tagged llmasm-p106-qemu) plus Ubuntu 24.04's cryptsetup, LVM and device-mapper tools, which build a test disk the
+# way the rig's is built (LUKS2 -> LVM -> ext4) on a loop device. Building the disk needs a privileged container
+# (loop and device-mapper devices of the host's kernel; p106/own/disk_image.sh names every device it makes and
+# removes them); QEMU runs need no privileges.
+FROM llmasm-p106-qemu
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cryptsetup-bin lvm2 dmsetup fdisk \
+ && rm -rf /var/lib/apt/lists/*

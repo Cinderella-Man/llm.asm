@@ -1,0 +1,7 @@
+# the key of a throwaway test disk (p106/own/disk_image.sh 512, QUEUES LA91) as cryptsetup luksDump --dump-volume-key
+# prints it; not a secret: it opens nothing but that test disk
+MK bits:       	512
+MK dump:	70 07 2d 93 b9 0e 51 ef 97 9d e9 d3 f2 a9 a5 31 
+		82 43 5b 9e e1 dd b2 15 ed c6 0d ba 3c 0b 09 02 
+		9c d8 64 c4 e8 53 c5 b5 3d 5a 9c 40 1f c8 0a 0e 
+		c9 27 01 95 16 b1 34 51 8b 67 ca 8e 05 4d b2 64 
