@@ -53,7 +53,8 @@
 %define GPU_USERD_COPY      208     ; u64 (CPU pointer to the copy channel's USERD)
 %define GPU_CODE_VA         216     ; u64 (code arena: SET_PROGRAM_REGION base, CPU-mapped at the same VA)
 %define GPU_CODE_USED       224     ; u64 (bytes of the code arena in use; modules load at 256-byte steps)
-%define GPU_CTX_SIZE        232
+%define GPU_PCI_LOC         232     ; P106 (LA79): the card's PCI address: domain (u32), then bus, slot, function (u8)
+%define GPU_CTX_SIZE        240
 
 %define GPU_MAX_CARDS       12      ; P106: the rigs have 9; the project supports 3 to 12 cards
 %define GPU_CODE_SIZE       (16 << 20)

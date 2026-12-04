@@ -20,9 +20,17 @@ Each goes where the record's own pass uploaded it (prompt_inputs.py --reply: its
 inputs of each reply pass are also written to <snapshot folder>/../reply_in/p<pass>_c<card>.bin, for the desk check
 against Miner Llama's uploads (reply_check.py).
 
-Compared with Miner Llama's "after" dumps: the prompt's first, second and last pass, the reply's first and third.
+Compared with Miner Llama's "after" dumps: the prompt's first, second and last pass, the reply's first and third (a
+dump that is absent is skipped, and counted).
 
-  gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]
+The hold and the resume (LA79, gp10x_resume.asm): the launch slots and command buffers are in card memory, so nothing
+on the cards reads the computer's memory after the setup; with --hold the test writes its state at .setup_done (the
+model loaded, the modules, every record's buffers filled) to the state file and holds the cards until stopped; the same
+binary with --resume, while the holder holds (or after the switch), re-makes its state from the file and the cards and
+goes on from .setup_done, every copy by the CPU (dma_any), no buffer compared.
+
+  gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v] [--hold <state file>]
+  gp10x_reply_test --resume <state file> <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]
 
 Run from the fork's root; rewrites p106/tests/load/gp10x_reply_test.asm.
 
@@ -749,6 +757,230 @@ reply_summary:
     ret
 
 ; save_card(): the current record's state into the per-record arrays (cur_r)
+""")
+
+# LA79: the hold and the resume
+sub(";   gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]\n",
+    ";   gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v] [--hold <state file>]\n"
+    ";   gp10x_reply_test --resume <state file> <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]\n"
+    ";\n"
+    "; LA79 (gp10x_resume.asm): the launch slots and command buffers in card memory; --hold writes the state at\n"
+    "; .setup_done to the state file and holds the cards until stopped; --resume (while the holder holds, or after the\n"
+    "; switch) re-makes that state from the file and the cards and goes on from .setup_done, its copies by the CPU\n"
+    "; (dma_any), no buffer compared (a dump that is absent is skipped in any run).\n")
+sub("extern gp10x_q3k_rows, gp10x_iq4nl_rows, gp10x_pass_small, gp10x_ple_rows, gp10x_mt_seed, gp10x_uniform\n",
+    "extern gp10x_q3k_rows, gp10x_iq4nl_rows, gp10x_pass_small, gp10x_ple_rows, gp10x_mt_seed, gp10x_uniform\n"
+    "extern gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, g_resumed\n")
+# the launch slots and the command buffer in card memory (CPU-mapped through BAR1, write-combined)
+sub("    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA\n",
+    "    mov     esi, GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC   ; LA79: in card memory\n", 2)
+sub("rin_buf:    resb 65536                          ; a card's reply inputs, as uploaded, for reply_in/\n",
+    "rin_buf:    resb 65536                          ; a card's reply inputs, as uploaded, for reply_in/\n"
+    "hold_path:  resq 1                              ; LA79: --hold's state file, or 0\n"
+    "nskip:      resq 1                              ; buffers not compared (no dump, or a resumed run)\n"
+    "cskip:      resq 1                              ; the same, on the current card in this pass\n"
+    "ragree:     resq 1                              ; reply tokens as Miner Llama's from the start\n")
+sub('s_rfail:    db "the reply\'s input code failed at reply pass ", 0\n',
+    's_rfail:    db "the reply\'s input code failed at reply pass ", 0\n'
+    's_skip:     db " not compared (no dump, or a resumed run)", 10, 0\n'
+    's_cskip:    db " buffers not compared", 10, 0\n'
+    's_pass_skip: db " buffer compares skipped (no dumps, or a resumed run): the check is the reply", 10, 0\n')
+# the arguments: --resume first; else the three paths, then -v and --hold <state file>
+sub("""_start:
+    mov     rax, [rsp]
+    cmp     rax, 4
+    jb      .usage
+    mov     rcx, [rsp + 16]
+    mov     [argv1], rcx
+    mov     rcx, [rsp + 24]
+    mov     [argv2], rcx
+    mov     rcx, [rsp + 32]
+    mov     [argv3], rcx
+    cmp     rax, 5
+    jb      .quiet
+    mov     rcx, [rsp + 40]
+    cmp     word [rcx], '-v'
+    jne     .quiet
+    mov     dword [g_gpu_verbose], 1
+.quiet:
+""", """_start:
+    mov     rax, [rsp]
+    cmp     rax, 2
+    jb      .usage
+    mov     rcx, [rsp + 16]                     ; LA79: --resume <state file> <shard 1> <snapshot folder> <shard 3>
+    mov     rdx, '--resume'
+    cmp     [rcx], rdx
+    jne     .no_resume
+    cmp     byte [rcx + 8], 0
+    jne     .no_resume
+    cmp     rax, 6
+    jb      .usage
+    mov     rdi, [rsp + 24]                     ; the holder's state
+    lea     rsi, [rsp + 32]                     ; this run's paths: a file the holder mapped is taken from here
+    lea     rdx, [rax - 3]                      ; when its file name matches
+    call    gp10x_resume
+    test    rax, rax
+    jnz     .resume_fail
+    mov     rcx, [rsp + 32]                     ; the holder's state now; this run's arguments into it
+    mov     [argv1], rcx
+    mov     rcx, [rsp + 40]
+    mov     [argv2], rcx
+    mov     rcx, [rsp + 48]
+    mov     [argv3], rcx
+    mov     qword [hold_path], 0
+    mov     dword [g_gpu_verbose], 0
+    cmp     qword [rsp], 7
+    jb      .resumed
+    mov     rcx, [rsp + 56]
+    cmp     word [rcx], '-v'
+    jne     .resumed
+    mov     dword [g_gpu_verbose], 1
+.resumed:
+    and     rsp, -16
+    jmp     .setup_done
+.resume_fail:
+    mov     edi, 2
+    jmp     .exit
+.no_resume:
+    cmp     rax, 4
+    jb      .usage
+    mov     rcx, [rsp + 16]
+    mov     [argv1], rcx
+    mov     rcx, [rsp + 24]
+    mov     [argv2], rcx
+    mov     rcx, [rsp + 32]
+    mov     [argv3], rcx
+    mov     ebx, 4                              ; the options: -v, --hold <state file> (LA79)
+.opt:
+    cmp     rbx, [rsp]
+    jae     .quiet
+    mov     rcx, [rsp + 8 + rbx * 8]
+    cmp     word [rcx], '-v'
+    jne     .opt_hold
+    mov     dword [g_gpu_verbose], 1
+    inc     ebx
+    jmp     .opt
+.opt_hold:
+    cmp     dword [rcx], '--ho'
+    jne     .usage
+    cmp     word [rcx + 4], 'ld'
+    jne     .usage
+    cmp     byte [rcx + 6], 0
+    jne     .usage
+    lea     rax, [rbx + 1]
+    cmp     rax, [rsp]
+    jae     .usage
+    mov     rcx, [rsp + 16 + rbx * 8]
+    mov     [hold_path], rcx
+    add     ebx, 2
+    jmp     .opt
+.quiet:
+""")
+# the hold at .setup_done
+sub(""".setup_done:
+    mov     r15d, 8 """, """.setup_done:
+    cmp     qword [hold_path], 0                ; LA79: the hold: the state written, then the cards held until stopped
+    je      .no_hold
+    mov     r15d, 9                             ; 9: the hold's state file
+    mov     rdi, [hold_path]
+    call    gp10x_hold_save
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    call    gp10x_hold_wait
+.no_hold:
+    mov     r15d, 8 """)
+# every copy through dma_any: gpu_dma_copy before a resume, the CPU after it
+n = src.count("    call    gpu_dma_copy")
+src = src.replace("    call    gpu_dma_copy", "    call    dma_any")     # (with or without a comment after it)
+print(f"{n} copies through dma_any")
+# the compares: none in a resumed run; an absent dump skipped
+sub("""    mov     rdi, [rbx + 16]                     ; the after dump
+    mov     rcx, [cur_regva]
+    mov     rsi, [rcx + r12 * 8]
+    mov     rdx, [rbx]
+    call    compare_file
+    test    rax, rax
+    js      .cmp_fail
+    jnz     .cmp_diff
+""", """    cmp     dword [g_resumed], 0                ; LA79: no compares in a resumed run (20 GB through the window)
+    jne     .cmp_skip
+    mov     rdi, [rbx + 16]                     ; the after dump
+    mov     rcx, [cur_regva]
+    mov     rsi, [rcx + r12 * 8]
+    mov     rdx, [rbx]
+    call    compare_file
+    test    rax, rax
+    jns     .cmp_got
+    cmp     rax, -2                             ; no such dump (a copy of the census's starting state only)
+    je      .cmp_skip
+    jmp     .cmp_fail
+.cmp_got:
+    jnz     .cmp_diff
+""")
+sub(""".cmp_fail:
+    mov     r14, rax
+    jmp     .fail
+""", """.cmp_skip:
+    inc     qword [nskip]
+    inc     qword [cskip]
+    lea     rdi, [s_skip]
+    call    sys_write_str
+    jmp     .cmp_next
+.cmp_fail:
+    mov     r14, rax
+    jmp     .fail
+""")
+sub("""    mov     r15d, 6                             ; 6: every buffer against its "after" dump
+    xor     r12d, r12d
+""", """    mov     r15d, 6                             ; 6: every buffer against its "after" dump
+    mov     qword [cskip], 0
+    xor     r12d, r12d
+""")
+sub("""    cmp     qword [ndiff], 0
+    jne     .card_some
+    lea     rdi, [s_allsame]
+""", """    cmp     qword [ndiff], 0
+    jne     .card_some
+    cmp     qword [cskip], 0                    ; LA79: buffers not compared
+    je      .card_same
+    mov     rdi, [cskip]
+    call    sys_print_u64
+    lea     rdi, [s_cskip]
+    call    sys_write_str
+    jmp     .card_hop
+.card_same:
+    lea     rdi, [s_allsame]
+""")
+sub(""".agree_done:
+    lea     rdi, [s_ragree1]
+""", """.agree_done:
+    mov     [ragree], r13
+    lea     rdi, [s_ragree1]
+""")
+sub("""    cmp     qword [nhopdiff], 0
+    jne     .pass_bad
+    lea     rdi, [s_pass_ok]
+""", """    cmp     qword [nhopdiff], 0
+    jne     .pass_bad
+    cmp     qword [nskip], 0                    ; LA79: compares skipped: the reply decides (exit 0: all its tokens)
+    jne     .pass_skipped
+    lea     rdi, [s_pass_ok]
+""")
+sub(""".pass_bad:
+    mov     rdi, [ndiff_all]
+""", """.pass_skipped:
+    mov     rdi, [nskip]
+    call    sys_print_u64
+    lea     rdi, [s_pass_skip]
+    call    sys_write_str
+    xor     edi, edi
+    cmp     qword [ragree], N_REPLY + 1
+    je      .exit
+    mov     edi, 1
+    jmp     .exit
+.pass_bad:
+    mov     rdi, [ndiff_all]
 """)
 
 open("p106/tests/load/gp10x_reply_test.asm", "w", encoding="utf-8").write(src)

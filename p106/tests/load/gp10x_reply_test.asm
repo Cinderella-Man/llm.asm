@@ -12,7 +12,13 @@
 ;   Miner Llama's after that pass; after the prompt's last pass and every reply pass card 8's results are printed and
 ;   its first (the token drawn) is fed back.
 ;
-;   gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]
+;   gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v] [--hold <state file>]
+;   gp10x_reply_test --resume <state file> <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]
+;
+; LA79 (gp10x_resume.asm): the launch slots and command buffers in card memory; --hold writes the state at
+; .setup_done to the state file and holds the cards until stopped; --resume (while the holder holds, or after the
+; switch) re-makes that state from the file and the cards and goes on from .setup_done, its copies by the CPU
+; (dma_any), no buffer compared (a dump that is absent is skipped in any run).
 ;
 ; Prints the compared passes' buffers, card 8's results, each reply token beside Miner Llama's, the whole reply both
 ; ways and how many tokens agree from the start; then the prompt test's verdict on the compared buffers (exit 0 when
@@ -78,6 +84,7 @@ extern gp10x_module_load, gp10x_module_qmd, gp10x_module_kernel, gp10x_module_fi
 extern gp10x_push_launch, gp10x_push_sem_release, gp10x_fill_cbuf0
 extern gguf_open, gguf_find_kv, gp10x_load_model, g_ld_base
 extern gp10x_q3k_rows, gp10x_iq4nl_rows, gp10x_pass_small, gp10x_ple_rows, gp10x_mt_seed, gp10x_uniform
+extern gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, g_resumed
 
 %define N_CARDS     9
 %define N_REC       45                          ; five records a card: the prompt's first, a middle and its last pass,
@@ -254,6 +261,9 @@ s_rml:      db "reply, Miner Llama's:      ", 0
 s_ragree1:  db "reply: the first ", 0
 s_ragree2:  db " tokens as Miner Llama's", 10, 0
 s_rfail:    db "the reply's input code failed at reply pass ", 0
+s_skip:     db " not compared (no dump, or a resumed run)", 10, 0
+s_cskip:    db " buffers not compared", 10, 0
+s_pass_skip: db " buffer compares skipped (no dumps, or a resumed run): the check is the reply", 10, 0
 section .data
 rin_path:   db "../reply_in/p00_c0.bin", 0         ; in the snapshot folder; digits at 13, 14 and 17
 section .rodata
@@ -333,6 +343,10 @@ ple_f:      resd PLE_NROWS * PLE_BLOCKS * 32
 shift_cur:  resq 1                              ; LA76: this pass and card's copy and slot ranges, or 0
 rin_len:    resq 1
 rin_buf:    resb 65536                          ; a card's reply inputs, as uploaded, for reply_in/
+hold_path:  resq 1                              ; LA79: --hold's state file, or 0
+nskip:      resq 1                              ; buffers not compared (no dump, or a resumed run)
+cskip:      resq 1                              ; the same, on the current card in this pass
+ragree:     resq 1                              ; reply tokens as Miner Llama's from the start
 path:       resb 1024
 t_ts:       resq 2
 t0:         resq 1
@@ -341,6 +355,43 @@ section .text
 global _start
 _start:
     mov     rax, [rsp]
+    cmp     rax, 2
+    jb      .usage
+    mov     rcx, [rsp + 16]                     ; LA79: --resume <state file> <shard 1> <snapshot folder> <shard 3>
+    mov     rdx, '--resume'
+    cmp     [rcx], rdx
+    jne     .no_resume
+    cmp     byte [rcx + 8], 0
+    jne     .no_resume
+    cmp     rax, 6
+    jb      .usage
+    mov     rdi, [rsp + 24]                     ; the holder's state
+    lea     rsi, [rsp + 32]                     ; this run's paths: a file the holder mapped is taken from here
+    lea     rdx, [rax - 3]                      ; when its file name matches
+    call    gp10x_resume
+    test    rax, rax
+    jnz     .resume_fail
+    mov     rcx, [rsp + 32]                     ; the holder's state now; this run's arguments into it
+    mov     [argv1], rcx
+    mov     rcx, [rsp + 40]
+    mov     [argv2], rcx
+    mov     rcx, [rsp + 48]
+    mov     [argv3], rcx
+    mov     qword [hold_path], 0
+    mov     dword [g_gpu_verbose], 0
+    cmp     qword [rsp], 7
+    jb      .resumed
+    mov     rcx, [rsp + 56]
+    cmp     word [rcx], '-v'
+    jne     .resumed
+    mov     dword [g_gpu_verbose], 1
+.resumed:
+    and     rsp, -16
+    jmp     .setup_done
+.resume_fail:
+    mov     edi, 2
+    jmp     .exit
+.no_resume:
     cmp     rax, 4
     jb      .usage
     mov     rcx, [rsp + 16]
@@ -349,12 +400,30 @@ _start:
     mov     [argv2], rcx
     mov     rcx, [rsp + 32]
     mov     [argv3], rcx
-    cmp     rax, 5
-    jb      .quiet
-    mov     rcx, [rsp + 40]
+    mov     ebx, 4                              ; the options: -v, --hold <state file> (LA79)
+.opt:
+    cmp     rbx, [rsp]
+    jae     .quiet
+    mov     rcx, [rsp + 8 + rbx * 8]
     cmp     word [rcx], '-v'
-    jne     .quiet
+    jne     .opt_hold
     mov     dword [g_gpu_verbose], 1
+    inc     ebx
+    jmp     .opt
+.opt_hold:
+    cmp     dword [rcx], '--ho'
+    jne     .usage
+    cmp     word [rcx + 4], 'ld'
+    jne     .usage
+    cmp     byte [rcx + 6], 0
+    jne     .usage
+    lea     rax, [rbx + 1]
+    cmp     rax, [rsp]
+    jae     .usage
+    mov     rcx, [rsp + 16 + rbx * 8]
+    mov     [hold_path], rcx
+    add     ebx, 2
+    jmp     .opt
 .quiet:
     and     rsp, -16
     mov     r15d, 1                             ; 1: the model and the nine cards
@@ -493,13 +562,13 @@ _start:
     mov     rdi, [cur_rec + CR_NOPS]
     inc     rdi
     shl     rdi, 12                             ; a slot a launch, and one more
-    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
+    mov     esi, GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC   ; LA79: in card memory
     call    gpu_alloc
     test    rax, rax
     jz      .fail
     mov     [cmd], rax
     mov     edi, PB_BYTES
-    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA
+    mov     esi, GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC   ; LA79: in card memory
     call    gpu_alloc
     test    rax, rax
     jz      .fail
@@ -560,6 +629,16 @@ _start:
     inc     qword [cur_r]
     jmp     .card
 .setup_done:
+    cmp     qword [hold_path], 0                ; LA79: the hold: the state written, then the cards held until stopped
+    je      .no_hold
+    mov     r15d, 9                             ; 9: the hold's state file
+    mov     rdi, [hold_path]
+    call    gp10x_hold_save
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    call    gp10x_hold_wait
+.no_hold:
     mov     r15d, 8                             ; 8: the reply's input code (the shards, the tables, the generator)
     call    reply_setup
     mov     r14, rax
@@ -700,7 +779,7 @@ _start:
     mov     rdi, rax
     mov     rsi, [stage]
     mov     rdx, [rbx + 16]
-    call    gpu_dma_copy
+    call    dma_any
     inc     r12d
     jmp     .rpin_e
 .rpin_done:
@@ -731,7 +810,7 @@ _start:
     mov     rdi, [stage]
     mov     rsi, r13
     mov     rdx, [hop_have]
-    call    gpu_dma_copy                        ; what Miner Llama's hop delivered
+    call    dma_any                        ; what Miner Llama's hop delivered
     mov     rsi, [stage]
     lea     rdi, [hopbuf]
     mov     rcx, [hop_have]
@@ -780,7 +859,7 @@ _start:
     mov     rdi, r13
     mov     rsi, [stage]
     mov     rdx, [hop_have]
-    call    gpu_dma_copy
+    call    dma_any
     jmp     .hop_in_done
 .hop_missing:
     mov     r14, rax
@@ -826,7 +905,7 @@ _start:
     mov     rdi, rax
     mov     rsi, [stage]
     mov     rdx, [rbx + OP_N]
-    call    gpu_dma_copy
+    call    dma_any
     jmp     .op_next
 .copy:
     mov     edi, [rbx + OP_SREG]
@@ -844,7 +923,7 @@ _start:
     or      rax, rdx
     test    eax, 3
     jnz     .copy_odd
-    call    gpu_dma_copy
+    call    dma_any
     jmp     .op_next
 .copy_odd:
     ; a source or size not on a 4-byte step (ggml_cpy of a view into an F16 tensor): read the 256-byte-aligned
@@ -864,7 +943,7 @@ _start:
     ja      .fail
     mov     rsi, rax
     mov     rdi, [stage]
-    call    gpu_dma_copy                        ; the span, card -> host
+    call    dma_any                        ; the span, card -> host
     pop     rsi
     add     rsi, [stage]
     mov     rdi, [stage]
@@ -874,7 +953,7 @@ _start:
     pop     rdx
     pop     rdi
     mov     rsi, [stage]
-    call    gpu_dma_copy                        ; host -> the destination
+    call    dma_any                        ; host -> the destination
     inc     qword [nodd]
     jmp     .op_next
 .copy2d:
@@ -903,7 +982,7 @@ _start:
     mov     rsi, r13
     and     rsi, -0x100
     mov     rdi, [stage]
-    call    gpu_dma_copy
+    call    dma_any
     mov     eax, [rbx + OP_H]
     dec     eax
     imul    eax, [rbx + OP_DP]
@@ -920,7 +999,7 @@ _start:
     and     rsi, -0x100
     mov     [c2_dbase], rsi
     mov     rdi, [fbuf]
-    call    gpu_dma_copy
+    call    dma_any
     mov     rsi, [stage]
     add     rsi, [c2_spre]
     mov     rdi, [fbuf]
@@ -946,7 +1025,7 @@ _start:
     mov     rdi, [c2_dbase]
     mov     rsi, [fbuf]
     mov     rdx, [c2_dlen]
-    call    gpu_dma_copy
+    call    dma_any
     inc     qword [nodd]
     jmp     .op_next
 .peek:
@@ -1073,7 +1152,7 @@ _start:
     mov     rdi, [stage]
     mov     rsi, [scratch]
     mov     edx, SCRATCH
-    call    gpu_dma_copy
+    call    dma_any
     mov     rax, [nrouter]
     mov     rcx, [cur_rec + CR_RFILES]
     mov     rdi, [rcx + rax * 8]
@@ -1093,6 +1172,7 @@ _start:
     cmp     qword [cmp_pass], 0
     je      .card_hop
     mov     r15d, 6                             ; 6: every buffer against its "after" dump
+    mov     qword [cskip], 0
     xor     r12d, r12d
 .cmp:
     cmp     r12, [cur_rec + CR_NREG]
@@ -1109,15 +1189,27 @@ _start:
     call    sys_write_str
     mov     rdi, [rbx]
     call    sys_print_u64
+    cmp     dword [g_resumed], 0                ; LA79: no compares in a resumed run (20 GB through the window)
+    jne     .cmp_skip
     mov     rdi, [rbx + 16]                     ; the after dump
     mov     rcx, [cur_regva]
     mov     rsi, [rcx + r12 * 8]
     mov     rdx, [rbx]
     call    compare_file
     test    rax, rax
-    js      .cmp_fail
+    jns     .cmp_got
+    cmp     rax, -2                             ; no such dump (a copy of the census's starting state only)
+    je      .cmp_skip
+    jmp     .cmp_fail
+.cmp_got:
     jnz     .cmp_diff
     lea     rdi, [s_same]
+    call    sys_write_str
+    jmp     .cmp_next
+.cmp_skip:
+    inc     qword [nskip]
+    inc     qword [cskip]
+    lea     rdi, [s_skip]
     call    sys_write_str
     jmp     .cmp_next
 .cmp_fail:
@@ -1224,6 +1316,14 @@ _start:
     call    sys_write_str
     cmp     qword [ndiff], 0
     jne     .card_some
+    cmp     qword [cskip], 0                    ; LA79: buffers not compared
+    je      .card_same
+    mov     rdi, [cskip]
+    call    sys_print_u64
+    lea     rdi, [s_cskip]
+    call    sys_write_str
+    jmp     .card_hop
+.card_same:
     lea     rdi, [s_allsame]
     call    sys_write_str
     jmp     .card_hop
@@ -1247,7 +1347,7 @@ _start:
     mov     rsi, rax
     mov     rdi, [stage]
     mov     rdx, [cur_rec + CR_HOUT_BYTES]
-    call    gpu_dma_copy                        ; the hop's bytes as the port computed them
+    call    dma_any                        ; the hop's bytes as the port computed them
     lea     rdi, [hopbuf]
     mov     rsi, [stage]
     mov     rcx, [cur_rec + CR_HOUT_BYTES]
@@ -1276,7 +1376,7 @@ _start:
     mov     rsi, rax
     mov     rdi, [stage]
     mov     rdx, [rbx + 16]
-    call    gpu_dma_copy
+    call    dma_any
     xor     r13d, r13d
 .res_w:
     lea     rax, [r13 * 4 + 4]
@@ -1328,9 +1428,21 @@ _start:
     jne     .pass_bad
     cmp     qword [nhopdiff], 0
     jne     .pass_bad
+    cmp     qword [nskip], 0                    ; LA79: compares skipped: the reply decides (exit 0: all its tokens)
+    jne     .pass_skipped
     lea     rdi, [s_pass_ok]
     call    sys_write_str
     xor     edi, edi
+    jmp     .exit
+.pass_skipped:
+    mov     rdi, [nskip]
+    call    sys_print_u64
+    lea     rdi, [s_pass_skip]
+    call    sys_write_str
+    xor     edi, edi
+    cmp     qword [ragree], N_REPLY + 1
+    je      .exit
+    mov     edi, 1
     jmp     .exit
 .pass_bad:
     mov     rdi, [ndiff_all]
@@ -1688,6 +1800,7 @@ reply_summary:
     inc     r13d
     jmp     .agree
 .agree_done:
+    mov     [ragree], r13
     lea     rdi, [s_ragree1]
     call    sys_write_str
     mov     rdi, r13
@@ -2012,7 +2125,7 @@ file_to_vram:
     mov     rdi, r12
     mov     rsi, [stage]
     mov     rdx, r14
-    call    gpu_dma_copy
+    call    dma_any
     add     r12, r14
     sub     r13, r14
     jmp     .chunk
@@ -2062,7 +2175,7 @@ compare_file:
     mov     rdi, [stage]                        ; the card's bytes
     mov     rsi, r12
     mov     rdx, r14
-    call    gpu_dma_copy
+    call    dma_any
     mov     edi, ebx                            ; Miner Llama's
     mov     rsi, [fbuf]
     mov     rdx, r14

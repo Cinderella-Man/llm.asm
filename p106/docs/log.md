@@ -1371,3 +1371,25 @@ tables' rows (the pass whose last token is at 256k−1) or the cache view (the n
 rotating input copies (prompt passes), the hop's sequence number (8k+1) and padding bytes change.
 
 **Not recorded:** a cache view of 3,840 cells and more, where 4-token passes move to the sparse kernel.
+
+## 2026-12-04 09:30–10:45: the hold and the resume (LA79)
+
+**What:** the reply test saves its state at its setup's end and another process of the same binary carries on from
+there, re-making that state from a file and from the cards alone, with no driver call: the step before running the
+reply after a kexec into a system without NVIDIA's driver ([resume.md](resume.md)). New: `gp10x_resume.asm`
+(`gp10x_hold_save`, `gp10x_hold_wait`, `gp10x_resume`, `dma_any`), `gp10x_state_lo.asm` and `gp10x_state_hi.asm` (the
+ends of the saved .data/.bss); the driver layer keeps each card's PCI address (`GPU_PCI_LOC`); `gen_reply_test.py`: the
+launch slots and command buffers in card memory, `--hold <state file>`, `--resume <state file> <paths>`, every copy
+through `dma_any`, an absent after dump skipped and counted.
+
+**Test, the dry run under the driver** (rig 2, census r15's window-1 state, binary md5
+`03882a1effdda353d681c6402633238a`): the holder loaded the model (201,443 ms) and held; a second process resumed on the
+same cards: 2,866 of 2,866 card-memory mappings made again through BAR1 with their fingerprints as the holder's, every
+channel idle at the holder's put counter; then the prompt's 16 passes and the reply's 23: the 8 hops after the first
+pass byte for byte Miner Llama's, **24 of 24 tokens Miner Llama's**, card 8's results bit for bit LA76's run in all 24
+draws; 32 s from start to end. The same binary without `--hold` (the reference, copies on the copy engine): the
+same hops, tokens, card 8 results and reply inputs. **PASS.**
+
+**Did not work first:** BAR1's reverse table was built for all cards before the mappings, so card 0's were looked up
+in card 8's (now card by card); four copies with a comment after the call escaped the generator's substitution and
+went to the copy engine, which then waited for ever (now all 15, and a stray `gpu_dma_copy` faults at once).

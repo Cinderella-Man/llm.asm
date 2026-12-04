@@ -13,6 +13,10 @@
 # port's llmasm_router.sm_61.cubin (tools/cublas_probe/build.sh).
 # On the rig (mkdir <the run>/reply_in first): ./gp10x_reply_test <first GGUF shard> <the run's snap folder> <third
 # GGUF shard>
+# The hold and the resume (LA79, docs/resume.md): gp10x_resume.asm linked last, after gp10x_state_hi.o, with
+# gp10x_state_lo.o first, so the state a hold saves (.data/.bss) runs from g_state_lo to g_state_hi; add
+# --hold <state file> to hold the cards at the setup's end, and run the same binary as
+# ./gp10x_reply_test --resume <state file> <first GGUF shard> <the run's snap folder> <third GGUF shard>.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -54,16 +58,17 @@ while read -r c; do
     objs="$objs $tmp/$c.mod.o"
 done < "$tmp/union/modules.txt"
 echo "modules: $(wc -l < "$tmp/union/modules.txt") cubins, $(cat "$tmp"/union/kernels_*.txt | wc -l) kernels"
-for f in nvrm_gp10x gp10x_launch gp10x_module gp10x_split gguf_p106 gp10x_load gp10x_inputs gp10x_ple gp10x_rng; do
+for f in nvrm_gp10x gp10x_launch gp10x_module gp10x_split gguf_p106 gp10x_load gp10x_inputs gp10x_ple gp10x_rng \
+        gp10x_resume gp10x_state_lo gp10x_state_hi; do
     nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
 done
 python3 -I p106/tools/launch_census/gen_prompt_test.py > /dev/null
 python3 -I p106/tools/launch_census/gen_reply_test.py > /dev/null
 nasm -f elf64 -Werror $inc -o "$tmp/reply.o" p106/tests/load/gp10x_reply_test.asm
 # shellcheck disable=SC2086
-ld -static -nostdlib -o "$out/gp10x_reply_test" "$tmp/reply.o" $objs "$tmp/gp10x_module.o" "$tmp/nvrm_gp10x.o" \
-    "$tmp/gp10x_launch.o" "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o" "$tmp/gp10x_inputs.o" \
-    "$tmp/gp10x_ple.o" "$tmp/gp10x_rng.o"
+ld -static -nostdlib -o "$out/gp10x_reply_test" "$tmp/gp10x_state_lo.o" "$tmp/reply.o" $objs "$tmp/gp10x_module.o" \
+    "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o" \
+    "$tmp/gp10x_inputs.o" "$tmp/gp10x_ple.o" "$tmp/gp10x_rng.o" "$tmp/gp10x_state_hi.o" "$tmp/gp10x_resume.o"
 python3 -I scripts/check_isa.py --profile kbl "$out/gp10x_reply_test"
 md5sum "$out/gp10x_reply_test"
 rm -rf "$tmp"

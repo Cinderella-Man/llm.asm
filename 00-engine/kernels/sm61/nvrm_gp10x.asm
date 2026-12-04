@@ -1192,6 +1192,10 @@ gpu_init:
     mov     [rbx + GPU_MINOR], eax
     mov     rax, [rsi + CARDINFO_FB_SIZE]
     mov     [rbx + GPU_FB_SIZE], rax
+    mov     eax, [rsi + CARDINFO_PCI_DOMAIN]    ; P106 (LA79): its PCI address, for a resumed run's BARs
+    mov     [rbx + GPU_PCI_LOC], eax
+    mov     eax, [rsi + CARDINFO_PCI_BUS]
+    mov     [rbx + GPU_PCI_LOC + 4], eax
 
     ; Build "/dev/nvidia<minor>" in g_dev_path
     lea     rdi, [rel g_dev_path]
