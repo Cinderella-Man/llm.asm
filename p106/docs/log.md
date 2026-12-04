@@ -1621,3 +1621,35 @@ The reply test held under the driver with the port's own start state, the hosted
 into `own.bin` instead of a Linux kernel. The end screen showed PASS: our own program resumed the reply test from the
 state handed over in memory and served it from RAM, and the nine cards wrote Miner Llama's 24 tokens with no Linux
 kernel and no NVIDIA driver. [own_program.md](own_program.md), "Step 2's switch".
+
+## 2026-12-04 12:55–14:35: launch lists past position 2,047 (LA95)
+
+**What:** LA85's lists stopped at 512 pool rows. Censuses r19 and r20a-d recorded what follows: past 512 rows some
+fields stop growing (the indexer keeps 512 pools: the top-k's `n_top` and 2-D copy, `n_kv_max` 2,051, the sparse
+counts pointer are rules of min(R, 512)) and the engine changes kernels where R and V cross its own bounds (the sparse
+attention from 20V ≥ 9n(4·min(R, 512)+3), CUB's argsort for 1-token passes from 513 rows, the radix top-k for 2+ rows
+from 1,025 and for 1 row from 4,097). `list_rules.py` now gives each pass a kind of (shape, attention, top-k), as
+`fasp_rule_takes` and `top_k_pick` pick them: fifteen kinds, 135 templates, 12,547 rules, with the quantities min(R,
+512), the sparse kernel's splits by tokens, and the radix top-k's `blocks_per_row` and `block_cols`. Kinds recorded at
+one or two positions (the prompt tails, the 1-token radix pass) take each field's rule from the same kernel in a kind
+recorded over a wide range, with the token factor ([list_rules.md](list_rules.md), "Past position 2,047").
+`gp10x_lists.asm` computes the attention and the top-k from n, R and V and looks the kind up (219 instructions); its
+call is LA85's, with kinds 8 to 14 added and 11 quantities in the state. The generator streams the logs and reads the
+runs in parallel (the nine censuses: 9.5 min, 2.4 GB).
+
+**Found:** a kind recorded at two positions can take a pointer that moves with R for an input copy by chance (L2's
+sparse pointers, 32R + 24, at copies 1 and 3 and R 64 and 512 fit a stride of 7,168): every recorded pass still
+matched, so only the rule review showed it; the copies' tensors now come only from kinds recorded at three or more
+positions. `n_pick` and the indexer go on growing past 512 rows; `n_top`, `sk1-3` and the top-k's copy do not.
+
+**Test** (the build host and image): the module's list for every pass and card of the nine censuses against the
+recorded one: 90,144 of 90,144 (r19 10,062, r20a 23,463, r20b 6,462, r20c 5,859, r20d 37,368, and LA85's 11,547 as
+before); 41 passes at the kinds' edges and the stops as expected; the kinds recorded at two positions made without
+one and checked on it: 270 of 270 card-passes; DC fitted to R ≤ 1,088 and made at 4,096, MX fitted without its 4-block
+range (R 3,136-4,096) and without its 3-block range and made there: 18,684 of 18,684; masked padding unchanged (28 slots, 27 kernels, read by
+no instruction); negative control refused (71,253 of 90,144); F, M, L4 and D templates still `layer_list.py`'s r15 records (0 entries
+differ in 36 lists); `check_all.sh` 36 of 36 (`lists` 638 s, the lists made again from the nine censuses in the build image; run before two last edits, `loo`'s held-out ranges and `check_lists.sh` writing gen's output to a file, after which `check_lists.sh` with `LISTS_WORK` and `LISTINGS` passed again on the committed tree). **PASS.**
+
+**Not covered:** s + n > 16,383 for 2 to 4 tokens (the radix top-k's 5 blocks a row for 2+ rows, not recorded), s + n >
+16,639 for 1 token (past r20d's last view), the prompt's last 4-token pass from a view of 3,840 (no census ended a 4k
+prompt there), a 2-token pass ending on a 256-cell step below 2,048: -1. QUEUES LA99 records them.

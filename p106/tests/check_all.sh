@@ -13,7 +13,8 @@
 #        built and its inputs made for r15's message, check_chat_inputs.sh; its hold and resume, check_chat_resume.sh)] \
 #       [R15W1=<census r15: launches.tsv, allocs.tsv, snap/ with window 1's "before" dumps> KTABLE=<kernel_named.tsv>
 #        PINC=<r15's prompt_inputs.inc> (with OGKM: the port's own start state against the dumps, check_fresh.sh)] \
-#       [LISTS_WORK=<the censuses r15w1 r18a r18b r18c r19 with the cubin tables> (the lists made again, check_lists.sh)] \
+#       [LISTS_WORK=<the censuses r15w1 r18a r18b r18c r19 r20a r20b r20c r20d with the cubin tables> (the lists made
+#        again, check_lists.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u

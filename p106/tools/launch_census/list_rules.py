@@ -12,11 +12,14 @@ pass's first launch) and send (the last) are kept apart, as the port carries the
 allocation log: the card's device allocations live at the pass (not its weights, which are region -1), numbered as
 census r15's snapshot numbers them (by its address order), so the lists fit the reply test's records; the runs
 allocate the same buffers in the same order (checked). A pointer into another card's buffer or host memory (the hop
-mailbox) is region 64 + 16·card + index or 256 + the host allocation's index. Passes past R_MAX pool rows are left out
-(other lists, docs/list_rules.md "Where the rules stop").
+mailbox) is region 64 + 16·card + index or 256 + the host allocation's index. A pass's kind is its shape and, where they
+move with the position, its attention (dense or sparse) and the pools' top-k (bitonic, CUB's argsort or radix), as
+Miner Llama picks them (LA95); passes past SN_MAX_N / SN_MAX_1 are left out (docs/list_rules.md "Where the rules stop").
 
-  list_rules.py analyse <work> <kernel_named.tsv> <kernel_structs.tsv> <out dir> [runs: r15w1 r18a r18b r18c r19]
+  list_rules.py analyse <work> <kernel_named.tsv> <kernel_structs.tsv> <out dir> [runs: r15w1 r18a r18b r18c r19
+                                                                                     r20a r20b r20c r20d]
   list_rules.py gen     <work> <kernel_named.tsv> <kernel_structs.tsv> <out dir> --cubins <dir> --tensors <tsv> [runs]
+  list_rules.py loo     <work> <kernel_named.tsv> <kernel_structs.tsv> <out dir> [runs]
   list_rules.py pads    <nvdisasm listings dir> <masks.tsv>
   list_rules.py queries <expected.tsv> <out>; stops queries <out>; stops check <harness output>
   list_rules.py check   <expected.tsv> <harness output>
@@ -151,6 +154,9 @@ class Run:
         self.read_allocs()
         self.number_regions(numbering)
         self.read_passes()
+        self.read_info()
+        for a in ("ops", "op_t", "iv", "iv_lo", "rnum", "weights", "dev", "host", "lay", "c0"):
+            self.__dict__.pop(a, None)                   # only the reading needs them (a worker sends the run back)
 
     # -- allocations ------------------------------------------------------------------------------------------
     def read_allocs(self):
@@ -246,115 +252,148 @@ class Run:
 
     # -- passes -----------------------------------------------------------------------------------------------
     def read_passes(self):
-        lay = self.lay
-        self.passes = collections.defaultdict(list)     # card -> [Pass list]
-        cur, cur_card = [], None
-        self.problems = []
-        intern = {}
-        for line in open(os.path.join(self.dir, "launches.tsv"), encoding="utf-8", errors="replace"):
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 8:
-                continue
-            c = int(f[1])
-            if c != cur_card:
-                if cur:
-                    self.passes[cur_card].append(cur)
-                cur, cur_card = [], c
-            cur.append(f)
-        if cur:
-            self.passes[cur_card].append(cur)
-        self.cards = sorted(self.passes)
-        npass = {len(self.passes[c]) for c in self.cards}
-        if len(npass) != 1:
-            raise SystemExit(f"{self.name}: cards with other pass counts: "
-                             f"{ {c: len(self.passes[c]) for c in self.cards} }")
-        self.npass = npass.pop()
-        self.lists = {}                                 # (card, pass) -> (ops tuple, hop_in, hop_out, results)
-        self.nlaunch = 0
-        for c in self.cards:
-            for k, p in enumerate(self.passes[c]):
-                p = [f for f in p if KEEPALIVE not in f[3]]
-                ops, hin, hout = [], None, None
-                for i, f in enumerate(p):
-                    t, name = int(f[0]), norm(f[3])
-                    raw = bytes.fromhex(f[8]) if len(f) > 8 else b""
-                    blob, rel = bytearray(raw), []
-                    for w, typed in lay.pointer_words(name, len(raw)):
-                        v = struct.unpack_from("<Q", raw, w)[0]
-                        if not v or not (typed or (USER_LO <= v < USER_HI and v & 3 == 0)):
-                            continue
-                        hit = self.where(v, t, c)
-                        if hit is None:
-                            if typed:
-                                self.problems.append(f"{self.name} card {c} pass {k} {short(name)} word {w}: "
-                                                     f"{v:#x} in no buffer")
-                            continue
-                        rel.append((w, hit[0], hit[1]))
-                        blob[w:w + 8] = bytes(8)
-                    g = tuple(int(x) for x in f[4].split(","))
-                    b = tuple(int(x) for x in f[5].split(","))
-                    op = ("L", name, g, b, int(f[6]), bytes(blob), tuple(rel))
-                    op = intern.setdefault(op, op)
-                    if "k_hop_mb_recv" in name and i == 0:
-                        hin = op
-                        continue
-                    if "k_hop_mb_send" in name and i == len(p) - 1:
-                        hout = op
-                        continue
-                    ops.append((t, op))
-                self.nlaunch += len(p)
-                t_first, t_last = int(p[0][0]), int(p[-1][0])
-                lo, hi = bisect.bisect_right(self.op_t, t_first), bisect.bisect_left(self.op_t, t_last)
-                for f in self.ops[lo:hi]:
-                    t = int(f[0])
-                    if int(f[1]) != c and not f[2].startswith("cudaMemcpy"):
-                        continue
-                    d = self.where(int(f[3], 16), t, c)
-                    if d is None or not (0 <= d[0] < FOREIGN or d[0] == -1):
-                        continue                         # not one of the card's buffers
-                    n = int(f[4])
-                    if f[2].startswith("cudaMemcpy") and f[7] == "1":
-                        continue                         # an upload: the pass's inputs (below)
-                    if f[2].startswith("cudaMemset"):
-                        ops.append((t, intern.setdefault(("F", d[0], d[1], n, int(f[7]) & 0xff),
-                                                         ("F", d[0], d[1], n, int(f[7]) & 0xff))))
-                        continue
+        """The launch log cut into passes per card (a card's pass: its launches with no other card's launch between
+        them; the k-th run of each card is its k-th pass), each pass made into its list as it is read: the log is
+        streamed (census r20d's is 3.5 GB). A launch's list item depends on the time only through the allocations, so
+        once the last allocation event is past, items are memoized by their log fields."""
+        self.lists, self.problems, self.nlaunch = {}, [], 0
+        self.c0 = []                                    # card 0's passes: (tokens, first and last launch time)
+        intern, memo = {}, {}
+        ev = [a[3] for a in self.dev + self.host] + [a[4] for a in self.dev + self.host if a[4] is not None]
+        t_stable = max(ev) if ev else 0
+        npass = collections.Counter()
+        prev_last = {}                                  # card -> its previous pass's last launch time (raw)
+        pending = {}                                    # card -> (k, t_last, ops, hin, hout, pin): the results wait
+
+        def launch_op(c, f, t, k):
+            key = (c, f[3], f[4], f[5], f[6], f[8] if len(f) > 8 else "")
+            if t > t_stable:
+                op = memo.get(key)
+                if op is not None:
+                    return op
+            name = norm(f[3])
+            raw = bytes.fromhex(f[8]) if len(f) > 8 else b""
+            blob, rel = bytearray(raw), []
+            for w, typed in self.lay.pointer_words(name, len(raw)):
+                v = struct.unpack_from("<Q", raw, w)[0]
+                if not v or not (typed or (USER_LO <= v < USER_HI and v & 3 == 0)):
+                    continue
+                hit = self.where(v, t, c)
+                if hit is None:
+                    if typed:
+                        self.problems.append(f"{self.name} card {c} pass {k} {short(name)} word {w}: "
+                                             f"{v:#x} in no buffer")
+                    continue
+                rel.append((w, hit[0], hit[1]))
+                blob[w:w + 8] = bytes(8)
+            g = tuple(int(x) for x in f[4].split(","))
+            b = tuple(int(x) for x in f[5].split(","))
+            op = ("L", name, g, b, int(f[6]), bytes(blob), tuple(rel))
+            op = intern.setdefault(op, op)
+            if t > t_stable:
+                memo[key] = op
+            return op
+
+        def results(c, t_last, t_next):
+            """The card's copies to the host after its pass, until its next launch."""
+            res = []
+            lo = bisect.bisect_right(self.op_t, t_last)
+            for f in self.ops[lo:]:
+                t = int(f[0])
+                if t_next is not None and t >= t_next:
+                    break
+                if f[2].startswith("cudaMemcpy") and f[7] == "2":
                     s = self.where(int(f[6], 16), t, c)
-                    if s is None or not (0 <= s[0] < FOREIGN or s[0] == -1):
-                        self.problems.append(f"{self.name} card {c} pass {k}: a copy into the card from "
-                                             f"{int(f[6], 16):#x}, not the card's")
-                        continue
-                    if f[2] == "cudaMemcpy2DAsync":
-                        dp, sp, w, h = (int(x) for x in f[8:12])
-                        op = ("C2", d[0], d[1], s[0], s[1], n, dp, sp, w, h)
-                    else:
-                        op = ("C", d[0], d[1], s[0], s[1], n)
+                    if s is not None and 0 <= s[0] < FOREIGN:
+                        res.append((s[0], s[1], int(f[4])))
+            return tuple(res)
+
+        def finish(c, t_next):
+            k, t_last, ops, hin, hout, pin = pending.pop(c)
+            self.lists[(c, k)] = (ops, hin, hout, results(c, t_last, t_next), pin)
+
+        def close(c, raw):
+            k = npass[c]
+            npass[c] += 1
+            if c in pending:
+                finish(c, int(raw[0][0]))
+            if c == 0:
+                ntok = next((int(f[4].split(",")[2]) for f in raw if "op_repeat" in f[3]), None)
+                self.c0.append((ntok, int(raw[0][0]), int(raw[-1][0])))
+            p = [f for f in raw if KEEPALIVE not in f[3]]
+            ops, hin, hout = [], None, None
+            for i, f in enumerate(p):
+                t = int(f[0])
+                op = launch_op(c, f, t, k)
+                if "k_hop_mb_recv" in op[1] and i == 0:
+                    hin = op
+                    continue
+                if "k_hop_mb_send" in op[1] and i == len(p) - 1:
+                    hout = op
+                    continue
+                ops.append((t, op))
+            self.nlaunch += len(p)
+            t_first, t_last = int(p[0][0]), int(p[-1][0])
+            lo, hi = bisect.bisect_right(self.op_t, t_first), bisect.bisect_left(self.op_t, t_last)
+            for f in self.ops[lo:hi]:
+                t = int(f[0])
+                if int(f[1]) != c and not f[2].startswith("cudaMemcpy"):
+                    continue
+                d = self.where(int(f[3], 16), t, c)
+                if d is None or not (0 <= d[0] < FOREIGN or d[0] == -1):
+                    continue                             # not one of the card's buffers
+                n = int(f[4])
+                if f[2].startswith("cudaMemcpy") and f[7] == "1":
+                    continue                             # an upload: the pass's inputs (below)
+                if f[2].startswith("cudaMemset"):
+                    op = ("F", d[0], d[1], n, int(f[7]) & 0xff)
                     ops.append((t, intern.setdefault(op, op)))
-                ops.sort(key=lambda x: x[0])
-                # the card's results: its copies to the host after the pass, until its next launch
-                res = []
-                nxt = self.passes[c][k + 1][0] if k + 1 < len(self.passes[c]) else None
-                t_next = int(nxt[0]) if nxt else None
-                lo = bisect.bisect_right(self.op_t, t_last)
-                for f in self.ops[lo:]:
-                    t = int(f[0])
-                    if t_next is not None and t >= t_next:
-                        break
-                    if f[2].startswith("cudaMemcpy") and f[7] == "2":
-                        s = self.where(int(f[6], 16), t, c)
-                        if s is not None and 0 <= s[0] < FOREIGN:
-                            res.append((s[0], s[1], int(f[4])))
-                # the pass's inputs: the card's uploads after its previous pass's last launch, up to its last launch
-                t_prev = int(self.passes[c][k - 1][-1][0]) if k else -1
-                pin = []
-                lo, hi = bisect.bisect_right(self.op_t, t_prev), bisect.bisect_left(self.op_t, t_last)
-                for f in self.ops[lo:hi]:
-                    if f[2] == "cudaMemcpyAsync" and f[7] == "1":
-                        d = self.where(int(f[3], 16), int(f[0]), c)
-                        if d is not None and 0 <= d[0] < FOREIGN:
-                            pin.append((d[0], d[1], int(f[4])))
-                self.lists[(c, k)] = (tuple(o for _, o in ops), hin, hout, tuple(res), tuple(pin))
-        self.read_info()
+                    continue
+                s = self.where(int(f[6], 16), t, c)
+                if s is None or not (0 <= s[0] < FOREIGN or s[0] == -1):
+                    self.problems.append(f"{self.name} card {c} pass {k}: a copy into the card from "
+                                         f"{int(f[6], 16):#x}, not the card's")
+                    continue
+                if f[2] == "cudaMemcpy2DAsync":
+                    dp, sp, w, h = (int(x) for x in f[8:12])
+                    op = ("C2", d[0], d[1], s[0], s[1], n, dp, sp, w, h)
+                else:
+                    op = ("C", d[0], d[1], s[0], s[1], n)
+                ops.append((t, intern.setdefault(op, op)))
+            ops.sort(key=lambda x: x[0])
+            # the pass's inputs: the card's uploads after its previous pass's last launch, up to its last launch
+            pin = []
+            lo = bisect.bisect_right(self.op_t, prev_last.get(c, -1))
+            hi = bisect.bisect_left(self.op_t, t_last)
+            for f in self.ops[lo:hi]:
+                if f[2] == "cudaMemcpyAsync" and f[7] == "1":
+                    d = self.where(int(f[3], 16), int(f[0]), c)
+                    if d is not None and 0 <= d[0] < FOREIGN:
+                        pin.append((d[0], d[1], int(f[4])))
+            prev_last[c] = int(raw[-1][0])
+            pending[c] = (k, t_last, tuple(o for _, o in ops), hin, hout, tuple(pin))
+
+        cur, cur_card = [], None
+        with open(os.path.join(self.dir, "launches.tsv"), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                f = line.rstrip("\n").split("\t")
+                if len(f) < 8:
+                    continue
+                c = int(f[1])
+                if c != cur_card:
+                    if cur:
+                        close(cur_card, cur)
+                    cur, cur_card = [], c
+                cur.append(f)
+        if cur:
+            close(cur_card, cur)
+        for c in list(pending):
+            finish(c, None)
+        self.cards = sorted(npass)
+        counts = set(npass.values())
+        if len(counts) != 1:
+            raise SystemExit(f"{self.name}: cards with other pass counts: {dict(npass)}")
+        self.npass = counts.pop()
 
     def read_info(self):
         """Per pass: tokens (card 0's first op_repeat's grid z), first position (card 0's positions upload), kind."""
@@ -369,10 +408,9 @@ class Run:
         self.n_prompt = len(json.load(open(os.path.join(self.dir, "prompt_tokens.json")))["tokens"])
         self.info = []
         prev_end = -1
-        for k, p in enumerate(self.passes[0]):
-            ntok = next((int(f[4].split(",")[2]) for f in p if "op_repeat" in f[3]), None)
+        for k, (ntok, t0, t1) in enumerate(self.c0):
             pos = None
-            lo, hi = bisect.bisect_right(up_t, prev_end), bisect.bisect_left(up_t, int(p[0][0]))
+            lo, hi = bisect.bisect_right(up_t, prev_end), bisect.bisect_left(up_t, t0)
             for t, nb, fn in ups[lo:hi]:
                 if ntok and nb == 16 * ntok:
                     try:
@@ -384,12 +422,15 @@ class Run:
                             and list(v[2 * ntok:3 * ntok]) == rng and not any(v[3 * ntok:]):
                         pos = v[0]
             self.info.append([ntok, pos, None])
-            prev_end = int(p[-1][0])
+            prev_end = t1
         if not ups:                                     # no uploads kept (census r15's copy): the server's two
             s = 0                                       # warm-up passes at 0, then the passes one after another
             for k, it in enumerate(self.info):
                 it[1] = 0 if k < 2 else s
                 s += it[0] if k >= 2 else 0
+        missing = [k for k, it in enumerate(self.info) if it[1] is None]
+        if missing:
+            raise SystemExit(f"{self.name}: no positions upload for passes {missing[:8]} ({len(missing)})")
         first = max(k for k, (n, s, _) in enumerate(self.info) if s == 0)
         for k, it in enumerate(self.info):
             n, s = it[0], it[1]
@@ -401,20 +442,66 @@ class Run:
                 it[2] = "reply"
 
 
-def kind_of(n, what):
-    """The list kind of a pass: warm-up (2 tokens at 0), the prompt's first 4-token pass, a middle 4-token pass, the
-    prompt's last pass of 4, 3 or 2 tokens, any 1-token pass (the reply's, or a 1-token prompt tail)."""
-    if what == "warm":
-        return "W"
-    if n == 1:
+# ---- the kinds of list: the pass's shape, its attention and its top-k, as Miner Llama picks them ---------------------
+
+RC_MAX = 512             # the pools the indexer keeps: n_kv_max = 4 min(R, 512) + 3 (qwen4exp.cpp)
+
+
+def attn_sparse(n, R, V):
+    """fasp_rule_takes, mode 1, min_ratio 0.45: a call of n <= 8 query tokens takes the sparse kernel unless
+    V < 0.45 n n_kv_max (exact in integers: no V is within rounding of the bound)."""
+    return n <= 8 and 20 * V >= 9 * n * (4 * min(R, RC_MAX) + 3)
+
+
+def topk_path(n, R):
+    """top_k_pick for n rows of R columns (CUDA 12.9: no CUB top-k; 10 SMs): 'B' bitonic while R <= 512, or for 2 to
+    10 rows while R <= 1,024; else 'X' the radix top-k for 2+ rows; for 1 row 'C' CUB's argsort while R <= 4,096,
+    'X' beyond."""
+    if R <= 512 or (1 < n <= 10 and R <= 1024):
+        return "B"
+    if n > 1:
+        return "X"
+    return "C" if R <= 4096 else "X"
+
+
+SHAPES = ["W0", "W1", "F", "M", "L4", "L3", "L2", "D"]  # the pass's shape: gp10x_lists_pass's kinds 0-7 in LA85
+# the kinds (gp10x_lists.asm's numbering; 0-7 as in LA85) and the (shape, sparse attention, top-k path) each lists
+KINDS = ["W0", "W1", "F", "M", "L4", "L3", "L2", "D", "MS", "MX", "L3S", "L3X", "L2X", "DC", "DX"]
+KIND_DEF = {"W0": ("W0", True, "B"), "W1": ("W1", True, "B"), "F": ("F", False, "B"),
+            "M": ("M", False, "B"), "MS": ("M", True, "B"), "MX": ("M", True, "X"),
+            "L4": ("L4", False, "B"),
+            "L3": ("L3", False, "B"), "L3S": ("L3", True, "B"), "L3X": ("L3", True, "X"),
+            "L2": ("L2", True, "B"), "L2X": ("L2", True, "X"),
+            "D": ("D", True, "B"), "DC": ("D", True, "C"), "DX": ("D", True, "X")}
+KIND_OF = {v: k for k, v in KIND_DEF.items()}
+KIND_N = {"W0": 2, "W1": 2, "F": 4, "M": 4, "L4": 4, "L3": 3, "L2": 2, "D": 1}
+TOPK_ID = {"B": 0, "C": 1, "X": 2}
+# the highest s + n the rules cover, for passes of 2+ tokens and of 1 token (list_rules.md, "Where the rules stop")
+SN_MAX_N, SN_MAX_1 = 16383, 16639
+
+
+def shape_of(n, what, k_in_warm=0):
+    if what == "warm" and n == 2:
+        return "W0" if k_in_warm == 0 else "W1"
+    if n == 1 and what in ("reply", "last"):
         return "D"
-    if what == "first":
-        return "F"
-    if what == "mid":
-        return "M"
-    if what == "last":
+    if what in ("first", "mid") and n == 4:
+        return "F" if what == "first" else "M"
+    if what == "last" and 2 <= n <= 4:
         return f"L{n}"
     return f"?{n}{what}"
+
+
+def kind_of(n, what, s, k_in_warm=0):
+    """The list kind of a pass: its shape (a warm-up pass, the prompt's first 4-token pass, a middle 4-token pass, the
+    prompt's last pass of 4, 3 or 2 tokens, any 1-token pass) and, where it moves with the position, the attention
+    (dense tile or sparse) and the pools' top-k (bitonic, CUB's argsort, radix). '?...' where no kind lists it."""
+    sh = shape_of(n, what, k_in_warm)
+    if sh.startswith("?"):
+        return sh
+    R, V = pool_rows(s, n), cache_view(s, n)
+    key = (sh, attn_sparse(n, R, V), topk_path(n, R))
+    return KIND_OF.get(key, f"?{sh}{'S' if key[1] else 'T'}{key[2]}")
 
 
 def pool_rows(s, n):
@@ -427,12 +514,25 @@ def cache_view(s, n):
     return max(256, -(-(s + n) // 256) * 256)
 
 
+_LAY = None
+
+
+def _load(args):
+    work, name, numbering = args
+    return Run(work, name, _LAY, numbering)
+
+
 def load_runs(work, lay, names):
+    """The runs, numbered as the first (census r15's snapshot); the others read in parallel worker processes."""
+    global _LAY
+    _LAY = lay
     ref = Run(work, names[0], lay)
-    runs = [ref]
-    for nm in names[1:]:
-        runs.append(Run(work, nm, lay, numbering=ref.order))
-    return runs
+    if len(names) == 1:
+        return [ref]
+    import multiprocessing
+    with multiprocessing.get_context("fork").Pool(min(len(names) - 1, 8)) as pool:
+        rest = pool.map(_load, [(work, nm, ref.order) for nm in names[1:]], chunksize=1)
+    return [ref] + rest
 
 
 def p2(x):
@@ -440,37 +540,6 @@ def p2(x):
     while v < x:
         v <<= 1
     return v
-
-
-# the quantities a rule may use: of the pass's first position s, tokens n and the server's pass number k
-BASIS = {
-    "R": lambda n, s, k: pool_rows(s, n),
-    "V": lambda n, s, k: cache_view(s, n),
-    "P2R": lambda n, s, k: p2(pool_rows(s, n)),
-    "R256": lambda n, s, k: -(-pool_rows(s, n) // 256),
-    "K": lambda n, s, k: k,
-}
-BASIS_ID = {"R": 1, "V": 2, "P2R": 3, "R256": 4, "K": 5}
-
-
-def fit(points):
-    """points: [(n, s, k, value)] -> (basis, mul, shift, add) with value = (X * mul >> shift) + add for every point,
-    or None. The simplest basis first; mul/2^shift a ratio with a power-of-two denominator."""
-    from fractions import Fraction
-    for bname, fn in BASIS.items():
-        xs = [(fn(n, s, k), v) for n, s, k, v in points]
-        if len({x for x, _ in xs}) < 2:
-            continue
-        (x0, v0), (x1, v1) = sorted(set(xs))[0], sorted(set(xs))[-1]
-        a = Fraction(v1 - v0, x1 - x0)
-        if a.denominator & (a.denominator - 1):
-            continue
-        b = v0 - a * x0
-        if b.denominator != 1:
-            continue
-        if all(a * x + b == v for x, v in xs):
-            return bname, a.numerator, a.denominator.bit_length() - 1, int(b)
-    return None
 
 
 def slot_values(lay, op):
@@ -503,12 +572,12 @@ def opkey(op):
 
 
 def group_passes(runs):
-    groups = collections.defaultdict(list)          # (card, kind) -> [(run, k, n, s, list)]
+    groups = collections.defaultdict(list)          # (card, kind) -> [(run, k, n, s, list, state)]
     for r in runs:
-        for k, (n, s, what) in enumerate(r.info):
-            kd = kind_of(n, what)
+        for k, (kd, flags, st) in enumerate(run_states(r)):
+            n, s, what = r.info[k]
             for c in r.cards:
-                groups[(c, kd)].append((r, k, n, s, r.lists[(c, k)]))
+                groups[(c, kd)].append((r, k, n, s, r.lists[(c, k)], st))
     return groups
 
 
@@ -518,19 +587,19 @@ def analyse(runs, lay, out):
     for r in runs:
         rep.append(f"{r.name}: {r.npass} passes, {r.nlaunch} launches, prompt {r.n_prompt}; kinds: "
                    + ", ".join(f"{k} {v}" for k, v in sorted(collections.Counter(
-                       kind_of(n, w) for n, s, w in r.info).items())))
+                       kd for kd, _, _ in run_states(r)).items())))
         for p in r.problems[:20]:
             rep.append("  problem: " + p)
         if len(r.problems) > 20:
             rep.append(f"  ... {len(r.problems)} problems")
     groups = group_passes(runs)
     for (c, kd), ps in sorted(groups.items()):
-        shapes = collections.Counter(tuple(opkey(o) for o in L[0]) for _, _, _, _, L in ps)
+        shapes = collections.Counter(tuple(opkey(o) for o in L[0]) for _, _, _, _, L, _ in ps)
         rep.append(f"\n== card {c} kind {kd}: {len(ps)} passes, {len(shapes)} kernel sequences "
                    f"({', '.join(str(len(s)) for s in shapes)} entries)")
         if len(shapes) > 1:
             base = shapes.most_common(1)[0][0]
-            for r, k, n, s, L in ps:
+            for r, k, n, s, L, _ in ps:
                 sq = tuple(opkey(o) for o in L[0])
                 if sq != base:
                     rep.append(f"   other sequence: {r.name} pass {k} at {s} ({len(sq)} entries)")
@@ -539,7 +608,7 @@ def analyse(runs, lay, out):
         for part in ("ops", "hin", "hout", "res"):
             for i in range(nops if part == "ops" else 1):
                 vals = collections.defaultdict(list)
-                for r, k, n, s, L in ps:
+                for r, k, n, s, L, st in ps:
                     op = {"ops": L[0][i] if part == "ops" else None, "hin": L[1], "hout": L[2], "res": None}[part]
                     if part == "res":
                         sv = {("res",): L[3]}
@@ -548,23 +617,23 @@ def analyse(runs, lay, out):
                     else:
                         sv = slot_values(lay, op)
                     for key, v in sv.items():
-                        vals[key].append((r.name, k, n, s, v))
+                        vals[key].append((r.name, k, n, s, v, st))
                 name = short(ps[0][4][0][i][1]) if part == "ops" and ps[0][4][0][i][0] == "L" else \
                     (ps[0][4][0][i][0] if part == "ops" else part)
                 for key, vs in vals.items():
-                    dv = {v for *_, v in vs}
+                    dv = {v for *_, v, _ in vs}
                     if len(dv) == 1:
                         continue
                     if key[0] == "rel":
-                        regs = {v[0] for *_, v in vs}
-                        pts = [(n, s, k, v[1]) for _, k, n, s, v in vs]
-                        f = fit(pts) if len(regs) == 1 else None
-                        what = f"regions {sorted(regs)}, {len({v[1] for *_, v in vs})} deltas"
+                        regs = {v[0] for *_, v, _ in vs}
+                        pts = [(st, v[1]) for *_, v, st in vs]
+                        f = fit2(pts, ALL_BASES + ["CPY", "K"]) if len(regs) == 1 else None
+                        what = f"regions {sorted(regs)}, {len({v[1] for *_, v, _ in vs})} deltas"
                     else:
-                        pts = [(n, s, k, v) for _, k, n, s, v in vs]
-                        f = fit(pts) if all(isinstance(v, int) for v in dv) else None
+                        pts = [(st, v) for *_, v, st in vs]
+                        f = fit2(pts, ALL_BASES + ["CPY", "K"]) if all(isinstance(v, int) for v in dv) else None
                         what = f"{len(dv)} values"
-                    seq = ", ".join(f"{rn}:{k}@{s}={v if key[0] != 'rel' else v[1]}" for rn, k, n, s, v in vs[:12])
+                    seq = ", ".join(f"{rn}:{k}@{s}={v if key[0] != 'rel' else v[1]}" for rn, k, n, s, v, _ in vs[:12])
                     rep.append(f"  {part} {i} {name} {key}: {what}; rule {f}; {seq}")
     with open(os.path.join(out, "analyse.txt"), "w") as fo:
         fo.write("\n".join(rep) + "\n")
@@ -575,15 +644,21 @@ def analyse(runs, lay, out):
 
 # ---- the pass state: the quantities the rules use ----------------------------------------------------------------
 
-KINDS = ["W0", "W1", "F", "M", "L4", "L3", "L2", "D"]        # the list kinds, in gp10x_lists.asm's numbering
-BASES = ["", "R", "V", "P2R", "R256", "S20", "K", "CPY"]     # rule quantities, by id (0: none)
-R_MAX = 512                                                  # the rules' reach (list_rules.md, "Where the rules stop")
+# rule quantities, by id (0: none): the pool rows R, the cache view V, the power of two >= R, ceil(R/256), the sparse
+# kernel's splits, the pass number k, the input copy, min(R, 512), the radix top-k's blocks_per_row and block_cols
+BASES = ["", "R", "V", "P2R", "R256", "SPL", "K", "CPY", "RC", "BPR", "BCOL"]
+ALL_BASES = ["RC", "R", "V", "P2R", "R256", "SPL", "BPR", "BCOL"]   # a fit's order where rules tie (RC before R)
 FLAG_PROMPT, FLAG_FIRST, FLAG_LAST, FLAG_WARM = 1, 2, 4, 8
 
 
 def basis_values(n, s, k, copy):
     R, V = pool_rows(s, n), cache_view(s, n)
-    return {"R": R, "V": V, "P2R": p2(R), "R256": -(-R // 256), "S20": min(R >> 4, 20), "K": k, "CPY": copy}
+    RC = min(R, RC_MAX)
+    bpr = min(-(-R // 1024), 64)                         # top_k_radix_cuda: blocks_per_row, block_cols
+    return {"R": R, "V": V, "P2R": p2(R), "R256": -(-R // 256), "K": k, "CPY": copy, "RC": RC,
+            # fasp_pick_splits: min(max(n_kv_max/64, 1), ceil(4 * 10 SMs / (2 KV heads * n)))
+            "SPL": min((4 * RC + 3) // 64, -(-20 // n)),
+            "BPR": bpr, "BCOL": -(-R // (256 * bpr)) * 256}
 
 
 def run_states(run):
@@ -592,9 +667,7 @@ def run_states(run):
     from the pass before (tokens, pool rows or cache view); a reply pass with the same list reuses the graph."""
     out, copy, prev = [], 2, None
     for k, (n, s, what) in enumerate(run.info):
-        kd = kind_of(n, what)
-        if kd == "W":
-            kd = "W0" if k == 0 else "W1"
+        kd = kind_of(n, what, s, k)
         flags = 0 if what == "reply" else FLAG_PROMPT
         flags |= FLAG_FIRST if what == "first" else 0
         flags |= FLAG_LAST if what == "last" else 0
@@ -613,9 +686,13 @@ def rule_value(rule, st):
 
 
 def fit2(points, allowed):
-    """points: [(state, value)] -> (basis, mul, shift, add) fitting every point, or None (a constant: None too)."""
+    """points: [(state, value)] -> (basis, mul, shift, add) fitting every point, or None (a constant: None too). Of
+    the quantities that fit, the simplest rule: no addend, then the smallest shift and multiplier, then allowed's
+    order (where all points have R <= 512, min(R, 512) and R tie, and RC comes first: a field the indexer's cap
+    bounds; a field that grows with R past 512 takes its rule from a kind recorded there)."""
     from fractions import Fraction
-    for b in allowed:
+    best = None
+    for i, b in enumerate(allowed):
         xs = sorted({(st[b], v) for st, v in points})
         if len({x for x, _ in xs}) < 2:
             continue
@@ -628,8 +705,10 @@ def fit2(points, allowed):
             continue
         rule = (b, a.numerator, a.denominator.bit_length() - 1, int(add))
         if all(rule_value(rule, st) == v for st, v in points):
-            return rule
-    return None
+            score = (rule[3] != 0, rule[2], abs(rule[1]), i)
+            if best is None or score < best[0]:
+                best = (score, rule)
+    return best[1] if best else None
 
 
 # ---- slots: every movable part of a list item, and how to read and write it -----------------------------------
@@ -709,13 +788,32 @@ def set_slot(op, slot, v):
 
 def allowed_for(slot, op):
     if slot[0] in ("rel", "dd", "sd"):
-        return ["CPY", "R", "V"]
+        return ["CPY"] + ALL_BASES
     if slot[0] == "p" and slot[3].endswith("seq0"):
         return ["K"]
-    return ["R", "V", "P2R", "R256", "S20"]
+    return ALL_BASES
+
+
+def in_reach(n, s):
+    """A pass within the rules' reach (list_rules.md, "Where the rules stop")."""
+    return s + n <= (SN_MAX_1 if n == 1 else SN_MAX_N)
 
 
 # ---- the generator ---------------------------------------------------------------------------------------------
+
+WIDE_MIN = 3            # a kind recorded at this many (R, V) pairs fits the slots that move in its own passes
+# the kinds whose rules a kind takes for the slots its own passes do not settle, in order: the same kernels at the
+# nearest shape, recorded over a wider range (list_rules.md, "Past position 2,047")
+DONORS = {
+    "W0": ["M", "D"], "W1": ["M", "D"], "F": ["M", "D"],
+    "M": ["D", "MS", "MX", "DC"], "MS": ["M", "MX", "DC", "D"], "MX": ["MS", "M", "DC", "D"],
+    "D": ["M", "DC"], "DC": ["D", "M", "MS", "MX"],
+    "L4": ["M", "MS", "MX", "D", "DC"],
+    "L3": ["M", "MS", "MX", "DC", "D"], "L3S": ["MS", "M", "MX", "DC", "D"], "L3X": ["MX", "MS", "M", "DC", "D"],
+    "L2": ["M", "DC", "MS", "MX", "D"], "L2X": ["MX", "DC", "MS", "M", "D"],
+    "DX": ["DC", "MX", "D", "MS", "M"],
+}
+
 
 class Kind:
     """One card's list kind: the template (a recorded pass, its masked padding zeroed), the rules of its moving slots
@@ -723,6 +821,7 @@ class Kind:
 
     def __init__(self, card, name):
         self.card, self.name, self.passes, self.rules, self.notes = card, name, [], {}, []
+        self.n = KIND_N[KIND_DEF[name][0]]
 
 
 def masked_blob(masks, name, blob):
@@ -762,20 +861,53 @@ def find_masks(runs, lay):
     return {k: sorted(v) for k, v in masks.items()}
 
 
-def gen_kinds(runs, lay, masks, report):
-    """Every card's kinds with their rules, fitted over all passes of a kind (M, D: many positions) or carried over
-    from M and D (kinds recorded at one position: W0, W1, F, L4, L3, L2)."""
+def getop(L, part):
+    return L[0][part[1]] if part[0] == "op" else (L[1] if part[0] == "hin" else L[2])
+
+
+def parts(L):
+    yield ("hin", 0), L[1]
+    for i, o in enumerate(L[0]):
+        yield ("op", i), o
+    yield ("hout", 0), L[2]
+
+
+def slot_label(slot):
+    return slot[3] if slot[0] == "p" else slot
+
+
+def rule_fits(rule, pts):
+    return all(rule_value(rule, st) == v for st, v in pts)
+
+
+def gen_kinds(runs, lay, masks, report, exclude=frozenset()):
+    """Every card's kinds with their rules. A kind recorded at WIDE_MIN or more (R, V) pairs (M, MS, MX, D, DC) fits
+    each slot that moves in its passes; every kind takes, for a slot its own passes do not settle (a slot that does not
+    move in them, or a kind recorded at one or two positions: W0, W1, F, L4, L3, L3S, L3X, L2, L2X, DX), the rule of
+    the matching slot (kernels lined up by name) of its donors (DONORS), with the factor for the tokens (1 or n/n')
+    that gives every recorded pass; the input copies and the hop's number by their own rules."""
+    import difflib
+    from fractions import Fraction
     kinds = {}
+    beyond = collections.Counter()
     for r in runs:
         for k, (kd, flags, st) in enumerate(run_states(r)):
-            if st["R"] > R_MAX:
-                continue                                 # past the rules' reach: other lists (list_rules.md)
+            n, s, _ = r.info[k]
+            if kd.startswith("?"):
+                report.append(f"{r.name} pass {k} ({n} tokens at {s}): no kind lists it ({kd})")
+                continue
+            if not in_reach(n, s):
+                beyond[r.name] += 1
+                continue
+            if (r.name, k) in exclude:
+                continue
             for c in r.cards:
                 kn = kinds.setdefault((c, kd), Kind(c, kd))
                 ops, hin, hout, res, pin = r.lists[(c, k)]
                 ops = tuple(mask_op(masks, o) for o in ops)
                 kn.passes.append((r.name, k, flags, st, (ops, mask_op(masks, hin), mask_op(masks, hout), res, pin)))
-    cards = sorted({c for c, _ in kinds})
+    if beyond:
+        report.append("passes past the rules' reach, left out: " + ", ".join(f"{k} {v}" for k, v in beyond.items()))
     for (c, kd), kn in sorted(kinds.items()):
         ref = kn.passes[0][4]
         sig = lambda L: (tuple(item_struct(o) for o in L[0]),
@@ -789,57 +921,20 @@ def gen_kinds(runs, lay, masks, report):
         kn.bad = False
         kn.template = ref
         kn.tstate = kn.passes[0][3]
+        kn.rvstate = {}
+        for p in kn.passes:
+            kn.rvstate.setdefault((p[3]["R"], p[3]["V"]), p[3])
+        kn.wide = len(kn.rvstate) >= WIDE_MIN
 
-    def parts(L):
-        yield ("hin", 0), L[1]
-        for i, o in enumerate(L[0]):
-            yield ("op", i), o
-        yield ("hout", 0), L[2]
-
-    # the copy tensors: per card, every (region, base, stride) a fitted CPY rule names
-    tensors = collections.defaultdict(set)
-    for (c, kd), kn in sorted(kinds.items()):
-        if kn.bad or len({p[3]["CPY"] for p in kn.passes}) < 2:
-            continue
-        for part, op in parts(kn.template):
-            if op is None:
-                continue
-            allops = [L[0][part[1]] if part[0] == "op" else (L[1] if part[0] == "hin" else L[2])
-                      for _, _, _, _, L in kn.passes]
-            if all(o is op or o == op for o in allops):
-                continue
-            svs = [(p[3], item_slots(lay, o)) for p, o in zip(kn.passes, allops)]
-            for slot, v0 in item_slots(lay, op).items():
-                if slot[0] not in ("rel", "dd", "sd"):
-                    continue
-                pts = [(st, sv[slot]) for st, sv in svs]
-                if len({v for _, v in pts}) > 1:
-                    rule = fit2(pts, ["CPY"])
-                    if rule:
-                        reg = (op[6][slot[1]][1] if slot[0] == "rel" else (op[1] if slot[0] == "dd" else op[3]))
-                        tensors[c].add((reg, rule[3], rule[1]))
-    for c in tensors:
-        ts = sorted(tensors[c])
-        for (r1, b1, s1), (r2, b2, s2) in zip(ts, ts[1:]):
-            if r1 == r2 and b1 + 4 * s1 > b2:
-                report.append(f"card {c}: copy tensors overlap: {(r1, b1, s1)} {(r2, b2, s2)}")
-
-    def copy_rule(c, reg, d, cp):
-        for r_, base, stride in tensors.get(c, ()):
-            if r_ == reg and base + cp * stride <= d < base + (cp + 1) * stride:
-                return ("CPY", stride, 0, d - cp * stride)
-        return None
-
-    # 1. kinds recorded at many positions: fit every slot that moves
+    # the slots that move in each kind's passes, their values, and each one's own fit
     for (c, kd), kn in sorted(kinds.items()):
         if kn.bad:
             continue
-        L0 = kn.template
-        for part, op in parts(L0):
+        kn.moving, kn.own, kn.pts = set(), {}, {}
+        for part, op in parts(kn.template):
             if op is None:
                 continue
-            allops = [L[0][part[1]] if part[0] == "op" else (L[1] if part[0] == "hin" else L[2])
-                      for _, _, _, _, L in kn.passes]
+            allops = [getop(p[4], part) for p in kn.passes]
             if all(o is op or o == op for o in allops):
                 continue
             svs = [(p[3], item_slots(lay, o)) for p, o in zip(kn.passes, allops)]
@@ -847,121 +942,256 @@ def gen_kinds(runs, lay, masks, report):
                 pts = [(st, sv[slot]) for st, sv in svs]
                 if len({v for _, v in pts}) == 1:
                     continue
-                rule = fit2(pts, allowed_for(slot, op))
-                if rule is None:
-                    report.append(f"card {c} kind {kd} {part} {short(op[1]) if op[0] == 'L' else op[0]} {slot}: "
-                                  f"no rule; values " + ", ".join(f"{st['K']}@R{st['R']}V{st['V']}c{st['CPY']}={v}"
-                                                                 for st, v in pts[:8]))
-                    kn.bad = True
-                    continue
-                kn.rules[(part, slot)] = rule
-        for i, (reg, d, nb) in enumerate(L0[4]):
+                kn.moving.add((part, slot))
+                kn.pts[(part, slot)] = pts
+                kn.own[(part, slot)] = fit2(pts, allowed_for(slot, op))
+        for i, (reg, d, nb) in enumerate(kn.template[4]):
             pts = [(p[3], p[4][4][i][1]) for p in kn.passes]
             if len({v for _, v in pts}) > 1:
-                rule = fit2(pts, ["CPY"])
-                if rule is None:
-                    report.append(f"card {c} kind {kd} input {i}: no rule")
-                    kn.bad = True
-                else:
-                    kn.rules[(("pin", i), ("d",))] = rule
+                key = (("pin", i), ("d",))
+                kn.moving.add(key)
+                kn.pts[key] = pts
+                kn.own[key] = fit2(pts, ["CPY"])
 
-    # 2. kinds recorded at one position: the copy and the hop's number by their rules; the slots that move with
-    # the position by the 4-token list's rules (M), the factor for the tokens checked against the 1-token list (D)
-    import difflib
+    # the copy tensors: per card, every (region, base, stride) a CPY rule of a moving pointer names, in the kinds
+    # recorded at WIDE_MIN or more (R, V) pairs (at two, a pointer that moves with R can fit a copy's stride by chance:
+    # kind L2's sparse-attention pointers, 32R + 24, at copies 1 and 3 and R 64 and 512)
+    tensors = collections.defaultdict(set)
     for (c, kd), kn in sorted(kinds.items()):
-        if kn.bad:
+        if kn.bad or not kn.wide or len({p[3]["CPY"] for p in kn.passes}) < 2:
             continue
-        multi = len({(p[3]["R"], p[3]["V"]) for p in kn.passes}) > 1
-        st0, L0 = kn.tstate, kn.template
-        n_k = {"W0": 2, "W1": 2, "F": 4, "M": 4, "L4": 4, "L3": 3, "L2": 2, "D": 1}[kd]
-        # the copy and hop number in every kind (also those with many positions, where they were fitted)
-        for part, op in parts(L0):
+        for (part, slot) in sorted(kn.moving, key=str):
+            if slot[0] not in ("rel", "dd", "sd") or part[0] == "pin":
+                continue
+            rule = fit2(kn.pts[(part, slot)], ["CPY"])
+            if rule:
+                op = getop(kn.template, part)
+                reg = (op[6][slot[1]][1] if slot[0] == "rel" else (op[1] if slot[0] == "dd" else op[3]))
+                tensors[c].add((reg, rule[3], rule[1]))
+    for c in tensors:
+        ts = sorted(tensors[c])
+        for (r1, b1, s1), (r2, b2, s2) in zip(ts, ts[1:]):
+            if r1 == r2 and b1 + 4 * s1 > b2:
+                report.append(f"card {c}: copy tensors overlap: {(r1, b1, s1)} {(r2, b2, s2)}")
+    copy_regs = {c: {r for r, _, _ in ts} for c, ts in tensors.items()}
+
+    def copy_rule(c, reg, d, cp):
+        for r_, base, stride in tensors.get(c, ()):
+            if r_ == reg and base + cp * stride <= d < base + (cp + 1) * stride:
+                return ("CPY", stride, 0, d - cp * stride)
+        return None
+
+    def all_pts(kn, key, v):
+        return kn.pts.get(key) or [(p[3], v) for p in kn.passes]
+
+    def rv_pts(kn, key, v):
+        """The slot's values by (R, V) pair, one state each: None when it differs within a pair (copy, k)."""
+        if key not in kn.pts:
+            return [(st, v) for st in kn.rvstate.values()]
+        by = collections.defaultdict(set)
+        for st, x in kn.pts[key]:
+            by[(st["R"], st["V"])].add(x)
+        if any(len(x) > 1 for x in by.values()):
+            return None
+        return [(kn.rvstate[rv], next(iter(x))) for rv, x in by.items()]
+
+    align = {}
+
+    def matched(kn, dk):
+        """Recipient part -> the donor's part of the same kernel (the templates' kernel sequences lined up)."""
+        key = (kn.card, kn.name, dk.name)
+        if key not in align:
+            a = [(o[0], short(o[1]) if o[0] == "L" else "") for o in dk.template[0]]
+            b = [(o[0], short(o[1]) if o[0] == "L" else "") for o in kn.template[0]]
+            pairs = {("hin", 0): ("hin", 0), ("hout", 0): ("hout", 0)}
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+                if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
+                    pairs.update({("op", j): ("op", i) for i, j in zip(range(i1, i2), range(j1, j2)) if a[i] == b[j]})
+            by = {}
+            src = dk.own if not final_ready.get(dk.name) else dk.rules
+            for (part, slot), rule in src.items():
+                if rule is not None and rule[0] not in ("CPY", "K") and part[0] != "pin":
+                    by[(part, slot_label(slot))] = rule
+            align[key] = (pairs, by)
+        return align[key]
+
+    def donor_rule(kn, key, pts):
+        """-> (rule, donor, tried): the first donor rule (with the token factor) that gives every point."""
+        part, slot = key
+        tried = None
+        for dname in DONORS.get(kn.name, []):
+            dk = kinds.get((kn.card, dname))
+            if dk is None or dk.bad or not dk.wide or dk is kn:
+                continue
+            pairs, by = matched(kn, dk)
+            pm = pairs.get(part)
+            rule = by.get((pm, slot_label(slot))) if pm else None
+            if rule is None:
+                continue
+            tried = tried or (dname, rule)
+            f = Fraction(kn.n, dk.n)
+            b_, mul, sh, add = rule
+            for f_mul in (1, f):
+                for f_add in (1, f):
+                    m2, a2 = Fraction(mul) * f_mul, Fraction(add) * f_add
+                    if m2.denominator != 1 or a2.denominator != 1:
+                        continue
+                    cand = (b_, int(m2), sh, int(a2))
+                    if rule_fits(cand, pts):
+                        return cand, dname, tried
+        return None, None, tried
+
+    final_ready = {}
+
+    def finalize(kn):
+        rules, st0 = {}, kn.tstate
+        kn.src = collections.Counter()
+        for part, op in parts(kn.template):
             if op is None:
                 continue
             for slot, v in item_slots(lay, op).items():
                 key = (part, slot)
-                if key in kn.rules:
-                    continue
+                mv = key in kn.moving
                 reg = None
                 if slot[0] == "rel":
                     reg = op[6][slot[1]][1]
                 elif slot[0] in ("dd", "sd"):
                     reg = op[1] if slot[0] == "dd" else op[3]
-                if reg is not None:
-                    rule = copy_rule(c, reg, v, st0["CPY"])
-                    if rule:
-                        kn.rules[key] = rule
-                elif slot[0] == "p" and slot[3].endswith("seq0") and op[0] == "L" and "hop_mb" in op[1]:
-                    if v == 8 * st0["K"] + 1:
-                        kn.rules[key] = ("K", 8, 0, 1)
-        for i, (reg, d, nb) in enumerate(L0[4]):
-            if (("pin", i), ("d",)) not in kn.rules:
-                rule = copy_rule(c, reg, d, st0["CPY"])
-                if rule:
-                    kn.rules[(("pin", i), ("d",))] = rule
-        kn.n = n_k
-
-    def getop(L, part):
-        return L[0][part[1]] if part[0] == "op" else (L[1] if part[0] == "hin" else L[2])
-
-    def label(slot):
-        return slot[3] if slot[0] == "p" else slot
-
-    def transfer(kn, sk, loud):
-        """The rules of kind sk's matching slots (kernels lined up by name) for kn's slots that have none, each with
-        the factor for the tokens (1 or n/n') that gives every recorded pass of kn; loud: report a rule that fits no
-        way (a slot that moves in sk but not by its rule in kn)."""
-        if sk is None or sk.bad or sk is kn or kn.bad:
-            return
-        a = [(o[0], short(o[1]) if o[0] == "L" else "") for o in sk.template[0]]
-        b = [(o[0], short(o[1]) if o[0] == "L" else "") for o in kn.template[0]]
-        pairs = [(("hin", 0), ("hin", 0)), (("hout", 0), ("hout", 0))]
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
-            if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
-                pairs += [(("op", i), ("op", j)) for i, j in zip(range(i1, i2), range(j1, j2)) if a[i] == b[j]]
-        f = kn.n / sk.n
-        srules = collections.defaultdict(list)
-        for (part, slot), rule in sk.rules.items():
-            if rule[0] not in ("CPY", "K"):
-                srules[part].append((slot, rule))
-        for pm, pk in pairs:
-            if pm not in srules or getop(kn.template, pk) is None or getop(sk.template, pm) is None:
-                continue
-            svs = [(p[3], item_slots(lay, getop(p[4], pk))) for p in kn.passes]
-            labels = {label(x): x for x in svs[0][1]}
-            for slot, rule in srules[pm]:
-                ks = labels.get(label(slot))
-                if ks is None or (pk, ks) in kn.rules:
+                if reg is not None and reg in copy_regs.get(kn.card, ()):
+                    rule = copy_rule(kn.card, reg, v, st0["CPY"])
+                    if rule and rule_fits(rule, all_pts(kn, key, v)):
+                        rules[key] = rule
+                        kn.src["copy"] += 1
+                        continue
+                if slot[0] == "p" and slot[3].endswith("seq0") and op[0] == "L" and "hop_mb" in op[1]:
+                    rule = ("K", 8, 0, 1)
+                    if rule_fits(rule, all_pts(kn, key, v)):
+                        rules[key] = rule
+                        kn.src["hop"] += 1
+                        continue
+                if mv and kn.wide:
+                    rule = kn.own.get(key)
+                    if rule is None:
+                        report.append(f"card {kn.card} kind {kn.name} {part} "
+                                      f"{short(op[1]) if op[0] == 'L' else op[0]} {slot}: no rule; values " +
+                                      ", ".join(f"{st['K']}@R{st['R']}V{st['V']}c{st['CPY']}={x}"
+                                                for st, x in kn.pts[key][:8]))
+                        kn.bad = True
+                    else:
+                        rules[key] = rule
+                        kn.src["own"] += 1
                     continue
-                b_, mul, sh, add = rule
-                cands = []
-                for f_mul in (1, f):
-                    for f_add in (1, f):
-                        m2, a2 = mul * f_mul, add * f_add
-                        if m2 != int(m2) or a2 != int(a2):
-                            continue
-                        cand = (b_, int(m2), sh, int(a2))
-                        if cand not in cands and all(rule_value(cand, st) == sv[ks] for st, sv in svs):
-                            cands.append(cand)
-                if not cands:
-                    if loud:
-                        kn.notes.append(f"{pk} {ks}: {sk.name}'s rule {rule} gives no recorded value")
-                        report.append(f"card {kn.card} kind {kn.name}: {kn.notes[-1]} (kept as a constant)")
+                prv = rv_pts(kn, key, v)
+                cand, dname, tried = donor_rule(kn, key, prv) if prv is not None else (None, None, None)
+                if cand:
+                    rules[key] = cand
+                    kn.src[dname] += 1
                     continue
-                if len(cands) > 1:
-                    report.append(f"card {kn.card} kind {kn.name} {pk} {ks}: rules {cands} all fit; took {cands[0]}")
-                kn.rules[(pk, ks)] = cands[0]
+                if mv:
+                    rule = kn.own.get(key)
+                    if rule is None:
+                        report.append(f"card {kn.card} kind {kn.name} {part} "
+                                      f"{short(op[1]) if op[0] == 'L' else op[0]} {slot}: no rule from "
+                                      f"{len(kn.rvstate)} positions or a donor")
+                        kn.bad = True
+                    else:
+                        rules[key] = rule
+                        kn.src["own"] += 1
+                        kn.notes.append(f"{part} {slot}: its own rule {rule} from {len(kn.rvstate)} positions")
+                        report.append(f"card {kn.card} kind {kn.name}: {kn.notes[-1]}")
+                elif tried and not kn.wide:
+                    kn.notes.append(f"{part} {slot_label(slot)}: {tried[0]}'s rule {tried[1]} gives no recorded value")
+                    report.append(f"card {kn.card} kind {kn.name}: {kn.notes[-1]} (kept as a constant)")
+        for i, (reg, d, nb) in enumerate(kn.template[4]):
+            key = (("pin", i), ("d",))
+            rule = copy_rule(kn.card, reg, d, st0["CPY"])
+            if rule and rule_fits(rule, all_pts(kn, key, d)):
+                rules[key] = rule
+            elif key in kn.moving:
+                if kn.own.get(key) is None:
+                    report.append(f"card {kn.card} kind {kn.name} input {i}: no rule")
+                    kn.bad = True
+                else:
+                    rules[key] = kn.own[key]
+        kn.rules = rules
 
-    for (c, kd), kn in sorted(kinds.items()):
-        mk, dk = kinds.get((c, "M")), kinds.get((c, "D"))
-        if kd == "M":
-            transfer(kn, dk, False)
-        elif kd == "D":
-            transfer(kn, mk, False)
-        else:
-            transfer(kn, mk, True)
-            transfer(kn, dk, False)
+    order = sorted((kn for kn in kinds.values() if not kn.bad), key=lambda kn: (not kn.wide, KINDS.index(kn.name),
+                                                                                  kn.card))
+    for kn in order:
+        if not kn.wide:
+            final_ready.update({x.name: True for x in order if x.wide})
+        finalize(kn)
+    tally = collections.defaultdict(collections.Counter)
+    for kn in order:
+        tally[kn.name].update(kn.src)
+    for kd in KINDS:
+        if kd in tally:
+            npos = len({rv for kn in order if kn.name == kd for rv in kn.rvstate})
+            report.append(f"kind {kd}: {npos} (R, V) pairs recorded; rules over 9 cards: " +
+                          ", ".join(f"{k} {v}" for k, v in sorted(tally[kd].items(), key=lambda x: -x[1])))
     return kinds, tensors
+
+
+def loo(runs, lay, out):
+    """Each kind recorded at exactly two (R, V) pairs (as L2, L3, DX): its rules made without the passes of one pair,
+    then those passes made by them and compared with the recorded lists (masked padding as zeros); and kinds DC and MX
+    fitted to part of their range and made past it."""
+    os.makedirs(out, exist_ok=True)
+    masks = find_masks(runs, lay)
+    rep = []
+    kinds, _ = gen_kinds(runs, lay, masks, [])
+    byrv = collections.defaultdict(set)
+    for (c, kd), kn in kinds.items():
+        if not kn.bad and len(kn.rvstate) == 2:
+            for rn, k, flags, st, L in kn.passes:
+                byrv[(kd, st["R"], st["V"])].add((rn, k))
+    total = bad = 0
+    for (kd, R, V), held in sorted(byrv.items()):
+        sub, _ = gen_kinds(runs, lay, masks, [], exclude=frozenset(held))
+        nok = nall = 0
+        for c in range(9):
+            full, kn = kinds.get((c, kd)), sub.get((c, kd))
+            for rn, k, flags, st, L in (full.passes if full else ()):
+                if (rn, k) not in held:
+                    continue
+                nall += 1
+                if kn is not None and not kn.bad and build_list(kn, st) == L:
+                    nok += 1
+                elif kn is not None and not kn.bad and nall - nok <= 3:
+                    rep.append(f"  {kd} card {c} {rn} pass {k}: " + diff_lists(build_list(kn, st), L))
+        total += nall
+        bad += nall - nok
+        rep.append(f"kind {kd} without R {R} V {V} ({len(held)} passes): {nok} of {nall} card-passes made as "
+                   f"recorded by the rules of the other pair")
+    # the wide kinds' rules outside the range they were fitted on: DC fitted to R <= 1,088 (r20a, r19, r20b, r20c) and
+    # made at r20d's R 4,096; MX fitted without R 3,136-4,096 (the radix top-k's 4 blocks a row, made from its 2 and 3)
+    # and without R 2,112-3,072 (3 blocks, made from 2 and 4). (Fitted to R <= 2,048 alone MX cannot know the blocks'
+    # rule: they are 2 throughout.)
+    for kd, rlo, rhi in (("DC", 1089, 1 << 30), ("MX", 3073, 1 << 30), ("MX", 2049, 3072)):
+        held = {(rn, k) for (c, kd2), kn in kinds.items() if kd2 == kd and not kn.bad
+                for rn, k, flags, st, L in kn.passes if rlo <= st["R"] <= rhi}
+        sub, _ = gen_kinds(runs, lay, masks, [], exclude=frozenset(held))
+        nok = nall = 0
+        for c in range(9):
+            full, kn = kinds.get((c, kd)), sub.get((c, kd))
+            for rn, k, flags, st, L in (full.passes if full else ()):
+                if (rn, k) not in held:
+                    continue
+                nall += 1
+                if kn is not None and not kn.bad and build_list(kn, st) == L:
+                    nok += 1
+                elif kn is not None and not kn.bad and nall - nok <= 3:
+                    rep.append(f"  {kd} card {c} {rn} pass {k}: " + diff_lists(build_list(kn, st), L))
+        rs = sorted({st["R"] for (c, kd2), kn in kinds.items() if kd2 == kd and not kn.bad
+                     for rn, k, flags, st, L in kn.passes if (rn, k) in held})
+        total += nall
+        bad += nall - nok
+        rep.append(f"kind {kd} fitted without R {rs[0]} to {rs[-1]}, made there ({len(held)} passes): {nok} of "
+                   f"{nall} card-passes as recorded")
+    rep.append(f"held out: {total - bad} of {total} card-passes as recorded")
+    open(os.path.join(out, "loo.txt"), "w").write("\n".join(rep) + "\n")
+    print("\n".join(rep))
+    return 1 if bad else 0
 
 
 def build_list(kn, st):
@@ -1039,7 +1269,7 @@ def verify(runs, kinds, names, report):
     for r in runs:
         for k, (kd, flags, st) in enumerate(run_states(r)):
             n, s, _ = r.info[k]
-            if st["R"] > R_MAX:
+            if kd.startswith("?") or not in_reach(n, s):
                 continue
             for c in r.cards:
                 kn = kinds[(c, kd)]
@@ -1308,13 +1538,22 @@ def emit(kinds, runs, lay, where_k, tens_path, out, report):
     L = ["; gp10x_lists_tpl.inc: every card's launch-list templates and their rules (LA85), for gp10x_lists.asm.",
          "; GENERATED by p106/tools/launch_census/list_rules.py gen from censuses " +
          ", ".join(r.name for r in runs) + "; do not edit.",
-         f"%define LT_NCARD {len(ref.regs)}", f"%define LT_NKIND {len(KINDS)}", f"%define LT_RMAX {R_MAX}",
+         f"%define LT_NCARD {len(ref.regs)}", f"%define LT_NKIND {len(KINDS)}", f"%define LT_RCMAX {RC_MAX}",
+         f"%define LT_SNMAX_N {SN_MAX_N}", f"%define LT_SNMAX_1 {SN_MAX_1}",
          "; kinds: " + ", ".join(f"{i} {k}" for i, k in enumerate(KINDS)),
          "; quantities: " + ", ".join(f"{i} {b}" for i, b in enumerate(BASES) if b)]
     L += [f"extern llmod_{re.sub(r'[^0-9A-Za-z]', '_', m.replace('llama-server.', ''))}" for m in allmods]
     L += ["section .rodata", "align 8"]
     L += [f'{lab}: db "{ex}", 0' for ex, lab in kname_of.items()]
     L += R
+    usable = {kd for kd in KINDS if all((c, kd) in recs for c in sorted(ref.regs))}
+    kmap = [-1] * (8 * len(SHAPES))
+    for kd, (sh, sp, tk) in KIND_DEF.items():
+        if kd in usable:
+            kmap[8 * SHAPES.index(sh) + 4 * sp + TOPK_ID[tk]] = KINDS.index(kd)
+    L += ["lt_kindmap:                             ; shape * 8 + 4 sparse attention + the top-k (0 bitonic, 1 CUB's "
+          "argsort, 2 radix) -> kind, -1 none"]
+    L += ["    db " + ", ".join(str(x) for x in kmap[i:i + 8]) for i in range(0, len(kmap), 8)]
     L += ["section .data", "align 8", "lt_norfiles: dq 0",
           "lt_recs:                                ; kind-major: kind * LT_NCARD + card -> record, 0 when none"]
     for kd in KINDS:
@@ -1383,9 +1622,11 @@ def gen(runs, lay, out, cubins, tens_path):
             fo.write(f"{rn}\t{k}\t{c}\t{kd}\t{n}\t{s}\t{fl}\t{h:016x}\n")
     nk = collections.Counter(kd for (c, kd), kn in kinds.items() if not kn.bad)
     nr = sum(len(kn.rules) for kn in kinds.values() if not kn.bad)
-    beyond = sum(1 for r in runs for _, _, st in run_states(r) if st["R"] > R_MAX)
+    beyond = sum(1 for r in runs for k, (kd, _, _) in enumerate(run_states(r))
+                 if kd.startswith("?") or not in_reach(r.info[k][0], r.info[k][1]))
     summary = [f"{sum(r.npass for r in runs) - beyond} passes, {len(rows)} card-passes in {len(runs)} censuses "
-               f"({beyond} passes past {R_MAX} pool rows left out); "
+               f"({beyond} passes past the reach, s + n <= {SN_MAX_N} (2+ tokens) and {SN_MAX_1} (1 token), "
+               f"left out); "
                f"{nrec} templates ({', '.join(f'{k} {v}' for k, v in sorted(nk.items(), key=lambda x: KINDS.index(x[0])))}), "
                f"{nr} rules; {len(rows) - bad} card-passes made by the rules as recorded, {bad} differ; "
                f"masked padding: {sum(len(v) for v in masks.values())} slots in {len(masks)} kernels"]
@@ -1447,16 +1688,25 @@ def queries(expected, out):
     open(out, "wb").write(q)
 
 
-# the module's stops: (tokens, first position, flags, the kind it must give or -1), each pass after a reset
-STOPS = [(1, 2046, 0, 7), (1, 2047, 0, -1), (4, 2040, FLAG_PROMPT, 3), (4, 2044, FLAG_PROMPT, -1),
-         (3, 2044, FLAG_PROMPT | FLAG_LAST, 5), (2, 2044, FLAG_PROMPT | FLAG_LAST, 6), (2, 254, FLAG_PROMPT | FLAG_LAST, -1),
-         (2, 250, FLAG_PROMPT | FLAG_LAST, 6), (3, 8, FLAG_PROMPT, -1), (1, 8, FLAG_PROMPT, -1), (5, 0, FLAG_PROMPT, -1),
-         (4, 0, FLAG_PROMPT | FLAG_FIRST, 2), (4, 60, FLAG_PROMPT | FLAG_LAST, 4), (2, 0, FLAG_PROMPT | FLAG_WARM, 0),
-         (4, 0, FLAG_PROMPT | FLAG_FIRST | FLAG_LAST, -1), (2, 0, FLAG_PROMPT | FLAG_FIRST | FLAG_LAST, -1)]
+# the module's stops: (tokens, first position, flags, the kind it must give or None), each pass after a reset
+_P, _F, _L, _W = FLAG_PROMPT, FLAG_FIRST, FLAG_LAST, FLAG_WARM
+STOPS = [(1, 2046, 0, "D"), (1, 2047, 0, "DC"), (4, 2040, _P, "M"), (4, 2044, _P, "M"),
+         (3, 2044, _P | _L, "L3"), (2, 2044, _P | _L, "L2"), (2, 254, _P | _L, None), (2, 250, _P | _L, "L2"),
+         (3, 8, _P, None), (1, 8, _P, None), (5, 0, _P, None), (4, 0, _P | _F, "F"), (4, 60, _P | _L, "L4"),
+         (2, 0, _P | _W, "W0"), (4, 0, _P | _F | _L, None), (2, 0, _P | _F | _L, None),
+         # past position 2,047 (LA95): the attention's and the top-k's steps, the reach
+         (4, 3580, _P, "M"), (4, 3584, _P, "MS"), (4, 4088, _P, "MS"), (4, 4092, _P, "MX"), (4, 16376, _P, "MX"),
+         (4, 16380, _P, None), (4, 3580, _P | _L, "L4"), (4, 3584, _P | _L, None), (4, 4092, _P | _L, None),
+         (3, 2556, _P | _L, "L3"), (3, 2558, _P | _L, "L3S"), (3, 4088, _P | _L, "L3S"), (3, 4093, _P | _L, "L3X"),
+         (3, 16380, _P | _L, "L3X"), (3, 16381, _P | _L, None),
+         (2, 2046, _P | _L, "L2"), (2, 4090, _P | _L, "L2"), (2, 4094, _P | _L, "L2X"), (2, 16381, _P | _L, "L2X"),
+         (2, 16382, _P | _L, None), (1, 4095, _P | _L, "DC"), (1, 16382, 0, "DC"), (1, 16383, 0, "DX"),
+         (1, SN_MAX_1 - 1, 0, "DX"), (1, SN_MAX_1, 0, None)]
 
 
 def stops(cmd, path):
     """stops queries <file>: the passes of STOPS for the harness; stops check <harness output>: their kinds."""
+    want_of = lambda kd: -1 if kd is None else KINDS.index(kd)
     if cmd == "queries":
         q = bytearray()
         for n, s, fl, _ in STOPS:
@@ -1465,7 +1715,8 @@ def stops(cmd, path):
         return 0
     got = open(path, "rb").read()
     bad = 0
-    for i, (n, s, fl, want) in enumerate(STOPS):
+    for i, (n, s, fl, kd) in enumerate(STOPS):
+        want = want_of(kd)
         kind = struct.unpack_from("<i", got, 16 * 9 * i)[0]
         if kind != want:
             bad += 1
@@ -1504,7 +1755,7 @@ def main():
     if not a:
         raise SystemExit(__doc__)
     cmd = a[0]
-    if cmd in ("analyse", "gen"):
+    if cmd in ("analyse", "gen", "loo"):
         opts = {}
         for o in ("--cubins", "--tensors"):
             if o in a:
@@ -1512,11 +1763,13 @@ def main():
                 opts[o] = a[i + 1]
                 del a[i:i + 2]
         work, named, structs, out = a[1:5]
-        names = a[5:] or ["r15w1", "r18a", "r18b", "r18c", "r19"]
+        names = a[5:] or ["r15w1", "r18a", "r18b", "r18c", "r19", "r20a", "r20b", "r20c", "r20d"]
         lay = Layouts(named, structs)
         runs = load_runs(work, lay, names)
         if cmd == "analyse":
             analyse(runs, lay, out)
+        elif cmd == "loo":
+            sys.exit(loo(runs, lay, out))
         else:
             gen(runs, lay, out, opts["--cubins"], opts["--tensors"])
     elif cmd == "pads":

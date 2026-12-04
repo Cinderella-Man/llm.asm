@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Launch lists for any pass (LA85, p106/docs/list_rules.md): gp10x_lists.asm's list for every pass and card of censuses
-# r15, r18a, r18b, r18c and r19 within the rules' reach against the recorded list (list_rules.py's hash of each, p106/lists/expected.tsv.gz: kernel,
-# grid, block, shared memory, every parameter byte with each pointer as region and offset, the copies and fills, the
-# hop launches, the input places, the results to the host).
-#   [LISTS_WORK=<folder with r15w1 r18a r18b r18c r19, kernel_named.tsv, kernel_structs.tsv and cubins/>] \
-#   [LISTINGS=<nvdisasm listings of Miner Llama's cubins>] check_lists.sh
+# Launch lists for any pass (LA85, LA95; p106/docs/list_rules.md): gp10x_lists.asm's list for every pass and card of
+# censuses r15, r18a, r18b, r18c, r19, r20a, r20b, r20c and r20d against the recorded list (list_rules.py's hash of
+# each, p106/lists/expected.tsv.gz: kernel, grid, block, shared memory, every parameter byte with each pointer as region
+# and offset, the copies and fills, the hop launches, the input places, the results to the host); the kinds the module
+# gives at the rules' edges and its stops.
+#   [LISTS_WORK=<folder with r15w1 r18a r18b r18c r19 r20a r20b r20c r20d, kernel_named.tsv, kernel_structs.tsv and
+#    cubins/>] [LISTINGS=<nvdisasm listings of Miner Llama's cubins>] check_lists.sh
 # With LISTS_WORK the templates, rules and hashes are first made again from the censuses and must equal the committed
 # ones, and the 4-token and 1-token templates must equal layer_list.py's records of census r15's windows (the lists
 # gp10x_reply_test ran); with LISTINGS each masked padding slot is shown read by no instruction of its kernel.
@@ -16,7 +17,8 @@ d=p106/lists
 lr=p106/tools/launch_census/list_rules.py
 if [ -n "${LISTS_WORK:-}" ]; then
     python3 -I $lr gen "$LISTS_WORK" "$LISTS_WORK/kernel_named.tsv" "$LISTS_WORK/kernel_structs.tsv" "$tmp/gen" \
-        --cubins "$LISTS_WORK/cubins" --tensors p106/docs/tables/flash_next_v5_tensors.tsv | head -n 1
+        --cubins "$LISTS_WORK/cubins" --tensors p106/docs/tables/flash_next_v5_tensors.tsv > "$tmp/gen.log"
+    head -n 1 "$tmp/gen.log"
     zcat $d/gp10x_lists_tpl.inc.gz | cmp - "$tmp/gen/gp10x_lists_tpl.inc"
     zcat $d/expected.tsv.gz | cmp - "$tmp/gen/expected.tsv"
     echo "the committed templates and hashes are the ones the censuses make"

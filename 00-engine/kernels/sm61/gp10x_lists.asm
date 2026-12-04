@@ -1,13 +1,17 @@
 ; ============================================================================
-; gp10x_lists.asm - each card's launch list for any pass of Flash-Next, made from a template and rules (LA85,
+; gp10x_lists.asm - each card's launch list for any pass of Flash-Next, made from a template and rules (LA85, LA95;
 ; p106/docs/list_rules.md). Miner Llama's lists for one card differ from pass to pass in a few fields only, and each
 ; such field is a rule of the pass's tokens n and first position s: the pool tables' rows R = max(64,
 ; ceil((floor((s+n)/4)+1)/64)*64) and the cache view V = max(256, ceil((s+n)/256)*256) (grids, block sizes, shared
 ; memory, counts and strides of the sparse-attention launches, the top-k's 2-D copy), the server's pass number k (the
 ; hop mailbox's sequence number 8k+1) and the input copy (the server keeps four copies of a pass's inputs and its hop
-; slot, and moves to the next copy on every graph it builds). The templates and rules are generated from the censuses
-; (gp10x_lists_tpl.inc, p106/tools/launch_census/list_rules.py gen) and every recorded pass of censuses r15, r18a,
-; r18b, r18c and r19 within their reach is made exactly by them (p106/tests/lists/check_lists.sh).
+; slot, and moves to the next copy on every graph it builds). Where R and V cross the engine's own bounds a pass runs
+; other kernels: from a cache view of 0.45 n (4 min(R, 512) + 3) cells the sparse attention instead of the tile
+; kernel, and past 512 pool rows other top-k's over the pools (bitonic for 2-10 rows to 1,024; then the radix top-k;
+; for one row CUB's argsort to 4,096, then the radix top-k). So a pass's kind is its shape and that variant, and each
+; kind has its own template. The templates and rules are generated from the censuses (gp10x_lists_tpl.inc,
+; p106/tools/launch_census/list_rules.py gen) and every recorded pass of censuses r15, r18a, r18b, r18c, r19, r20a,
+; r20b, r20c and r20d is made exactly by them (p106/tests/lists/check_lists.sh).
 ;
 ; A template is one card's list of one kind in gp10x_reply_test's record layout (CR, 160 bytes: the 64-byte entries,
 ; blobs and pointers as layer_list.py writes them, the regions in census r15's snapshot order, the modules and kernels,
@@ -16,27 +20,32 @@
 ;        carries itself; kept for the check (their sequence number is patched too);
 ;   +176 the patch table, +184 its count: per entry dq target; dd width, quantity, multiplier, shift; dq addend:
 ;        [target] = ((quantity * multiplier) >> shift) + addend, the quantities 1 R, 2 V, 3 the power of two >= R,
-;        4 ceil(R/256), 5 min(R/16, 20), 6 k, 7 the input copy.
+;        4 ceil(R/256), 5 the sparse kernel's splits min(n_kv_max/64, ceil(20/n)), 6 k, 7 the input copy,
+;        8 min(R, 512), 9 the radix top-k's blocks_per_row min(ceil(R/1024), 64), 10 its block_cols
+;        ceil(R/(256 blocks_per_row)) * 256.
 ; The 4-token templates hold the port's router (router_sgemm_tn in cuBLAS's order) where Miner Llama calls cuBLAS,
 ; as layer_list.py --cublas-router places it.
 ;
 ;   gp10x_lists_reset(edi = 0: after the server's two warm-up passes, the prompt's first pass next; 1: before them)
-;   gp10x_lists_pass(edi = tokens n, esi = first position s, edx = flags) -> rax = the list kind (0..7) or -1
+;   gp10x_lists_pass(edi = tokens n, esi = first position s, edx = flags) -> rax = the list kind (0..LT_NKIND-1) or -1
 ;       flags: 1 a warm-up or prompt pass (the server builds a graph for each), 2 the prompt's first pass, 4 its last
-;       pass, 8 a warm-up pass. Kinds: 0 the first warm-up pass, 1 the second, 2 the prompt's first 4-token pass,
-;       3 a middle 4-token pass, 4 the prompt's last pass of 4 tokens, 5 of 3, 6 of 2, 7 any 1-token pass (the
-;       reply's, or a 1-token last prompt pass). Call it once per pass, in order: it advances the pass number and the
-;       input copy. -1 (nothing changes): tokens not 1-4, a pass no kind covers (2 or 3 tokens not the prompt's last,
-;       a 1-token prompt pass not the last, a warm-up pass not of 2 tokens, a first prompt pass not of 4 tokens or
-;       also the last), R > LT_RMAX (past 512 pool rows the
-;       top-k keeps 512 of them, a 1-token pass sorts with CUB, and from a cache view of 3,840 cells 4-token passes
-;       take the sparse kernel: not recorded yet, so the rules stop there, at position 2,047), or a 2-token pass
-;       ending on a 256-cell step (the dense tile kernel takes it; a prompt of 4k + 2 tokens never ends there).
+;       pass, 8 a warm-up pass. Kinds (lt_kindmap): 0 the first warm-up pass, 1 the second, 2 the prompt's first
+;       4-token pass, 3 a middle 4-token pass (dense attention, bitonic top-k), 4 the prompt's last pass of 4 tokens
+;       (dense, bitonic), 5 of 3 (dense, bitonic), 6 of 2 (sparse, bitonic), 7 any 1-token pass (the reply's, or a
+;       1-token last prompt pass; sparse, bitonic): LA85's eight; and past position 2,047 (LA95): 8 a middle 4-token
+;       pass with sparse attention, 9 the same with the radix top-k, 10 the 3-token last pass sparse, 11 the same with
+;       the radix top-k, 12 the 2-token last pass with the radix top-k, 13 a 1-token pass with CUB's argsort, 14 with
+;       the radix top-k. Call it once per pass, in order: it advances the pass number and the input copy. -1 (nothing
+;       changes): tokens not 1-4, a pass no shape covers (2 or 3 tokens not the prompt's last, a 1-token prompt pass not
+;       the last, a warm-up pass not of 2 tokens, a first prompt pass not of 4 tokens or also the last), s + n past
+;       the reach (LT_SNMAX_1 for 1 token, LT_SNMAX_N for more: past it the radix top-k's blocks step where no census
+;       recorded them), or a shape and variant no census recorded (the prompt's last 4-token pass with sparse attention,
+;       from a view of 3,840 cells; a 2-token pass with dense attention: one ending on a 256-cell step below 2,048).
 ;   gp10x_lists_card(edi = card) -> rax = the card's record for the pass gp10x_lists_pass took last, patched in place
 ;       (rdx = 0: no input-copy shift is needed, the record's pointers and input places are the pass's own copy);
 ;       rax = 0 when there is no pass or no template. Call it for each card before running the card's pass.
 ;   gp10x_lists_state() -> rax = the state: dq k of the next pass, the last pass's copy, n, R, V, kind, then the
-;       quantities (8 qwords, by number).
+;       quantities (11 qwords, by number).
 ; No libc, no SIMD.
 ; ============================================================================
 bits 64
@@ -60,7 +69,10 @@ lt_n:       resq 1                              ; the last pass's tokens, pool r
 lt_r:       resq 1
 lt_v:       resq 1
 lt_kind:    resq 1                              ; the last pass's kind, -1 none
-lt_q:       resq 8                              ; the quantities of the last pass, by number
+lt_q:       resq 11                             ; the quantities of the last pass, by number
+
+section .rodata
+lt_splits:  db 0, 20, 10, 7, 5                  ; ceil(4 * 10 SMs / (2 KV heads * n)) by tokens n
 
 section .text
 
@@ -137,8 +149,15 @@ gp10x_lists_pass:
     test    r10d, 4
     jz      .no
 .kind:
-    ; R = max(64, ceil((floor((s+n)/4) + 1)/64)*64), V = max(256, ceil((s+n)/256)*256)
+    ; the reach: s + n <= LT_SNMAX_1 for a 1-token pass, LT_SNMAX_N for more tokens
     lea     eax, [r9 + r8]
+    mov     edx, LT_SNMAX_N
+    mov     ecx, LT_SNMAX_1
+    cmp     r8d, 1
+    cmove   edx, ecx
+    cmp     eax, edx
+    ja      .no
+    ; R = max(64, ceil((floor((s+n)/4) + 1)/64)*64), V = max(256, ceil((s+n)/256)*256)
     mov     ecx, eax
     shr     eax, 2
     add     eax, 64                             ; + 1, + 63
@@ -152,14 +171,41 @@ gp10x_lists_pass:
     mov     edx, 256
     cmp     ecx, edx
     cmovb   ecx, edx                            ; V
-    cmp     r11d, LT_RMAX
-    ja      .no                                 ; past the rules' reach
-    cmp     r8d, 2                              ; 2 tokens ending on a 256-cell step: the cache view does not exceed
-    jne     .reach                              ; 0.9 (4R + 3) cells and the dense tile kernel takes the pass (no
-    lea     eax, [r9 + r8]                      ; recorded list; a prompt of 4k + 2 tokens never ends there)
-    test    eax, 255
-    jz      .no
-.reach:
+    ; the variant: the attention (fasp_rule_takes, mode 1, ratio 0.45: sparse unless 20 V < 9 n (4 min(R, 512) + 3))
+    ; and the pools' top-k (top_k_pick: bitonic while R <= 512, or for 2+ rows while R <= 1,024; then the radix top-k
+    ; for 2+ rows; 1 row: CUB's argsort while R <= 4,096, the radix top-k beyond)
+    mov     eax, r11d
+    mov     edx, LT_RCMAX
+    cmp     eax, edx
+    cmova   eax, edx                            ; min(R, 512)
+    lea     eax, [rax * 4 + 3]                  ; n_kv_max
+    imul    eax, r8d
+    imul    eax, eax, 9                         ; 9 n n_kv_max
+    imul    edx, ecx, 20                        ; 20 V
+    xor     esi, esi
+    cmp     edx, eax
+    jb      .dense
+    mov     esi, 4                              ; sparse
+.dense:
+    cmp     r11d, 512
+    jbe     .topk                               ; bitonic (0)
+    cmp     r8d, 1
+    je      .onerow
+    cmp     r11d, 1024
+    jbe     .topk
+    add     esi, 2                              ; radix
+    jmp     .topk
+.onerow:
+    inc     esi                                 ; CUB's argsort
+    cmp     r11d, 4096
+    jbe     .topk
+    inc     esi                                 ; radix
+.topk:
+    lea     eax, [rbx * 8 + rsi]
+    lea     rdx, [lt_kindmap]
+    movsx   ebx, byte [rdx + rax]               ; the kind, -1 where no recorded list has this shape and variant
+    test    ebx, ebx
+    js      .no
     ; the input copy: the next one when the server builds a graph: for every warm-up and prompt pass, and for a reply
     ; pass whose tokens, pool rows or cache view differ from the pass before (else the graph is reused)
     mov     rax, [lt_copy]
@@ -195,9 +241,15 @@ gp10x_lists_pass:
     lea     edx, [r11 + 255]                    ; 4 ceil(R/256)
     shr     edx, 8
     mov     [lt_q + 32], rdx
-    mov     edx, r11d                           ; 5 min(R/16, 20): the sparse decode kernel's splits
-    shr     edx, 4
-    mov     ecx, 20
+    mov     edx, r11d                           ; 8 min(R, 512)
+    mov     ecx, LT_RCMAX
+    cmp     edx, ecx
+    cmova   edx, ecx
+    mov     [lt_q + 64], rdx
+    lea     edx, [rdx * 4 + 3]                  ; 5 the sparse kernel's splits (fasp_pick_splits):
+    shr     edx, 6                              ; min(n_kv_max/64, ceil(4 * 10 SMs / (2 KV heads * n)))
+    lea     rcx, [lt_splits]
+    movzx   ecx, byte [rcx + r8]
     cmp     edx, ecx
     cmova   edx, ecx
     mov     [lt_q + 40], rdx
@@ -206,6 +258,19 @@ gp10x_lists_pass:
     mov     [lt_q + 56], rax                    ; 7 the copy
     inc     rdx
     mov     [lt_k], rdx
+    lea     eax, [r11 + 1023]                   ; 9 the radix top-k's blocks_per_row = min(ceil(R/1024), 64)
+    shr     eax, 10
+    mov     ecx, 64
+    cmp     eax, ecx
+    cmova   eax, ecx
+    mov     [lt_q + 72], rax
+    shl     eax, 8                              ; 10 its block_cols = ceil(R/(256 blocks_per_row)) * 256
+    mov     ecx, eax
+    lea     eax, [r11 + rcx - 1]
+    xor     edx, edx
+    div     ecx
+    shl     eax, 8
+    mov     [lt_q + 80], rax
     mov     rax, rbx
     pop     rbx
     ret
