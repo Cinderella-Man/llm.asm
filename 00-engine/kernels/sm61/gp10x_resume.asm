@@ -21,10 +21,23 @@
 ;           page table maps its pages at (the card's page tables give each page's place in card memory),
 ;         - each channel's USERD page from BAR1's USERD area (register 0x2254, 512 bytes a channel);
 ;       checked: the build (the binary's hash), the fingerprints, each channel idle with GPPut at its put counter
-;   dma_any(rdi = dst, rsi = src, rdx = bytes): gpu_dma_copy before a resume; after it a copy by the CPU, between host
-;       memory (directly), card memory mapped for the CPU (directly) and other card memory (through BAR0's memory
-;       window, at the address the card's page tables give); BAR0's window register is put back after each call
+;   dma_any(rdi = dst, rsi = src, rdx = bytes): gpu_dma_copy before a resume; after it (LA81) on the card's copy
+;       engine through the card's copy area (below), host memory passing through the area's bounce buffer (the CPU
+;       writes it, or reads it with streaming loads); with no copy area, a copy by the CPU, between host memory
+;       (directly), card memory mapped for the CPU (directly) and other card memory (through BAR0's memory window, at
+;       the address the card's page tables give); BAR0's window register is put back after each call
+;   dma_stage(rsi = source in host memory, rdx = bytes, rcx = offset) -> rax = the card address in the selected card's
+;       copy area where the bytes now are (a copy engine can read them), or 0 (not resumed, no area, no room); LA81
 ;   g_resumed: 0, or 1 after gp10x_resume
+;   g_copy_cpu: 1 after a resume that left a card without a copy area (its copies are the CPU's), else 0 (LA81)
+; The copy area (LA81): the copy channel's push buffer and semaphore were the holder's system memory, which a resumed
+; process cannot reach (another process's pages under the driver, behind the IOMMU; the old system's after the switch).
+; So the holder, in gp10x_hold_save, allocates per card 2 MiB of card memory mapped for the CPU (its address in the
+; state file's header); the resume finds it among the card-memory mappings it made again through BAR1, and makes it the
+; card's GPU_INIT_PB_VA: the push buffer at +0, the semaphore at +0x8000 (as gpu_dma_copy, and the programs' own copy
+; code, use it), a bounce buffer for dma_any at +0x10000 and one for dma_stage at +0x100000. Card memory both the
+; resumed CPU (BAR1) and the card's copy engine reach, under the driver and after the switch alike, with no page-table
+; change and no driver call.
 ; The state range runs from g_state_lo (gp10x_state_lo.o, linked first) to g_state_hi (gp10x_state_hi.o, linked after
 ; every object but this one): this module's own state lies after it and is never saved nor read back. Open files are
 ; listed in the state file but not re-opened: a program opens its files after its resume point.
@@ -37,9 +50,10 @@ default rel
 %include "nvrm_gp10x.inc"
 
 extern g_gpus, g_gpu_cur, gpu_dma_copy, sys_write_str, sys_print_u64, sys_print_hex64
+extern gpu_alloc, gpu_select
 extern g_state_lo, g_state_hi, __executable_start, _end
 
-global gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, g_resumed
+global gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, dma_stage, g_resumed, g_copy_cpu
 
 %define SYS_read        0
 %define SYS_write       1
@@ -109,7 +123,16 @@ global gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, g_resumed
 %define H_FDS_LEN       96
 %define H_NCARDS        104
 %define H_PID           112
+%define H_AREA          128                     ; LA81: each card's copy area (GPU_MAX_CARDS addresses; 0: none)
 %define H_SIZE          4096
+
+%define AREA_BYTES      0x200000                ; LA81: a card's copy area in card memory
+%define AREA_SEM        0x8000                  ; its semaphore (the push buffer from +0)
+%define AREA_BNC        0x10000                 ; dma_any's bounce buffer
+%define BNC_LEN         0xf0000
+%define AREA_STG        0x100000                ; dma_stage's
+%define STG_LEN         0x100000
+%define HR_MAX          4096                    ; host ranges after a resume (system memory, anonymous, files)
 
 %define MAPSBUF         (8 << 20)
 %define FDSBUF          65536
@@ -139,7 +162,8 @@ global gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, g_resumed
 %define C_P0HI          120
 %define C_P0OK          128
 %define C_REVN          132                     ; card-memory pages BAR1 maps
-%define C_SIZE          136
+%define C_AREA          136                     ; LA81: its copy area (0: copies by the CPU)
+%define C_SIZE          144
 
 section .rodata
 magic:          db "LA79HOLD"
@@ -207,10 +231,20 @@ s_dma:          db "dma_any: no way to copy ", 0
 s_dma2:         db " bytes from ", 0
 s_dma3:         db " to ", 0
 s_dma4:         db " on card ", 0
+s_harea:        db "hold: a copy area of 2 MiB in card memory on ", 0
+s_harea2:       db " cards, for a resumed process's copy engines", 10, 0
+s_area:         db "resume: copies on the copy engines through their copy areas on ", 0
+s_area2:        db " of ", 0
+s_area3:        db " cards (the rest by the CPU); ", 0
+s_area4:        db " host ranges", 10, 0
 
 section .bss
 alignb 64
 g_resumed:      resd 1
+g_copy_cpu:     resd 1                          ; LA81: a resumed card without a copy area (its copies the CPU's)
+n_area:         resd 1
+hr_n:           resq 1                          ; LA81: the host ranges (system memory, anonymous, files) after a
+hr_tab:         resq 2 * HR_MAX                 ; resume: start, end
 cur_card:       resd 1
 cc:             resq 1                          ; the current card's record (cards_r)
 cards_r:        resb C_SIZE * GPU_MAX_CARDS
@@ -637,6 +671,33 @@ gp10x_hold_save:
     mov     ecx, H_SIZE / 8
     xor     eax, eax
     rep     stosq
+    mov     r13, [g_gpu_cur]                    ; LA81: each card's copy area (card memory mapped for the CPU, so in
+    mov     dword [n_area], 0                   ; the mappings below), for a resumed process's copy engine; a card
+    xor     ebx, ebx                            ; whose allocation fails has none (its copies are then the CPU's)
+.area:
+    cmp     ebx, GPU_MAX_CARDS
+    jae     .area_done
+    mov     edi, ebx
+    call    ctx_of
+    cmp     qword [rax + GPU_GPFIFO_VA], 0
+    je      .area_n
+    mov     edi, ebx
+    call    gpu_select
+    mov     edi, AREA_BYTES
+    mov     esi, GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC
+    call    gpu_alloc
+    test    rax, rax
+    jz      .area_n
+    mov     qword [rax + AREA_SEM], 0
+    sfence
+    lea     rcx, [st_hdr + H_AREA]
+    mov     [rcx + rbx * 8], rax
+    inc     dword [n_area]
+.area_n:
+    inc     ebx
+    jmp     .area
+.area_done:
+    mov     [g_gpu_cur], r13
     inc     r15d                                ; 2: the binary's hash and path
     call    exe_hash
     mov     r14, rax
@@ -776,6 +837,12 @@ gp10x_hold_save:
     mov     eax, SYS_close
     mov     edi, ebx
     syscall
+    lea     rdi, [s_harea]                      ; "hold: a copy area of 2 MiB in card memory on <n> cards, ..."
+    call    pr
+    mov     edi, [n_area]
+    call    pr_u
+    lea     rdi, [s_harea2]
+    call    pr
     lea     rdi, [s_hold]                       ; "hold: state written to <file>: <n> bytes of .data/.bss, ..."
     call    pr
     mov     rdi, r12
@@ -2333,16 +2400,80 @@ gp10x_resume:
     inc     ebx
     jmp     .ch
 .ok:
-    xor     ebx, ebx                            ; the copy engine's push buffer (the holder's system memory) gone:
-.nopb:                                          ; a stray gpu_dma_copy faults at once instead of running the holder's
-    cmp     ebx, GPU_MAX_CARDS                  ; last copy again (every copy goes through dma_any)
+    mov     dword [g_copy_cpu], 0               ; LA81: the copy engine's push buffer and semaphore (the holder's system
+    mov     dword [n_area], 0                   ; memory) replaced by the card's copy area, when the holder made one and
+    xor     ebp, ebp                            ; it was made again here whole; else GPU_INIT_PB_VA cleared, so a stray
+    xor     ebx, ebx                            ; gpu_dma_copy faults at once instead of running the holder's last copy
+.nopb:                                          ; again, and the card's copies are the CPU's
+    cmp     ebx, GPU_MAX_CARDS
     jae     .nopb_done
+    imul    eax, ebx, C_SIZE
+    lea     r12, [cards_r]
+    add     r12, rax
+    mov     qword [r12 + C_AREA], 0
     mov     edi, ebx
     call    ctx_of
-    mov     qword [rax + GPU_INIT_PB_VA], 0
+    mov     r14, rax
+    mov     qword [r14 + GPU_INIT_PB_VA], 0
+    cmp     dword [r12 + C_UP], 0
+    je      .nopb_n
+    inc     ebp
+    mov     [cur_card], ebx
+    lea     rcx, [st_hdr + H_AREA]
+    mov     r15, [rcx + rbx * 8]
+    test    r15, r15
+    jz      .nopb_cpu
+    mov     rdi, r15                            ; its first and last byte in this card's card-memory mappings
+    call    in_vram
+    test    rax, rax
+    jz      .nopb_cpu
+    lea     rdi, [r15 + AREA_BYTES - 1]
+    call    in_vram
+    test    rax, rax
+    jz      .nopb_cpu
+    mov     qword [r15 + AREA_SEM], 0
+    sfence
+    mov     [r12 + C_AREA], r15
+    mov     [r14 + GPU_INIT_PB_VA], r15
+    inc     dword [n_area]
+    jmp     .nopb_n
+.nopb_cpu:
+    mov     dword [g_copy_cpu], 1
+.nopb_n:
     inc     ebx
     jmp     .nopb
 .nopb_done:
+    call    host_ranges
+    lea     rdi, [s_area]                       ; "resume: copies on the copy engines through their copy areas on <a>
+    call    pr                                  ; of <n> cards (the rest by the CPU); <h> host ranges"
+    mov     edi, [n_area]
+    call    pr_u
+    lea     rdi, [s_area2]
+    call    pr
+    mov     edi, ebp
+    call    pr_u
+    lea     rdi, [s_area3]
+    call    pr
+    mov     rdi, [hr_n]
+    call    pr_u
+    lea     rdi, [s_area4]
+    call    pr
+%ifdef LA81_PROBE
+    mov     rdi, [cards_r + C_AREA]             ; (a diagnostic build: card 0's copy area read three ways, timed)
+    test    rdi, rdi
+    jz      .np
+    lea     rax, [cards_r]
+    mov     [cc], rax
+    mov     dword [cur_card], 0
+    push    qword [g_gpu_cur]
+    push    rdi
+    xor     edi, edi
+    call    gpu_select
+    pop     rdi
+    call    bar1_probe
+    pop     qword [g_gpu_cur]
+.np:
+%endif
     mov     dword [g_resumed], 1
     xor     eax, eax
     jmp     .ret
@@ -3037,8 +3168,486 @@ xfer:
     pop     rbx
     ret
 
-; dma_any(rdi = dst, rsi = src, rdx = bytes): gpu_dma_copy, or after a resume a copy by the CPU through a bounce buffer
-; (on the selected card); a copy it cannot make stops the program (exit 3)
+; ----------------------------------------------------------------------------
+; LA81: copies on the copy engine after a resume, through the card's copy area
+; ----------------------------------------------------------------------------
+
+; host_ranges(): hr_tab = every mapping of system memory, anonymous memory and files (made again as host memory)
+host_ranges:
+    lea     rsi, [recs]
+    mov     rcx, [nrec]
+    lea     rdi, [hr_tab]
+    xor     edx, edx
+.l:
+    test    rcx, rcx
+    jz      .r
+    mov     eax, [rsi + R_KIND]
+    cmp     eax, K_SYS
+    je      .add
+    cmp     eax, K_ANON
+    je      .add
+    cmp     eax, K_FILE
+    jne     .n
+.add:
+    cmp     rdx, HR_MAX
+    jae     .n
+    mov     rax, [rsi + R_START]
+    mov     [rdi], rax
+    mov     rax, [rsi + R_END]
+    mov     [rdi + 8], rax
+    add     rdi, 16
+    inc     rdx
+.n:
+    add     rsi, REC_SIZE
+    dec     rcx
+    jmp     .l
+.r:
+    mov     [hr_n], rdx
+    ret
+
+; is_host(rdi = address) -> eax = 1 when the CPU holds it in host memory (this binary's image, a host range, or above
+; 2^44: this process's own new mappings and stack), 0 when it is card memory (a GPU address); clobbers rcx, rsi
+is_host:
+    mov     rax, rdi
+    shr     rax, 44
+    jnz     .yes
+    lea     rax, [__executable_start]
+    cmp     rdi, rax
+    jb      .tab
+    lea     rax, [_end]
+    cmp     rdi, rax
+    jb      .yes
+.tab:
+    lea     rsi, [hr_tab]
+    mov     rcx, [hr_n]
+.l:
+    test    rcx, rcx
+    jz      .no
+    cmp     rdi, [rsi]
+    jb      .n
+    cmp     rdi, [rsi + 8]
+    jb      .yes
+.n:
+    add     rsi, 16
+    dec     rcx
+    jmp     .l
+.no:
+    xor     eax, eax
+    ret
+.yes:
+    mov     eax, 1
+    ret
+
+; wc_put(rdi = card memory mapped write-combined, 16-byte aligned, rsi = source, rdx = bytes): 16-byte stores that
+; fill whole lines (the tail by bytes), then sfence; clobbers rax, rcx, rdx, rsi, rdi, xmm0-xmm3
+wc_put:
+.l64:
+    cmp     rdx, 64
+    jb      .l16
+    movdqu  xmm0, [rsi]
+    movdqu  xmm1, [rsi + 16]
+    movdqu  xmm2, [rsi + 32]
+    movdqu  xmm3, [rsi + 48]
+    movntdq [rdi], xmm0
+    movntdq [rdi + 16], xmm1
+    movntdq [rdi + 32], xmm2
+    movntdq [rdi + 48], xmm3
+    add     rsi, 64
+    add     rdi, 64
+    sub     rdx, 64
+    jmp     .l64
+.l16:
+    cmp     rdx, 16
+    jb      .t
+    movdqu  xmm0, [rsi]
+    movntdq [rdi], xmm0
+    add     rsi, 16
+    add     rdi, 16
+    sub     rdx, 16
+    jmp     .l16
+.t:
+    test    rdx, rdx
+    jz      .r
+    mov     al, [rsi]
+    mov     [rdi], al
+    inc     rsi
+    inc     rdi
+    dec     rdx
+    jmp     .t
+.r:
+    sfence
+    ret
+
+; wc_get(rdi = destination, rsi = card memory mapped write-combined, 16-byte aligned, rdx = bytes): streaming loads
+; (movntdqa: a whole line a request across the link, several in flight) after a fence, so no line read before the copy
+; engine wrote it is used; clobbers rax, rcx, rdx, rsi, rdi, xmm0-xmm7
+wc_get:
+    mfence
+.l128:
+    cmp     rdx, 128
+    jb      .l16
+    movntdqa xmm0, [rsi]
+    movntdqa xmm4, [rsi + 64]
+    movntdqa xmm1, [rsi + 16]
+    movntdqa xmm2, [rsi + 32]
+    movntdqa xmm3, [rsi + 48]
+    movntdqa xmm5, [rsi + 80]
+    movntdqa xmm6, [rsi + 96]
+    movntdqa xmm7, [rsi + 112]
+    movdqu  [rdi], xmm0
+    movdqu  [rdi + 16], xmm1
+    movdqu  [rdi + 32], xmm2
+    movdqu  [rdi + 48], xmm3
+    movdqu  [rdi + 64], xmm4
+    movdqu  [rdi + 80], xmm5
+    movdqu  [rdi + 96], xmm6
+    movdqu  [rdi + 112], xmm7
+    add     rsi, 128
+    add     rdi, 128
+    sub     rdx, 128
+    jmp     .l128
+.l16:
+    cmp     rdx, 16
+    jb      .t
+    movntdqa xmm0, [rsi]
+    movdqu  [rdi], xmm0
+    add     rsi, 16
+    add     rdi, 16
+    sub     rdx, 16
+    jmp     .l16
+.t:
+    test    rdx, rdx
+    jz      .r
+    movntdqa xmm0, [rsi]                        ; the last 16 bytes of the bounce (inside it), the tail's bytes kept
+    sub     rsp, 24
+    movdqu  [rsp], xmm0
+    xor     ecx, ecx
+.tb:
+    mov     al, [rsp + rcx]
+    mov     [rdi + rcx], al
+    inc     ecx
+    cmp     rcx, rdx
+    jb      .tb
+    add     rsp, 24
+.r:
+    ret
+
+; ce_any(rdi = dst, rsi = src, rdx = bytes; cc the selected card, with a copy area): the copy on the card's copy engine
+; (gpu_dma_copy, its push buffer and semaphore in the area): card to card at once; host to card through the area's
+; bounce buffer (written by the CPU, then copied), card to host the other way (copied, then read by the CPU); host to
+; host by the CPU. Waits for each copy. Keeps xmm0-xmm7
+ce_any:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 136
+    movdqu  [rsp], xmm0
+    movdqu  [rsp + 16], xmm1
+    movdqu  [rsp + 32], xmm2
+    movdqu  [rsp + 48], xmm3
+    movdqu  [rsp + 64], xmm4
+    movdqu  [rsp + 80], xmm5
+    movdqu  [rsp + 96], xmm6
+    movdqu  [rsp + 112], xmm7
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r14, rdx
+    mov     rax, [cc]
+    mov     rbx, [rax + C_AREA]
+    mov     rdi, r13
+    call    is_host
+    mov     ebp, eax                            ; bit 0: the source is host memory
+    mov     rdi, r12
+    call    is_host
+    lea     ebp, [rbp + rax * 2]                ; bit 1: the destination
+    test    ebp, ebp
+    jz      .cc
+    cmp     ebp, 3
+    je      .hh
+    cmp     ebp, 1
+    je      .hc
+.ch:                                            ; card -> host
+    test    r14, r14
+    jz      .ok
+    mov     r15, r14
+    cmp     r15, BNC_LEN
+    jbe     .ch1
+    mov     r15d, BNC_LEN
+.ch1:
+    lea     rdi, [rbx + AREA_BNC]
+    mov     rsi, r13
+    mov     rdx, r15
+    call    gpu_dma_copy
+    mov     rdi, r12
+    lea     rsi, [rbx + AREA_BNC]
+    mov     rdx, r15
+    call    wc_get
+    add     r12, r15
+    add     r13, r15
+    sub     r14, r15
+    jmp     .ch
+.hc:                                            ; host -> card
+    test    r14, r14
+    jz      .ok
+    mov     r15, r14
+    cmp     r15, BNC_LEN
+    jbe     .hc1
+    mov     r15d, BNC_LEN
+.hc1:
+    lea     rdi, [rbx + AREA_BNC]
+    mov     rsi, r13
+    mov     rdx, r15
+    call    wc_put
+    mov     rdi, r12
+    lea     rsi, [rbx + AREA_BNC]
+    mov     rdx, r15
+    call    gpu_dma_copy
+    add     r12, r15
+    add     r13, r15
+    sub     r14, r15
+    jmp     .hc
+.cc:                                            ; card -> card
+    test    r14, r14
+    jz      .ok
+    mov     rdi, r12
+    mov     rsi, r13
+    mov     rdx, r14
+    call    gpu_dma_copy
+    jmp     .ok
+.hh:
+    mov     rdi, r12
+    mov     rsi, r13
+    mov     rcx, r14
+    rep     movsb
+.ok:
+    movdqu  xmm0, [rsp]
+    movdqu  xmm1, [rsp + 16]
+    movdqu  xmm2, [rsp + 32]
+    movdqu  xmm3, [rsp + 48]
+    movdqu  xmm4, [rsp + 64]
+    movdqu  xmm5, [rsp + 80]
+    movdqu  xmm6, [rsp + 96]
+    movdqu  xmm7, [rsp + 112]
+    add     rsp, 136
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+%ifdef LA81_PROBE
+; probe_ns() -> rax = CLOCK_MONOTONIC in ns
+probe_ns:
+    sub     rsp, 24
+    mov     eax, 228
+    mov     edi, 1
+    mov     rsi, rsp
+    syscall
+    mov     rax, [rsp]
+    imul    rax, rax, 1000000000
+    add     rax, [rsp + 8]
+    add     rsp, 24
+    ret
+
+; probe_rate(r12 = start ns): "<MB/s for 65,536 bytes>" printed
+probe_rate:
+    call    probe_ns
+    sub     rax, r12
+    mov     rcx, rax
+    mov     eax, 65536000
+    xor     edx, edx
+    div     rcx
+    mov     rdi, rax
+    jmp     pr_u
+
+s_probe1:   db "resume: probe: card 0's copy area through BAR1, 64 KiB read, MB/s: streaming loads a line at a time ", 0
+s_probe2:   db ", four lines at a time ", 0
+s_probe3:   db ", 8-byte loads ", 0
+s_probe4:   db "; a 4-byte copy on the copy engine and its semaphore: ", 0
+s_probe5:   db " ns (mean of 16)", 10, 0
+
+; bar1_probe(rdi = card 0's copy area; card 0 selected, cc set)
+bar1_probe:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    add     rbx, AREA_BNC
+    lea     rdi, [s_probe1]
+    call    pr
+    call    probe_ns
+    mov     r12, rax
+    lea     rdi, [bounce]
+    mov     rsi, rbx
+    mov     edx, 65536
+    call    wc_get
+    call    probe_rate
+    lea     rdi, [s_probe2]
+    call    pr
+    call    probe_ns
+    mov     r12, rax
+    lea     rdi, [bounce]
+    mov     rsi, rbx
+    mov     ecx, 256
+    mfence
+.m2:
+    movntdqa xmm0, [rsi]
+    movntdqa xmm4, [rsi + 64]
+    movntdqa xmm8, [rsi + 128]
+    movntdqa xmm12, [rsi + 192]
+    movntdqa xmm1, [rsi + 16]
+    movntdqa xmm2, [rsi + 32]
+    movntdqa xmm3, [rsi + 48]
+    movntdqa xmm5, [rsi + 80]
+    movntdqa xmm6, [rsi + 96]
+    movntdqa xmm7, [rsi + 112]
+    movntdqa xmm9, [rsi + 144]
+    movntdqa xmm10, [rsi + 160]
+    movntdqa xmm11, [rsi + 176]
+    movntdqa xmm13, [rsi + 208]
+    movntdqa xmm14, [rsi + 224]
+    movntdqa xmm15, [rsi + 240]
+    movdqu  [rdi], xmm0
+    movdqu  [rdi + 16], xmm1
+    movdqu  [rdi + 32], xmm2
+    movdqu  [rdi + 48], xmm3
+    movdqu  [rdi + 64], xmm4
+    movdqu  [rdi + 80], xmm5
+    movdqu  [rdi + 96], xmm6
+    movdqu  [rdi + 112], xmm7
+    movdqu  [rdi + 128], xmm8
+    movdqu  [rdi + 144], xmm9
+    movdqu  [rdi + 160], xmm10
+    movdqu  [rdi + 176], xmm11
+    movdqu  [rdi + 192], xmm12
+    movdqu  [rdi + 208], xmm13
+    movdqu  [rdi + 224], xmm14
+    movdqu  [rdi + 240], xmm15
+    add     rsi, 256
+    add     rdi, 256
+    dec     ecx
+    jnz     .m2
+    call    probe_rate
+    lea     rdi, [s_probe3]
+    call    pr
+    call    probe_ns
+    mov     r12, rax
+    lea     rdi, [bounce]
+    mov     rsi, rbx
+    mov     ecx, 8192
+.m3:
+    mov     rax, [rsi]
+    mov     [rdi], rax
+    add     rsi, 8
+    add     rdi, 8
+    dec     ecx
+    jnz     .m3
+    call    probe_rate
+    lea     rdi, [s_probe4]
+    call    pr
+    call    probe_ns
+    mov     r12, rax
+    mov     r13d, 16
+.m4:
+    mov     rdi, rbx
+    lea     rsi, [rbx + 0x80000]
+    mov     edx, 4
+    call    gpu_dma_copy
+    dec     r13d
+    jnz     .m4
+    call    probe_ns
+    sub     rax, r12
+    shr     rax, 4
+    mov     rdi, rax
+    call    pr_u
+    lea     rdi, [s_probe5]
+    call    pr
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
+
+; sel_card() -> rax = the selected card's record (cards_r; cc and cur_card set), or 0 when it is not one set up by the
+; resume; clobbers rcx, rdx
+sel_card:
+    mov     rax, [g_gpu_cur]
+    lea     rcx, [g_gpus]
+    sub     rax, rcx
+    xor     edx, edx
+    mov     ecx, GPU_CTX_SIZE
+    div     rcx
+    cmp     rax, GPU_MAX_CARDS
+    jae     .no
+    mov     [cur_card], eax
+    imul    eax, eax, C_SIZE
+    lea     rcx, [cards_r]
+    add     rax, rcx
+    cmp     dword [rax + C_UP], 0
+    je      .no
+    mov     [cc], rax
+    ret
+.no:
+    xor     eax, eax
+    ret
+
+; dma_stage(rsi = source in host memory, rdx = bytes, rcx = offset, 16-byte aligned) -> rax = the address in the
+; selected card's copy area (card memory, from +AREA_STG) where the bytes now are, or 0 (not resumed, no area, past the
+; area's end: nothing written); keeps rdi, rsi, rdx, xmm0-xmm3 (for a program that queues copies from it, LA81)
+dma_stage:
+    xor     eax, eax
+    cmp     dword [g_resumed], 0
+    je      .ret
+    push    rdi
+    push    rsi
+    push    rdx
+    push    r8
+    sub     rsp, 72
+    mov     r8, rcx
+    lea     rax, [rcx + rdx]
+    cmp     rax, STG_LEN
+    ja      .no
+    call    sel_card
+    test    rax, rax
+    jz      .no
+    mov     rax, [rax + C_AREA]
+    test    rax, rax
+    jz      .no
+    lea     rdi, [rax + AREA_STG]
+    add     rdi, r8
+    mov     [rsp + 64], rdi
+    movdqu  [rsp], xmm0
+    movdqu  [rsp + 16], xmm1
+    movdqu  [rsp + 32], xmm2
+    movdqu  [rsp + 48], xmm3
+    mov     rsi, [rsp + 88]                     ; (the pushed rsi and rdx)
+    mov     rdx, [rsp + 80]
+    call    wc_put
+    movdqu  xmm0, [rsp]
+    movdqu  xmm1, [rsp + 16]
+    movdqu  xmm2, [rsp + 32]
+    movdqu  xmm3, [rsp + 48]
+    mov     rax, [rsp + 64]
+    jmp     .out
+.no:
+    xor     eax, eax
+.out:
+    add     rsp, 72
+    pop     r8
+    pop     rdx
+    pop     rsi
+    pop     rdi
+.ret:
+    ret
+
+; dma_any(rdi = dst, rsi = src, rdx = bytes): gpu_dma_copy; after a resume on the selected card's copy engine through
+; its copy area (ce_any), or with no area a copy by the CPU through a bounce buffer; a copy it cannot make stops the
+; program (exit 3)
 dma_any:
     cmp     dword [g_resumed], 0
     jne     .cpu
@@ -3053,21 +3662,16 @@ dma_any:
     mov     r13, rsi
     mov     r14, rdx
     mov     r15, rdx
-    mov     rax, [g_gpu_cur]                    ; the selected card
-    lea     rcx, [g_gpus]
-    sub     rax, rcx
-    xor     edx, edx
-    mov     ecx, GPU_CTX_SIZE
-    div     rcx
-    cmp     rax, GPU_MAX_CARDS
-    jae     .bad
-    mov     [cur_card], eax
-    imul    eax, eax, C_SIZE
-    lea     rcx, [cards_r]
-    add     rax, rcx
-    cmp     dword [rax + C_UP], 0
-    je      .bad
-    mov     [cc], rax
+    call    sel_card                            ; the selected card
+    test    rax, rax
+    jz      .bad
+    cmp     qword [rax + C_AREA], 0
+    je      .l
+    mov     rdi, r12                            ; LA81: on its copy engine
+    mov     rsi, r13
+    mov     rdx, r14
+    call    ce_any
+    jmp     .done
 .l:
     test    r14, r14
     jz      .done

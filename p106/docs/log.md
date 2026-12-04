@@ -1927,3 +1927,28 @@ Llama's** (LA97's three-turn reference), the kept and fed tokens as the server's
 through the CPU after a resume: QUEUES LA81); a fourth turn stopped by closing the connection, a new connection got the
 prompt, `/quit`: exit 0, **PASS** (100.5 s). A second dry run with the final image and no seed (each turn's seed from `getrandom`): three turns, the second stopped by a `^C` line, `/quit`: PASS. The switch, with the owner at the console for the disk's
 passphrase and at `nc`, is next.
+
+## 2026-12-04 17:15–18:50: the copies on the copy engines after a resume, and the keep-alive (LA81, LA108; rig 1)
+
+**What:** a resumed process (LA79's `gp10x_resume`, used by `gp10x_chat --resume` and by our own program after the
+switch) made every copy with the CPU, because the copy channel's push buffer and semaphore were in the holder's system
+memory; the chat resumed took 663 ms a token. Now `gp10x_hold_save` allocates per card a 2 MiB copy area in card memory
+mapped for the CPU (its address in the state file's header); the resume makes it the card's `GPU_INIT_PB_VA` (push
+buffer +0, semaphore +0x8000, two bounce buffers), and `dma_any` runs on the copy engine through it: card to card at
+once, host memory through the bounce buffers (16-byte non-temporal stores in, streaming loads out); a card without an
+area keeps the CPU's copies (`g_copy_cpu`). In the chat (`gen_chat.py`, LA81 block): inputs and hop in staged in the
+area (`dma_stage`) and sent as one batch, 2-D copies on the copy engine, the keep-alive made by the holder for every
+card (its word now in card memory) and started after a resume, the word set back to 0 at each process's first block.
+Card memory, so the same code under the driver and after the switch; no page table touched, no driver call
+([resume.md](resume.md)).
+
+**Test** (rig 1 under the driver; census r15's message, seed 42, 24 tokens; hold, then resume while it holds, against
+the same build not resumed): every run 24 of 24 tokens Miner Llama's, every resumed run 9 of 9 cards on their copy
+engines. With r15's token rows kept in the page cache during the load (rig 1's first shard is on a USB disk; cold rows
+cost ~10 ms a reply pass, up to ~50 resumed): **resumed 58.78 and 60.83 ms a token, not resumed 58.39 and 61.96**; the
+final build resumed 58.74; prompts 1,822–1,954 against 1,355–1,364 ms. With the rows from the disk: resumed 70.70 and
+65.43, not resumed 60.70 and 54.78. The cards in the resumed passes: P0, 1,860–1,911 MHz, 4,006 MHz memory. Timelines:
+the resumed hop out 30.78 ms a prompt pass and 6.88 a reply pass (1.71 and 0.49 not resumed), the rest the same; a probe
+build read card 0's copy area through BAR1 at 12 MB/s with streaming loads (11 with four lines in flight, 3 with 8-byte
+loads): the prompt's hops read back are the ~520 ms left. Desk: `chat_resume` PASS on the final tree; 13,344
+instructions, none outside the Celeron's. **PASS.**

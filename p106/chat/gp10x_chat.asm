@@ -83,6 +83,7 @@ extern chat_shard1, chat_shard3, chat_state, chat_outdir, chat_seed, chat_max, c
 extern chat_reply_ids, chat_n_reply
 extern gp10x_hold_save, gp10x_hold_wait, gp10x_resume, dma_any, g_resumed
 extern llmod_keepalive, gp10x_push_copy
+extern g_copy_cpu, dma_stage
 
 %define N_CARDS     9
 %define N_REC       54                          ; six templates a card (record = (kind - 2) * 9 + card): the prompt's
@@ -617,6 +618,16 @@ _start:
 .setup_done:
     cmp     qword [hold_path], 0                ; LA94 (LA79's hold): the state written, then the cards held until stopped
     je      .no_hold
+    mov     qword [cur_r], 0                    ; LA81: each card's keep-alive block made (its module, launch slot and
+.ka_hold:                                       ; word in card memory) before the state is written: a resumed run
+    call    load_card                           ; starts it as a run under the driver does
+    mov     r12, [cur_k]
+    call    ka_setup
+    mov     rax, [cur_r]
+    inc     rax
+    mov     [cur_r], rax
+    cmp     rax, N_CARDS
+    jb      .ka_hold
     mov     r15d, 9                             ; 9: the hold's state file
     mov     rdi, [hold_path]
     call    gp10x_hold_save
@@ -898,7 +909,7 @@ _start:
     mov     rsi, [rbx + OP_DDELTA]
     call    reg_addr
     mov     r14, rax                            ; the destination
-    cmp     dword [g_resumed], 0                ; LA99: on the copy engine, unless the copies are the CPU's
+    cmp     dword [g_copy_cpu], 0               ; LA99: on the copy engine, unless the copies are the CPU's (LA81)
     jne     .c2host
     mov     rdi, r14
     mov     rsi, r13
@@ -2965,8 +2976,6 @@ tl_name:    db "timeline.bin", 0
 ; launch slot and word are made (ka_setup); then gen + 1 goes into the block's parameters and its launch is submitted
 ; from the record's push buffer at PB_BYTES - 0x200 (past what a pass's launches use), with no wait
 ka_start:
-    cmp     dword [g_resumed], 0
-    jne     .ret
     push    rbx
     push    r12
     mov     r12, [cur_k]
@@ -2976,11 +2985,19 @@ ka_start:
     je      .out
     test    rbx, rbx
     jnz     .go
+    cmp     dword [g_resumed], 0                ; LA81: a resumed run starts the blocks the holder made, and makes none
+    jne     .out
     call    ka_setup
     cmp     rbx, -1
     je      .out
 .go:
     lea     rax, [ka_gen]
+    cmp     dword [rax + r12 * 4], 0            ; LA81: this process's first block on the card: the word back to 0 (a
+    jne     .gen                                ; resumed process starts again at gen 0, while the word in card memory
+    lea     rcx, [ka_word]                      ; keeps what an earlier process wrote)
+    mov     rcx, [rcx + r12 * 8]
+    mov     dword [rcx], 0
+.gen:
     inc     dword [rax + r12 * 4]
     mov     ecx, [rax + r12 * 4]
     mov     [rbx + 0x100 + 0x140 + 8], ecx      ; gen
@@ -3023,8 +3040,8 @@ ka_setup:
     js      .off
     lea     rcx, [ka_kix]
     mov     [rcx + r12 * 4], eax
-    mov     edi, 0x1000                         ; the word, in host memory the card reads
-    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+    mov     edi, 0x1000                         ; the word, in card memory (LA81: a resumed process reaches it too)
+    mov     esi, GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC
     call    gpu_alloc
     test    rax, rax
     jz      .off
@@ -3098,8 +3115,6 @@ ka_name:    db "llmasm_keepalive", 0
 ka_stop:
     mov     rcx, [cur_k]
 ka_stop_card:                                   ; (rcx = the card)
-    cmp     dword [g_resumed], 0                ; (a resumed run starts no block)
-    jne     .ret
     lea     rax, [ka_slot]
     mov     rdx, [rax + rcx * 8]
     test    rdx, rdx
@@ -3212,13 +3227,24 @@ rows_ahead:
     ret
 
 ; cb_add(rdi = destination on the card, rsi = source in the staging buffer, rdx = bytes): queued for cb_go (cb_off moves
-; past it, to a 256-byte step); in a resumed run, or with the queue full, copied at once (dma_any)
+; past it, to a 256-byte step); in a resumed run first staged at the same offset in the card's copy area (LA81:
+; dma_stage, card memory its copy engine reads) and queued from there; with the queue full, or no copy area, copied at
+; once (dma_any)
 cb_add:
-    cmp     dword [g_resumed], 0
-    jne     .now
     mov     rax, [cb_n]
     cmp     rax, CB_MAX
     jae     .now
+    cmp     dword [g_resumed], 0
+    je      .q
+    push    rcx
+    mov     rcx, [cb_off]
+    call    dma_stage
+    pop     rcx
+    test    rax, rax
+    jz      .now
+    mov     rsi, rax
+    mov     rax, [cb_n]
+.q:
     imul    rax, rax, 24
     lea     rcx, [cb_tab]
     add     rax, rcx

@@ -2497,5 +2497,115 @@ prof_va:    resq N_CARDS                        ; LA99X p: each card's profile b
 %ifdef TIMELINE
 tl_n:       resq 1                              ; LA99: the timeline's stamps so far
 """)
+
+# LA81: a resumed run's copies on the cards' copy engines again, and its keep-alive blocks. gp10x_resume gives each card
+# a copy area in card memory (the holder allocates it in gp10x_hold_save; the resume makes it the card's GPU_INIT_PB_VA:
+# the push buffer and semaphore every copy here uses, and bounce buffers), and dma_any copies on the copy engine through
+# it (g_copy_cpu = 1 only when a card has none). So after a resume: a card's inputs and hop in are staged in its copy
+# area (dma_stage) and go as one batch as before (cb_go); 2-D copies go on the copy engine (ce_copy2d); the keep-alive
+# block is made by the holder for every card before the state is written (its word in card memory now, so a resumed
+# process reaches it) and started and stopped as in a run under the driver (LA108).
+sub("extern llmod_keepalive, gp10x_push_copy\n", "extern llmod_keepalive, gp10x_push_copy\nextern g_copy_cpu, dma_stage\n")
+sub("    cmp     dword [g_resumed], 0                ; LA99: on the copy engine, unless the copies are the CPU's\n",
+    "    cmp     dword [g_copy_cpu], 0               ; LA99: on the copy engine, unless the copies are the CPU's (LA81)\n")
+sub("""; cb_add(rdi = destination on the card, rsi = source in the staging buffer, rdx = bytes): queued for cb_go (cb_off moves
+; past it, to a 256-byte step); in a resumed run, or with the queue full, copied at once (dma_any)
+cb_add:
+    cmp     dword [g_resumed], 0
+    jne     .now
+    mov     rax, [cb_n]
+    cmp     rax, CB_MAX
+    jae     .now
+    imul    rax, rax, 24
+""", """; cb_add(rdi = destination on the card, rsi = source in the staging buffer, rdx = bytes): queued for cb_go (cb_off moves
+; past it, to a 256-byte step); in a resumed run first staged at the same offset in the card's copy area (LA81:
+; dma_stage, card memory its copy engine reads) and queued from there; with the queue full, or no copy area, copied at
+; once (dma_any)
+cb_add:
+    mov     rax, [cb_n]
+    cmp     rax, CB_MAX
+    jae     .now
+    cmp     dword [g_resumed], 0
+    je      .q
+    push    rcx
+    mov     rcx, [cb_off]
+    call    dma_stage
+    pop     rcx
+    test    rax, rax
+    jz      .now
+    mov     rsi, rax
+    mov     rax, [cb_n]
+.q:
+    imul    rax, rax, 24
+""")
+sub("""ka_start:
+    cmp     dword [g_resumed], 0
+    jne     .ret
+    push    rbx
+    push    r12
+    mov     r12, [cur_k]
+    lea     rax, [ka_slot]
+    mov     rbx, [rax + r12 * 8]
+    cmp     rbx, -1
+    je      .out
+    test    rbx, rbx
+    jnz     .go
+    call    ka_setup
+""", """ka_start:
+    push    rbx
+    push    r12
+    mov     r12, [cur_k]
+    lea     rax, [ka_slot]
+    mov     rbx, [rax + r12 * 8]
+    cmp     rbx, -1
+    je      .out
+    test    rbx, rbx
+    jnz     .go
+    cmp     dword [g_resumed], 0                ; LA81: a resumed run starts the blocks the holder made, and makes none
+    jne     .out
+    call    ka_setup
+""")
+sub("""    je      .out
+.go:
+    lea     rax, [ka_gen]
+    inc     dword [rax + r12 * 4]
+""", """    je      .out
+.go:
+    lea     rax, [ka_gen]
+    cmp     dword [rax + r12 * 4], 0            ; LA81: this process's first block on the card: the word back to 0 (a
+    jne     .gen                                ; resumed process starts again at gen 0, while the word in card memory
+    lea     rcx, [ka_word]                      ; keeps what an earlier process wrote)
+    mov     rcx, [rcx + r12 * 8]
+    mov     dword [rcx], 0
+.gen:
+    inc     dword [rax + r12 * 4]
+""")
+sub("""    mov     edi, 0x1000                         ; the word, in host memory the card reads
+    mov     esi, GPU_ALLOC_SYSMEM | GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_CACHED
+""", """    mov     edi, 0x1000                         ; the word, in card memory (LA81: a resumed process reaches it too)
+    mov     esi, GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA | GPU_ALLOC_WC
+""")
+sub("""ka_stop_card:                                   ; (rcx = the card)
+    cmp     dword [g_resumed], 0                ; (a resumed run starts no block)
+    jne     .ret
+    lea     rax, [ka_slot]
+""", """ka_stop_card:                                   ; (rcx = the card)
+    lea     rax, [ka_slot]
+""")
+sub("""    je      .no_hold
+    mov     r15d, 9                             ; 9: the hold's state file
+""", """    je      .no_hold
+    mov     qword [cur_r], 0                    ; LA81: each card's keep-alive block made (its module, launch slot and
+.ka_hold:                                       ; word in card memory) before the state is written: a resumed run
+    call    load_card                           ; starts it as a run under the driver does
+    mov     r12, [cur_k]
+    call    ka_setup
+    mov     rax, [cur_r]
+    inc     rax
+    mov     [cur_r], rax
+    cmp     rax, N_CARDS
+    jb      .ka_hold
+    mov     r15d, 9                             ; 9: the hold's state file
+""")
 open("p106/chat/gp10x_chat.asm", "w", encoding="utf-8").write(src)
 print("p106/chat/gp10x_chat.asm written")

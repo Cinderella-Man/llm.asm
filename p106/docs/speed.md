@@ -97,8 +97,8 @@ nothing until the CPU had built all its launches.
 3. **The push buffer goes to the card after every launch** (a GPFIFO entry and `GPPut`, no wait; after every 16 was
    0.8 ms a pass slower), so the card runs while the CPU builds the next; a flush submits the rest with its release.
 4. **A 2-D copy is one copy on the copy engine** (pitch to pitch, multi-line, flushed; Miner Llama's
-   `cudaMemcpy2DAsync`), not both spans through host memory (card 0's four took 0.8 ms each a pass). A resumed run,
-   whose copies are the CPU's, keeps the host path.
+   `cudaMemcpy2DAsync`), not both spans through host memory (card 0's four took 0.8 ms each a pass). A resumed run
+   does the same since LA81 ([resume.md](resume.md)); only a card without a copy area keeps the host path.
 5. **The keep-alive** (`p106/kernels_src/keepalive.ptx`, imported once as `p106/chat/keepalive.mod.asm`): nine cards
    take turns, so each idles ~8/9 of a pass and the driver ran every card at **1,354 MHz** in every pass (sampled every
    100 ms; a busy card boosts to 1,860–1,911). After its part of a pass each card gets one block of one thread that
@@ -165,7 +165,8 @@ host is ~4 ms.
   a read and write set per launch from the census would let independent ones go without the wait for idle (dropping
   every wait hangs a pass).
 - **The keep-alive between messages and after the switch** (the chat loop: Miner Llama's `idle` mode keeps the clock
-  between an agent's turns; a resumed run starts no block, so after the switch the clocks are whatever was left).
+  between an agent's turns). A resumed run starts the blocks since LA81 ([resume.md](resume.md)); after the switch no
+  driver raises the clock, so the cards keep whatever clock they had at the switch.
 - **The reply's token rows** (1.25 ms a pass on rig 2's USB stick with the 17 asked for at once).
 - Parked: chained dependent grids (correct, no gain while a chain waits for its building; worth again once a pass is
   built ahead, LA50); the constant-bank invalidation only for slots that changed (untested).

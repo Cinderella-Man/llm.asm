@@ -130,3 +130,78 @@ The same binary (md5 `03882a1effdda353d681c6402633238a`), the owner at the rig's
 So the engine now answers on the nine cards after Linux has dropped NVIDIA's driver: the model and the starting state
 are loaded under the driver, and everything after the switch is the port's own code talking to the cards' registers
 and memory.
+
+## The copies on the copy engines after a resume (LA81, rig 1, 2026-12-04)
+
+Until now a resumed process made every copy with the CPU (`dma_any`): the copy channel's push buffer and semaphore
+were in the holder's system memory, which the resumed process cannot reach, and the CPU reads card memory slowly.
+The chat program resumed under the driver took 663 ms a token (LA94's dry run). Now its copies go on the copy
+engines again, and its keep-alive blocks run (LA108): **r15's 24 tokens Miner Llama's in every resumed run, 58.8 and
+60.8 ms a token against 58.4 and 62.0 for the same build without the hold and the resume**, the cards at their boost
+clock in the resumed passes.
+
+**The copy area.** The holder's system memory is no use to a resumed process: under the driver it is another
+process's pages, reachable by the cards only through the IOMMU's entries for them; after the switch it is the old
+system's memory. Card memory is reachable by both the CPU (BAR1) and the card's copy engine, under the driver and after
+the switch alike. So `gp10x_hold_save` now allocates, per card, 2 MiB of card memory mapped for the CPU (its copy area,
+its address in the state file's header) before it lists the mappings; the resume finds it among the card-memory
+mappings it makes again through BAR1 and makes it the card's `GPU_INIT_PB_VA`: the push buffer at +0 and the semaphore
+at +0x8000, as `gpu_dma_copy` and the programs' own copy code use them, plus two bounce buffers. No page table changes
+and no driver call: the same code serves under the driver and after the switch.
+
+**`dma_any` after a resume** (with a copy area) runs on the card's copy engine: card memory to card memory at once;
+host memory to card memory through the area's bounce buffer (the CPU writes it with 16-byte non-temporal stores, which
+fill whole write-combined lines; then the copy); card memory to host memory the other way (the copy, then the CPU
+reads the bounce buffer with streaming loads after a fence); host to host by the CPU. Host memory is this binary's
+image, every mapping the resume made again as host memory (system memory, anonymous, files: a table built at the
+resume), or anything above 2^44 (the process's new mappings and stack); everything else is a GPU address. A card
+without a copy area keeps the CPU's copies (`g_copy_cpu` = 1). `dma_stage` writes bytes into the area's second bounce
+buffer and returns the card address, for a program that queues copies.
+
+**In the chat program** (`gen_chat.py`, the LA81 block): a card's inputs and hop in are staged in its copy area
+(`dma_stage`) and go as one batch on the copy engine, as under the driver (LA99's `cb_go`); 2-D copies go on the copy
+engine (`ce_copy2d`, unless `g_copy_cpu`); the keep-alive block of every card is made by the holder before it writes
+its state (its module, launch slot and word; the word now in card memory, where a resumed process reaches it), and a
+resumed run starts and stops it as a run under the driver does; each process's first block on a card sets the word back
+to 0 (a resumed process starts again at generation 0).
+
+**The runs** (rig 1, under the driver, nothing else on the cards; census r15's message "Write a short Python function
+that adds two numbers. Thanks.", seed 42, 24 tokens; `gp10x_chat --hold`, then `gp10x_chat --resume <state> <first
+shard> "<message>" --seed 42 --max-tokens 24` while it holds, against `gp10x_chat <first shard> "<message>" --seed 42
+--max-tokens 24`; one build, md5 `82afbe57…`, stripped `2c7f9764…`, but the last row; ms a token = the reply's 23
+passes over 23):
+
+| Run | Prompt, ms | Reply's 23 passes, ms | **ms a token** | Tokens |
+|---|---:|---:|---:|---|
+| not resumed, token rows from the disk (two runs) | 1,381, 1,381 | 1,396, 1,260 | **60.70, 54.78** | 24/24, 24/24 |
+| resumed, token rows from the disk (two runs) | 1,993, 1,908 | 1,626, 1,505 | **70.70, 65.43** | 24/24, 24/24 |
+| not resumed, token rows in the page cache (two runs) | 1,355, 1,364 | 1,343, 1,425 | **58.39, 61.96** | 24/24, 24/24 |
+| resumed, token rows in the page cache (two runs) | 1,929, 1,822 | 1,352, 1,399 | **58.78, 60.83** | 24/24, 24/24 |
+| resumed, the final build (the word reset below; md5 `2d36191e…`), token rows in the page cache | 1,954 | 1,351 | **58.74** | 24/24 |
+| resumed before (LA94's dry run, every copy by the CPU) | 17,137 | 15,258 | 663 | 24/24 |
+
+On rig 1 the model's first shard (`token_embd`: a reply pass reads its token's row from it) is on a USB disk, and a
+model load (37 GB through 4 GB of memory) leaves none of its rows in the page cache: in the first runs each reply pass
+waited ~10 ms for its row (the timeline's "inputs made"), and in a resumed run, with the holder's memory beside it,
+up to ~50 ms. In the last four runs a small reader kept the 56 rows of r15's message and reply in the page cache during
+the load (`warm_rows.py` in the private results), so no pass read the disk: the reply then takes the same time resumed
+as not (58.78 and 60.83 against 58.39 and 61.96; rig 1's runs spread by ~4 ms either way).
+
+**The clocks** (every card sampled every 100 ms in the resumed passes): P0, memory 4,006 MHz, graphics 1,860 (cards 0
+and 1), 1,873 (4), 1,885 (6, 8), 1,898 (2, 3) and 1,911 MHz (5, 7) after the first sample (1,354 MHz), in all four
+resumed runs measured; utilization 97–100 %. The keep-alive blocks run after a resume.
+
+**What is left: the prompt's hops.** A resumed prompt takes ~520 ms more (1,822–1,993 against 1,355–1,381 ms). The
+timelines (`-DTIMELINE`, the same code) show where: a resumed pass's hops out take 30.78 ms a prompt pass and 6.88 ms a
+reply pass, against 1.71 and 0.49 not resumed; every other step is within 0.2 ms. Not resumed, the copy engine writes a
+hop into host memory and the CPU reads it there; resumed, the copy engine writes it into the card's copy area and the
+CPU reads it back across the card's link. A probe build (card 0's copy area read three ways, 64 KiB each) measured
+that: **12 MB/s with streaming loads a line at a time, 11 with four lines in flight, 3 with 8-byte loads**, about 5 µs
+a 64-byte line, one at a time; a 4-byte copy on the copy engine with its semaphore round trip took 5.6 µs. So a
+43,520-byte prompt hop costs ~3.6 ms to read back and a 10,880-byte reply hop ~0.9 ms; no load pattern does better.
+The way out is a hop the CPU never reads: the next card's copy engine reads it from host memory the previous card's
+copy engine wrote. Under the driver that memory can only be the holder's, mapped for every card (a shared buffer
+allocated before the hold); after the switch, with no IOMMU, the cards' page-table entries for it pointed at the
+resumed process's own pages (LA73 step 4e). Not done here (a QUEUES row).
+
+Every run on the first try: no hang, no fault, no wrong token.
