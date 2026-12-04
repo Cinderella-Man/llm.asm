@@ -170,9 +170,11 @@ at random, 100 rows after `posix_fadvise`, a read across the file's end. "The ro
 | wrongdisk (control) | the map names another serial: IDENTIFY only, not one read; the 64 rows Linux read served from RAM, the rest -EIO; FAIL |
 | hosted | `own_load --hosted`, the raw sectors read by the loader from the image: the same results, PASS |
 
-Time in QEMU (emulated drive, a file on the build host; not a rig number): a token's 16 rows waited 0.03 to 0.08 ms on
-average with the next token's rows asked for ahead and a 5 ms pause standing for the pass, 0.18 ms (up to 0.84 ms)
-without the draft (the 16 asked for together, read cold); a single row read on demand about 20 us.
+Time in QEMU (an emulated drive backed by a file on the build host: not a rig number), the last run: before the
+program, the check's groups of up to 16 rows asked for together and read cold took 0.32 to 0.44 ms on average (at most
+1.5 ms); in the stand-in, a token's 16 rows waited 0.04 to 0.13 ms on average with the next token's rows asked ahead
+during the 5 ms pause, and 0.064 ms (at most 0.38 ms) without the draft; hosted (the loader's `pread` of the image),
+0.001 ms.
 
 `check_all.sh` with the disk images (in the disk image, which has QEMU): every check passes (the results folder of the
 session has the log).

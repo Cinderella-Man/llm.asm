@@ -15,7 +15,8 @@
 ; controller asks for one; the port stopped (PxCMD.ST cleared, CR awaited; FRE cleared, FR awaited); if it does not
 ; stop within 500 ms, or the disk record asks for it, the whole HBA reset (GHC.HR, then CAP and PI written back as
 ; Linux does, since firmware programs them); the command list (32 slots), FIS area and command tables in the
-; program's own RAM; PxSERR and PxIS cleared, port interrupts off; FIS receive on (before the link reset, as Linux's
+; program's own RAM; PxSERR and PxIS cleared, port interrupts off, link power management off (aggressive link PM and
+; aggressive DevSleep, as Linux's max_performance); FIS receive on (before the link reset, as Linux's
 ; hardreset, so the drive's first status lands in our FIS area); spin-up and power-on if the HBA has them; COMRESET
 ; (PxSCTL.DET 1 for 10 ms, then 0, with IPM 3: no partial or slumber states) and the link awaited (PxSSTS.DET 3); the
 ; drive's first status awaited (BSY, DRQ and ERR clear); the port started.
@@ -51,6 +52,7 @@
 %define AP_SERR         0x30
 %define AP_SACT         0x34
 %define AP_CI           0x38
+%define AP_DEVSLP       0x44
 %define PCMD_ST         (1 << 0)
 %define PCMD_SUD        (1 << 1)
 %define PCMD_POD        (1 << 2)
@@ -58,6 +60,8 @@
 %define PCMD_FR         (1 << 14)
 %define PCMD_CR         (1 << 15)
 %define PCMD_CPD        (1 << 20)
+%define PCMD_ALPE       (1 << 26)
+%define PCMD_ASP        (1 << 27)
 %define PIS_ERR         0x7d000000              ; TFES HBFS HBDS IFS INFS OFS
 %define ATA_IDENTIFY    0xec
 %define ATA_READ_DMA_EXT 0x25
@@ -441,6 +445,14 @@ ah_port_start:
     mov     dword [rbp + AP_IE], 0
     mov     dword [rbp + AP_SERR], -1
     mov     dword [rbp + AP_IS], -1
+    ; no link power management (Linux ran it; its max_performance setting does the same): aggressive link PM off, and
+    ; aggressive DevSleep off where the HBA has DevSleep (CAP2.SDS; written while the port is stopped)
+    and     dword [rbp + AP_CMD], ~(PCMD_ALPE | PCMD_ASP)
+    mov     rax, [rel ah_abar]
+    test    dword [rax + AH_CAP2], 1 << 3
+    jz      .nodevslp
+    and     dword [rbp + AP_DEVSLP], ~1
+.nodevslp:
     ; FIS receive on before the link reset (as Linux's hardreset): the drive's first status lands in our FIS area
     or      dword [rbp + AP_CMD], PCMD_FRE
     lea     rbx, [rbp + AP_CMD]

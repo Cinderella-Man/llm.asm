@@ -236,7 +236,7 @@ static void disk_load(int qemu) {
         free(feed);
     }
     // the key, last: from the pipe or the test file, into the record only (the real one: this process's memory locked)
-    if (disk_key_stdin && mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+    if (disk_key_stdin && mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0) {   // pages locked as touched
         perror("mlockall (the key must not be swapped out)");
         exit(1);
     }

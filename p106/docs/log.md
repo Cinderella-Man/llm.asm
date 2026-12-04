@@ -1690,3 +1690,37 @@ they are.
 
 **Not covered:** positions from 2,048 on (LA95), several messages in one process (LA97); the candidates and logits at
 r20a's first parting (not recorded on Miner Llama's side; the cause was found in the lists).
+
+## 2026-12-04 13:50–15:30: the n-gram table read from the encrypted SSD by our own program (LA91, QEMU)
+
+**What:** after the switch, `own.bin` reads Flash-Next's n-gram table from the rig's SSD itself
+([own_disk.md](own_disk.md)). `tools/table_map.py` maps the table's file to the drive's own sectors under Linux with
+read-only steps (FIEMAP and `filefrag -v`, `dmsetup table` without keys, the partition's start, the LUKS2 header, the
+AHCI port, the GGUF headers for the n-gram layout); `own_load --disk` hands the map over with the volume key, which comes
+from `cryptsetup luksDump --dump-volume-key` through a pipe only (the loader's memory locked; no file, no log). After the
+switch `own/own_ahci.asm` takes the AHCI controller over and reads only (IDENTIFY, READ DMA EXT, READ FPDMA QUEUED: every
+other command refused in the one function that builds commands), checking the drive's serial, model and size against
+the map first; `own/own_xts.asm` decrypts as dm-crypt's `aes-xts-plain64` does, only the blocks a read needs;
+`own/own_disk.asm` serves the layer's preads of the table from an 8 MiB page cache, asks for a token's 16 rows together
+as soon as the program reads the token's row of `token_embd` and the next token's ahead from a draft list, compares
+every row Linux read with the disk's, and serves those rows from RAM if the disk fails (the verdict then FAIL).
+
+**Tests:**
+- **AES-XTS against Linux's dm-crypt** on two test disks built as the rig's (LUKS2 on a partition at an odd sector, LVM
+  with the table's volume in two segments, ext4; 512-byte crypt sectors with the key in the keyring, and 4096-byte
+  sectors): 255 of 255 sectors of each decrypted as dm-crypt's, whole and in parts; the controls (IV one off, the key's
+  halves swapped, the IV in sector units) differ on every sector. In `check_all.sh` as `own_xts` (8 sectors each).
+- **Read-only:** `ah_issue` offered all 256 ATA command codes on a fake port: 253 refused without touching it, the three
+  reads issued with the write bit clear; the source writes the issue registers, the command byte and the command
+  header only there (`own_readonly`).
+- **QEMU** (`own/qemu_disk_test.sh`, `own_disk` in `check_all.sh` with `DISK_IMAGES`): an ICH9 AHCI controller with the
+  test disk; a stand-in reads the table as the reply test reads Flash-Next's (per token its `token_embd` row, then its 16
+  rows by `gp10x_ple_rows`), 2,000 rows at random, rows after `posix_fadvise`, a read across the end. NCQ (512 disk),
+  READ DMA EXT after an HBA reset (4096 disk), the guard (a write asked of the driver: refused), no draft, and hosted (the
+  loader's raw reads): every row right, the 104 rows "Linux read" the same, a token's 16 rows asked together and the next
+  ahead (23 of 24 draft guesses right, one wrong on purpose). Controls: a changed row (1 differ, FAIL), another disk's
+  serial (IDENTIFY only, not one read, FAIL). QEMU's own trace of the drive: from own.bin only IDENTIFY and reads; the
+  disk images unchanged. LA90's benches unchanged (NO CARD, the fault screen, the reply stand-in's 11 calls, PASS).
+
+**Not covered:** the driver on the rig's controller and the real key: the rig tests (a disk-only dry run under Linux,
+then the switch) need the owner's OK for the key and the owner at the console to type the passphrase.
