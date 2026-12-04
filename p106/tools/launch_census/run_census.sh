@@ -12,6 +12,8 @@
 #   4 together for the draft's rollback)] [NO_DRAFT=1: no MTP draft (no -md)] [MSG=<the user's message>]
 #   [ALIGN=<n>: the first of MSG and MSG with a short sentence
 #   added whose templated prompt is a multiple of n tokens, so a prompt fed n tokens a pass has no shorter pass]
+#   [REM=<r>: with ALIGN, a prompt of n*k+r tokens instead (LA84: the prompt's last pass r tokens); when no sentence
+#   gives it, the server is stopped and no request sent]
 #   [REQ_TIMEOUT=<s>: the request's limit, 600 by default (census r14's five snapshot windows took the prompt past it,
 #   and the server cancelled the request in the reply's first pass)]
 #   run_census.sh   (also writes the templated prompt and its token ids, from the server's /apply-template and
@@ -41,7 +43,11 @@ date +%s.%N > "$OUT/ready"
 # the prompt as the server templates and tokenizes it (its own /apply-template and /tokenize), for the port's inputs
 MSG=${MSG:-Write a short Python function that adds two numbers.}
 ALIGN=${ALIGN:-1}
-for add in "" " Thanks." " Thank you." " Please." " Keep it short." " Use type hints." " Add a docstring."; do
+REM=${REM:-0}
+found=
+for add in "" " Thanks." " Thank you." " Please." " Keep it short." " Use type hints." " Add a docstring." \
+           " Thanks!" " Thanks a lot." " Be brief." " Explain briefly." " Show an example." " Keep it simple." \
+           " Many thanks." " Cheers."; do
     python3 -I -c 'import json,sys; print(json.dumps({"messages": [{"role": "user", "content": sys.argv[1]}]}))' \
         "$MSG$add" > "$OUT/template_request.json"
     curl -s -m 60 "http://127.0.0.1:$PORT/apply-template" -H 'Content-Type: application/json' \
@@ -52,8 +58,12 @@ for add in "" " Thanks." " Thank you." " Please." " Keep it short." " Use type h
         > "$OUT/prompt_tokens.json"
     n=$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["tokens"]))' "$OUT/prompt_tokens.json" 2>/dev/null)
     echo "message \"$MSG$add\": ${n:-?} prompt tokens"
-    [ -n "$n" ] && [ $((n % ALIGN)) -eq 0 ] && break
+    [ -n "$n" ] && [ $((n % ALIGN)) -eq "$REM" ] && { found=1; break; }
 done
+if [ -z "$found" ]; then
+    echo "no message gives a prompt of ${ALIGN}k+$REM tokens; no request sent"
+    kill $pid; wait $pid 2>/dev/null; exit 1
+fi
 body=$(python3 -I -c 'import json,sys; b={"messages": [{"role": "user", "content": sys.argv[1]}], "max_tokens": int(sys.argv[2]), "stream": False}
 if sys.argv[3]: b["seed"] = int(sys.argv[3])
 print(json.dumps(b))' "$MSG$add" "$TOKENS" "${SEED:-}")

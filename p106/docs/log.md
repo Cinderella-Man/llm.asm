@@ -1353,3 +1353,21 @@ radix top-k's candidate list differ, an order Miner Llama's own runs do not repe
 
 **Did not work first:** the first run's inputs were named in a folder only the build host had (the same bytes as
 r15's, copied to the rig).
+
+## 2026-12-04 09:34–10:05: every pass shape and a long context recorded (LA84)
+
+**What:** three censuses of Miner Llama on rig 1 with the reply test's settings and every launch's parameter block
+([census.md](census.md), "Every pass shape and a long context"): r18a, a 999-token coding request (4k+3) with 320
+tokens generated, to position 1,318; r18b and r18c, prompts of 65 (4k+1) and 62 (4k+2) tokens. `run_census.sh` takes
+`REM`; new tools `census_passes.py` (the passes per card, their lists' signatures, the fields that change),
+`census_shapes_across.py` (the lists of several runs side by side), `reply_records.py` and `reply_tokens.py` (a
+census reply as checked token ids).
+
+**Result:** 571, 82 and 76 passes on nine cards (1,513,712, 221,106 and 204,860 launches); every reply kept as token
+ids, each count the server's and every fed token's embedding row the one the server uploaded
+([tables/census_r18_replies.json](tables/census_r18_replies.json)). 17 lists a card cover the three runs, and with
+census r15's 4-token last pass every prompt tail (0 to 3 tokens). A list changes with the position only where the pool
+tables' rows (the pass whose last token is at 256k−1) or the cache view (the next pass) step; inside a list only the
+rotating input copies (prompt passes), the hop's sequence number (8k+1) and padding bytes change.
+
+**Not recorded:** a cache view of 3,840 cells and more, where 4-token passes move to the sparse kernel.

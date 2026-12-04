@@ -192,3 +192,85 @@ passes' blocks (LA54).
 
 Left for LA03: the time each launch takes (with `GGML_CUDA_PROFILE` or events), the per-layer outputs for a fixed
 greedy prompt, and the agent check's numbers on the rig for the bar.
+
+## Every pass shape and a long context (2026-12-04, rig 1, LA84)
+
+**Why:** the reply test replays the lists census r15 recorded at positions 0 to 88. A longer chat runs other lists:
+the cache view grows in steps of 256 cells and the sparse attention's pool tables in steps of 64 rows, and a prompt
+whose length is not a multiple of 4 ends with a pass of 1 to 3 tokens. These three censuses record such passes with
+every launch's parameter block, for the port's lists at any position (LA85); their replies are the references for
+the port's chat (LA87).
+
+**How:** census r15's settings (no MTP draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0`, the request's seed 42,
+graphs off, every launch's parameter block, every allocation and every upload's bytes), no snapshot windows.
+`run_census.sh` now takes `REM=<r>`: with `ALIGN=4`, the first of the message and the message with a short sentence
+added whose templated prompt has 4k+r tokens (the server's own `/tokenize`); if none has, no request is sent.
+`census_passes.py <run> <kernel_named.tsv> <kernel_structs.tsv> <out>` cuts each log into passes per card (a card's
+pass: its launches with no other card's launch between them; the k-th run of each card is the k-th pass) and writes
+per pass and card the tokens, the first position (card 0's positions upload), the launch count, a signature of the
+list without the parameter blocks (kernel, grid, block, shared memory) and one with them, a letter per distinct list
+on the card (its shape), the fields that differ from the card's previous pass of the same shape, and, where the shape
+changes, what changed. `census_shapes_across.py` lines the lists of several runs up by signature. The clock keep-alive
+kernel (`GGML_CUDA_KEEPALIVE`, launched when a card has been idle: one launch in 152, 53 and 62 of the three runs'
+card-passes) is counted apart and is no part of a shape. Each reply is kept as token ids: Miner Llama's tokenizer
+(`tok_oracle`) on the reply's text (`reply_records.py` writes the candidates for the joint the server strips between
+the reasoning and the answer), checked by `reply_tokens.py`: as many tokens as the server generated, and each fed
+token's row equal to the embedding row the server uploaded for it (one row a token, one token a row, over the prompt
+and the reply).
+
+| run | message | prompt | passes (warm-up, prompt, reply) | generated | launches | request |
+|---|---|---|---|---|---|---|
+| r18a | a code listing (a job runner, 109 lines) and three questions about it | 999 = 4·249+3 | 571 (2, 249×4 + 1×3, 319) | 320 (the limit) | 1,513,712 | 39.6 s |
+| r18b | "Write a short Python function that adds two numbers. Thank you." | 65 = 4·16+1 | 82 (2, 16×4 + 1×1, 63) | 64 (the limit) | 221,106 | 7.3 s |
+| r18c | "Write a short Python function that adds two numbers." | 62 = 4·15+2 | 76 (2, 15×4 + 1×2, 58) | 59 (end of turn) | 204,860 | 6.8 s |
+
+The messages, prompts, prompt token ids, replies and reply token ids:
+[tables/census_r18_replies.json](tables/census_r18_replies.json) (all three replies checked; r18c's ends on the
+end-of-turn token). r18c's reply starts as r15's did ("The user wants a short Python function that adds two numbers.").
+
+**How many lists:** 17 a card over the three runs ([tables/census_r18_lists.tsv](tables/census_r18_lists.tsv)); every
+list of census r15 is among them except card 8's 4-token last prompt pass with the output head, which only a prompt of
+4k tokens has (r15 has it). Card 0 (card 8 in brackets):
+
+| list | launches | passes |
+|---|---|---|
+| warm-up (2 passes of 2 tokens) | 356 (182) | every run's passes 0-1 |
+| the prompt's first pass (the recurrent states filled: 11 more fills, 2 on card 8) | 350 (103) | every run's pass 2 |
+| a 4-token prompt pass, cache view 256 | 339 (101) | positions 4-248 |
+| the same at each later step (below) | 339 (101) | six lists in r18a, positions 252-992 |
+| the 3-token last prompt pass | 345 (180) | r18a, at 996 |
+| the 2-token last prompt pass | 345 (180) | r18c, at 60 |
+| a 1-token pass, cache view 256, pool rows 64: the reply's, and the 1-token last prompt pass | 346 (182) | r18b at 64-127, r18c at 62-119 |
+| the same at 1,024 cells and pool rows 256, and each step after | 346 (182) | five lists in r18a, positions 999-1,317 |
+
+On card 8 the prompt's last pass (3 or 2 tokens) adds the output head and the sampler (180 launches against 101); a
+1-token prompt tail is a reply pass. Passes of 2 to 4 tokens attend with `flash_attn_tile<256,256,4,4>` (grid
+1,5,6) and `flash_attn_combine_results`; 1-token passes with `flash_attn_mask_to_sparse_indices` and
+`flash_attn_ext_sparse_pascal` (the preset's sparse decode attention), and their products with the 1-token kernels.
+
+**Where a list changes with the position:** at two quantities only, both stepping every 256 positions. With s the
+pass's first position and n its tokens: the pool tables' rows R = max(64, ⌈(⌊(s+n)/4⌋+1)/64⌉·64), which steps on
+the pass whose last token is at 256k−1 (r18a: 252, 508, 764 in the prompt; 1,023, 1,279 in the reply), and the cache
+view V = max(256, ⌈(s+n)/256⌉·256), which steps on the next pass (256, 512, 768; 1,024, 1,280). So each step is two
+lists, one pass long and then the rest; nothing else in any list moves with the position.
+- With R (the indexer's side): `lightning_indexer_kernel_vec` grid (R/64, n, 1), `n_kv` = R and its strides;
+  `range_mask_kernel` `n` = R, `nb1`, grid (⌈R/256⌉, n, 1); `k_argsort_f32_i32` block the power of two ≥ R (at least
+  64), shared memory 4 × block, `ncols` = R, `ncols_pad`; `top_k_mask_kernel` `n_top`, `n_pick`, `sk1-3`, `ss1-3`;
+  in 1-token passes `flash_attn_ext_sparse_pascal` grid (R/16, 2, 1) and `a.n_kv_max` = 4R+3, as
+  `flash_attn_mask_to_sparse_indices`' `n_kv_max`.
+- With V (the cache's side): the half fill's grid (V/256) and `k` = V; `top_k_mask_kernel` `n_kv` = V, `sm1-3`,
+  `sd1-3`; in passes of 2 to 4 tokens `flash_attn_tile` `ne11` = V, `nb31-33`; in 1-token passes
+  `flash_attn_mask_to_sparse_indices` `ne30`, `s31`, `s33` and `flash_attn_ext_sparse_pascal` `a.m_nb1`, `a.m_nb3`.
+  (Strides scale with V and, where they span the tokens, with n.)
+
+**What changes inside one list:** only three things, on every card. (1) In prompt passes the server's four rotating
+input copies: each pointer to a pass's inputs (positions, cache rows, pool ranges, the embedding and n-gram rows, the
+recurrent states' ids, the hop's destination) takes four values in turn (in r18a's list at positions 4-248, 61 changes
+in 62 passes); reply passes keep one copy (r18a: no change in 24, 255 and 38 passes). (2) The hop mailbox's sequence
+number, 8k+1 in the server's pass k (the same in every card's send and receive). (3) Padding bytes no field covers
+(`topk_moe_config` +16, as before; one word of `mul_mat_vec_q_pascal_glu`'s arguments once in the warm-up). The token
+count, the positions and the cache's fill are not in the parameter blocks otherwise; they are in the uploads (LA54).
+
+**Not recorded:** a cache view of 3,840 cells and more, where the preset moves passes of up to 4 tokens to the sparse
+kernel too (`GGML_CUDA_FATTN_SPARSE_PASCAL_MIN_RATIO` 0.45); pool rows over 384 and views over 1,536 (expected to
+follow the same rules, not seen).
