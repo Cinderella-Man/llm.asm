@@ -39,6 +39,13 @@ Desk modes, which need only the first shard's header (a vocabulary-only copy wil
 `p106/chat/chat_desk` is the text side alone (the first four modes). `--` ends the options, for a message that
 starts with `--`.
 
+For the chat after the switch, `--hold` and `--resume` split a run in two (see "The hold and the resume" below):
+
+```
+gp10x_chat --hold <state file> <first GGUF shard> <start state>
+gp10x_chat --resume <state file> <first GGUF shard> "<message>" [--seed N] [--max-tokens N]
+```
+
 ## The text side (`00-engine/kernels/sm61/gp10x_chat_text.asm`)
 
 **The prompt.** The server's request for one user message has no system message, no tools, thinking on and no
@@ -154,8 +161,90 @@ reads the input copy and hop slot it was recorded with, which is correct but may
 `f5ed083c91930f2e9719b28b5cc587e2` (stripped `c8e4323d100f2bbd073c04ebff2afdd2`; a build's md5 changes with its temporary folder's name, kept in the symbol table).
 No list reads a file of the census: the build refuses otherwise, and so does the program. The card code is the reply
 test's as LA79 left it ([resume.md](resume.md)): launch slots and command buffers in card memory, copies through
-`dma_any`, `gp10x_resume.asm` linked in the reply test's order. LA79's hold and resume are not on this program's
-command line yet. `check_all.sh`: all 33 checks pass, the two new ones included.
+`dma_any`, `gp10x_resume.asm` linked in the reply test's order. LA79's hold and resume were not on this program's
+command line yet (they are since LA94, below). `check_all.sh`: all 33 checks pass, the two new ones included.
+
+## The hold and the resume (LA94)
+
+[resume.md](resume.md) (LA79) split the reply test in two: a holder that loads the model and the start state under
+NVIDIA's driver and holds the cards, and a second process of the same binary that carries on from the cards alone,
+after a kexec into a system with no driver. The chat program now does the same, with one difference that matters: the
+message is given to the second process, so it can be typed after the switch.
+
+- **`--hold <state file> <first GGUF shard> <start state>`** takes no message. It runs the setup as a normal run does
+  (the model on the nine cards, every record's modules and buffers, each buffer's start state through the
+  `start_state` seam), writes the state file at `.setup_done` with `gp10x_hold_save` (its report on stdout:
+  "hold: state written to ..."), and holds the cards until it is stopped. The text side never runs in the holder.
+- **`--resume <state file> <first GGUF shard> "<message>" [--seed N] [--max-tokens N]`**:
+  1. `gp10x_resume` makes the holder's state again: `.data`/`.bss` from the file, every mapping from the cards
+     ([resume.md](resume.md)). Its report goes to stderr (stdout stays the reply's text alone). The holder's mapping of
+     the first shard is taken from this run's path.
+  2. The text side then runs on this run's own arguments, as a normal run does with the state file in place of the
+     start state: the vocabulary, the message rendered and tokenized, the options, the third shard's name, the plan.
+  3. Then on from `.setup_done`: the input code's setup (the shards opened, the host's copy of the pool tables, the
+     sampler seeded with this run's seed), the prompt's passes and the reply, every copy by the CPU (`dma_any`).
+- **Why the text side can run after the restore:** `gp10x_resume` overwrites the whole state range, the text side's
+  tables included. In the holder they were never touched, so after the restore they are zero, as in a new process,
+  and `chat_cli` fills them as it does in one. The host's copy of the pool tables is the same: `chat_setup` runs after
+  `.setup_done`, so it is still zero in the holder's state. Everything a normal run sets from its arguments is set
+  again from this run's (the paths, the plan, the seed and token limit when given, the start time), and the hold flag
+  is cleared.
+- **A message refused after the resume** (not UTF-8, a prompt that is not 4k tokens or over 64 tokens today) stops
+  before any card is touched, with the reason; the holder, or the cards after the switch, are as they were, so the
+  resume can simply be run again with another message. A second message after one has run is not tested: the cards
+  keep the first one's buffers (the start state is filled only by the holder).
+- `--resume <state file> <first shard> --inputs <folder> "<message>" [--seed N] [--reply <id>...]` writes every pass's
+  inputs after a resume, touching no card: the desk check below.
+- The code is the block at the end of `gen_chat.py` (LA94): `_start` takes `--hold` and `--resume` before the text
+  side, the hold at `.setup_done` is LA79's, and the seams are unchanged.
+
+### Checks (`p106/tests/chat/check_chat_resume.sh`, in `check_all.sh` as `chat_resume`)
+
+No card: the program built for census r15 as `chat_inputs` builds it, and a state file written as `gp10x_hold_save`
+writes one (`resume_state.py`) for a holder that set up no card and mapped nothing, so the resume makes no mapping. Its
+image is the binary's own `.data` and a zeroed `.bss`, with stale values planted where a real holder leaves its own:
+`--hold`'s state file (a path, so a resume that kept the flag would write it and hold), the paths, the plan and the
+start time.
+
+| Test | Result |
+|---|---|
+| the state range (`g_state_lo` .. `g_state_hi`) | 18,701,552 bytes; all 175 `.data`/`.bss` symbols of the program inside it (the text side's, the input code's, the driver layer's), only `gp10x_resume`'s own 34 after it, none before |
+| `--inputs` after the resume, r15's message and Miner Llama's reply ids | the resume's report on stderr, nothing on stdout, exit 0; the prompt's 1,042 card-inputs byte for byte `prompt_inputs.py`'s (the census's), the reply's 207 card-passes Miner Llama's uploads |
+| the run after the resume, r15's message, `--max-tokens 24 --seed 42` | the plan "prompt 64 tokens, 16 passes of 4; seed 42; at most 24 reply tokens" on stderr, nothing on stdout, no hold (the planted state file not written), on to the input code's step (it stops there: the shard folder has no third shard) |
+| options before the message (`--seed 7`) | seed 7, no token limit |
+| a message refused after the resume (53 tokens) | stopped by the plan, before the input code |
+| `--hold` with a shard and a start state | no message taken, on to the setup (it stops at step 1 here: no driver), no state written |
+| wrong argument counts (5 kinds) | the usage, nothing written |
+| control: a state of another build (its hash) | refused at the resume's step 2 |
+| control: a file that is not a state | refused at step 1 |
+
+`check_all.sh` with it: 35 of 35 pass.
+
+### The dry run under the driver (rig 1, 2026-12-04 12:15–12:22)
+
+As LA79's dry run: the holder and the resumed process on the same nine cards, both under NVIDIA's driver, no switch.
+The binary is `rig/build_chat.sh` with census r15's lists, LA76's include and `--cublas-router` (44 cubins, 110
+kernels, 10,571 instructions, none outside the Celeron's; 7,013,808 bytes, md5 `abbc9ae9d47066517bd58abaf423fdf1`).
+Start state: census r15's window-1 dumps (the `start_state` seam as it stands today).
+
+- **The holder** (`--hold`, no message): the model on the nine cards in 268,481 ms, then the start state; the state
+  file written 370.4 s after the start: 19,897,066 bytes (18,701,584 of `.data`/`.bss`, 2,933 mappings: 3 files, 36
+  of system memory, 2,866 of card memory, 18 USERD pages, 10 left to the new process), 0 open files.
+- **The resume** (`--resume <state> <first shard> "Write a short Python function that adds two numbers. Thanks."
+  --seed 42 --max-tokens 24`): each card's channels found (compute 8, copy 9, USERD at BAR1 +0xfdf1000 on all
+  nine), **2,866 of 2,866 card-memory mappings made again with their fingerprints as the holder's**, every channel idle
+  at the holder's put counters; the message rendered, tokenized and planned on this run's command line (64 tokens, 16
+  passes of 4), 1,118 ms from the process's start.
+- **The reply: 24 of 24 tokens Miner Llama's** (`760 1156 6587 … 321 264`): "The user wants a short Python function
+  that adds two numbers. This is simple. I'll provide a concise function and a" on stdout, nothing else there;
+  stopped at the token limit, exit 0. 33.6 s from the resumed process's start to its end; the prompt's 16 passes to
+  the first token 17,137 ms, the reply's 23 passes 15,258 ms (663 ms a token): one run, every copy and hop by the
+  CPU, cards at the clocks the driver left; not a speed measurement.
+- The holder was stopped afterwards; no GPU process left.
+
+So the message can now be chosen after the restart. The switch run on rig 2 (the owner at the console for the disk's
+passphrase) is the same as LA79's ([resume.md](resume.md), "After the switch") with this program: `--hold` before the
+kexec, `--resume` with the typed message after it.
 
 ## Files
 
@@ -167,4 +256,4 @@ command line yet. `check_all.sh`: all 33 checks pass, the two new ones included.
 | `p106/chat/chat_desk.asm` | the text side alone, for the checks |
 | `p106/tools/launch_census/chat_inputs.py` | every list's input kinds (`chat_inputs.inc`) |
 | `p106/rig/build_chat.sh` | the build |
-| `p106/tests/chat/` | `check_chat_text.sh`, `chat_text_test.py`, `piece_oracle.cpp`; `check_chat_inputs.sh`, `fake_shards.py` |
+| `p106/tests/chat/` | `check_chat_text.sh`, `chat_text_test.py`, `piece_oracle.cpp`; `check_chat_inputs.sh`, `fake_shards.py`; `check_chat_resume.sh`, `resume_state.py` (LA94) |

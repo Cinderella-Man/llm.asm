@@ -1552,3 +1552,33 @@ kernel through each doorbell, 1,280 outputs, 0 differ), then `handover16.sh` swi
 Linux kernel. The screen showed PASS: our own program, with no Linux and no NVIDIA driver, set the nine cards up and
 ran Miner Llama's kernel on each through its doorbell, the outputs as under the driver. [own_program.md](own_program.md),
 "The switch".
+
+## 2026-12-04 11:55–12:50: the chat program's hold and resume, and its dry run under the driver (LA94)
+
+**What:** LA79's hold and resume on `gp10x_chat`'s own command line, so a message can be typed after the switch.
+`gp10x_chat --hold <state file> <first shard> <start state>` takes no message: the setup (the model, every record,
+the start state), the state written at `.setup_done`, the cards held. `gp10x_chat --resume <state file> <first shard>
+"<message>" [--seed N] [--max-tokens N]` re-makes the holder's state from the file and the cards (its report on
+stderr), then runs the text side on its own arguments (render, tokenize, options, plan) and goes on from
+`.setup_done`. The holder never runs the text side nor the input code's setup, so their state is still zero after the
+restore, as in a new process. A message refused after the resume touches no card. The change is one appended block in
+`gen_chat.py`; the seams are unchanged. Write-up: [chat.md](chat.md), "The hold and the resume".
+
+**Test** (`tests/chat/check_chat_resume.sh`, in `check_all.sh` as `chat_resume`): no card; a state file written as
+`gp10x_hold_save` writes one for a holder that set up no card (`resume_state.py`), with stale paths, plan, start time
+and hold flag planted in its image. The state range holds every `.data`/`.bss` symbol of the program (18,701,552 bytes,
+175 symbols; only `gp10x_resume`'s own 34 after it). After the resume, `--inputs` for r15's message gives the prompt's
+1,042 card-inputs and the reply's 207 card-passes byte for byte the census's; the run after the resume plans r15's
+message (64 tokens, 16 passes, seed 42, at most 24 tokens), does not hold, and goes on to the input code; options in
+any order; a 53-token message refused before the input code; `--hold` takes no message and goes to the setup; wrong
+argument counts give the usage; a state of another build and a file that is no state are refused (steps 2 and 1).
+**PASS.** `check_all.sh`: 35 of 35 pass (and LA85's `lists`, which landed meanwhile, on the rebased tree).
+
+**The dry run under the driver** (rig 1, 12:15–12:22; binary md5 `abbc9ae9d47066517bd58abaf423fdf1`, 10,571
+instructions, none outside the Celeron's): the holder (`--hold`, no message) loaded the model (268,481 ms) and census
+r15's start state and wrote its state (19,897,066 bytes, 2,933 mappings); a second process `--resume`d with r15's
+message on its own command line: 2,866 of 2,866 card-memory mappings made again with the holder's fingerprints, the
+channels idle at the put counters, the message planned 1,118 ms after its start, then **24 of 24 tokens Miner
+Llama's** on stdout, exit 0, 33.6 s from start to end (663 ms a reply token; one run, CPU copies, not a speed
+measurement). The holder stopped afterwards, no GPU process left. **PASS.** Next: the same after the switch on rig 2,
+the message typed after the kexec.

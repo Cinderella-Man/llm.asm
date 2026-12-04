@@ -10,7 +10,7 @@
 #       [CHAT_ORACLE=<render_prompt> CHAT_R15=<census r15's files> (with FLASHNEXT_VOCAB, CHAT_TEMPLATE, MASK_ORACLE_DIR and
 #        LLAMA_TREE: gp10x_chat's text side, check_chat_text.sh)] \
 #       [CHAT_CUBINS=<Miner Llama's cubins and llmasm_router.sm_61.cubin> KTABLE=<kernel_named.tsv> CHAT_R15=... (gp10x_chat
-#        built and its inputs made for r15's message, check_chat_inputs.sh)] \
+#        built and its inputs made for r15's message, check_chat_inputs.sh; its hold and resume, check_chat_resume.sh)] \
 #       [R15W1=<census r15: launches.tsv, allocs.tsv, snap/ with window 1's "before" dumps> KTABLE=<kernel_named.tsv>
 #        PINC=<r15's prompt_inputs.inc> (with OGKM: the port's own start state against the dumps, check_fresh.sh)] \
 #       [LISTS_WORK=<the censuses r15w1 r18a r18b r18c r19 with the cubin tables> (the lists made again, check_lists.sh)] \
@@ -78,5 +78,6 @@ check hazards          "LISTINGS"            hazards
 check dual             "LISTINGS"            p106/tests/check_dual.sh
 check chat_text        "FLASHNEXT_VOCAB CHAT_TEMPLATE CHAT_ORACLE MASK_ORACLE_DIR LLAMA_TREE" p106/tests/chat/check_chat_text.sh
 check chat_inputs      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_inputs.sh
+check chat_resume      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_resume.sh
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]

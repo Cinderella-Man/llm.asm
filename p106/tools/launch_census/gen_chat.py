@@ -2,6 +2,8 @@
 """p106/chat/gp10x_chat.asm from gp10x_reply_test.asm (LA87, with LA80): text in, text out on the nine cards.
 
   gp10x_chat <first GGUF shard> <start state> "<message>" [--seed N] [--max-tokens N]
+  gp10x_chat --hold <state file> <first GGUF shard> <start state>                              (LA94)
+  gp10x_chat --resume <state file> <first GGUF shard> "<message>" [--seed N] [--max-tokens N]   (LA94)
 
 The message is rendered with Flash-Next's chat template and tokenized as Miner Llama's server does
 (gp10x_chat_text.asm); the prompt is fed 4 tokens a pass, then the reply 1 token a pass, each pass's token the one card
@@ -14,8 +16,10 @@ end-of-generation token, at --max-tokens, or where the pass lists end. Unlike th
   start_tables, today census r15's window-1 dumps and warm-up; pass_list, today census r15's recorded lists);
 - nothing is compared with Miner Llama's dumps, no file is written; a list that would read a file of the census
   (a cuBLAS peek, a router check) stops the program (build with --cublas-router);
-- LA79's hold and resume are left out (the command line is the chat program's); its command buffers in card memory
-  and dma_any stay, as in the reply test;
+- LA79's hold and resume on the chat program's own command line (LA94, the block at the end): --hold loads the model
+  and the start state with no message, writes the state at .setup_done and holds the cards; --resume re-makes that
+  state from the file and the cards, then takes the message (the text side, the plan) and goes on from .setup_done;
+  its command buffers in card memory and dma_any stay, as in the reply test;
 - status and times on stderr, the reply's text alone on stdout.
 The third shard's path is the first's with "-00001-of-" made "-00003-of-". With --inputs <folder> instead of the
 start state, no card is touched: every prompt pass's inputs, and the reply's for --reply's ids as if drawn, are made
@@ -1088,5 +1092,200 @@ src = src.rstrip("\n") + "\n\nsection .text\n%include \"gp10x_chat_seams.inc\"\n
 for gone in ("reply_setup", "reply_inputs", "reply_token", "reply_summary", "rin_name", "s_rtok1", "shift_tabs + "):
     if gone + ":" in src or ("call    " + gone) in src:
         raise SystemExit(f"{gone} left in the program")
+
+# LA94: LA79's hold and resume on the chat program's command line (the chat after the switch). The holder takes no
+# message: it loads the model and the start state, writes the state at .setup_done and holds the cards. The resumed
+# process re-makes the state first (gp10x_resume overwrites .data/.bss, the text side's included), then runs the text
+# side on its own arguments (the message is chosen after the switch), the plan, and goes on from .setup_done. The text
+# side's state is the holder's untouched one (the holder never runs chat_cli), so chat_cli finds it as in a new
+# process; the host's copy of the pool tables too (chat_setup runs after .setup_done).
+sub(';   (the desk modes --render, --tokens, --decode, --pieces: gp10x_chat_text.asm)\n',
+    ';   gp10x_chat --hold <state file> <first GGUF shard> <start state>\n'
+    ';   gp10x_chat --resume <state file> <first GGUF shard> "<message>" [--seed N] [--max-tokens N]\n'
+    ';   gp10x_chat --resume <state file> <first GGUF shard> --inputs <out folder> "<message>" [--seed N] [--reply <id>...]\n'
+    ';   (the desk modes --render, --tokens, --decode, --pieces: gp10x_chat_text.asm)\n'
+    ';\n'
+    '; LA94 (LA79\'s hold and resume, gp10x_resume.asm): --hold loads the model and the start state (no message), writes\n'
+    '; the state at .setup_done to the state file and holds the cards until stopped; --resume (while the holder holds, or\n'
+    '; after the switch) re-makes that state from the file and the cards (its report on stderr), then renders, tokenizes\n'
+    '; and plans the message given here and goes on from .setup_done, every copy by the CPU (dma_any). A message refused\n'
+    '; after the resume touches no card (resume again). --inputs after a resume touches no card either (the desk check).\n')
+sub('s_cnl:      db 10, 0\n',
+    's_cnl:      db 10, 0\n'
+    "s_chold:    db \"gp10x_chat: --hold: the model and the start state, then the state written and the cards held until stopped (the message is given to --resume)\", 10, 0\n"
+    "s_cres:     db \"gp10x_chat: resumed from the held state and the cards, this run's message planned: \", 0\n"
+    's_chrhelp:  db "usage: gp10x_chat --hold <state file> <first GGUF shard> <start state>", 10\n'
+    "            db '       gp10x_chat --resume <state file> <first GGUF shard> \"<message>\" [--seed N] [--max-tokens N]', 10, 0\n")
+sub("""_start:
+    mov     rdi, [rsp]
+    lea     rsi, [rsp + 8]
+    and     rsp, -16
+    call    chat_cli                            ; the vocabulary; the message rendered and tokenized (desk modes end)
+    mov     [chat_mode], rax
+    mov     rax, [chat_shard1]
+""", """_start:
+    mov     rdi, [rsp]
+    lea     rsi, [rsp + 8]
+    cmp     rdi, 2                              ; LA94: --hold <state file> ..., --resume <state file> ...
+    jb      .chat_args
+    mov     rcx, [rsi + 8]
+    mov     rdx, '--resume'
+    cmp     [rcx], rdx
+    jne     .not_resume
+    cmp     byte [rcx + 8], 0
+    je      .resume
+.not_resume:
+    cmp     dword [rcx], '--ho'
+    jne     .chat_args
+    cmp     word [rcx + 4], 'ld'
+    jne     .chat_args
+    cmp     byte [rcx + 6], 0
+    je      .hold
+.chat_args:
+    and     rsp, -16
+    call    chat_cli                            ; the vocabulary; the message rendered and tokenized (desk modes end)
+    mov     [chat_mode], rax
+.args:                                          ; (LA94: a resumed run comes back here with this run's message)
+    mov     rax, [chat_shard1]
+""")
+sub("""    call    chat_plan                           ; every prompt pass has a list, else it ends here
+    cmp     qword [chat_mode], CHAT_INPUTS
+    je      chat_inputs_only
+    mov     r15d, 1                             ; 1: the model and the nine cards
+""", """    call    chat_plan                           ; every prompt pass has a list, else it ends here
+    cmp     qword [chat_mode], CHAT_INPUTS
+    je      chat_inputs_only
+    cmp     dword [g_resumed], 0                ; LA94: a resumed run goes on from the holder's setup
+    jne     .resumed
+.setup:
+    mov     r15d, 1                             ; 1: the model and the nine cards
+""")
+sub(""".setup_done:
+    mov     r15d, 8                             ; 8: the input code (the shards, the tables, the generator)
+""", """.setup_done:
+    cmp     qword [hold_path], 0                ; LA94 (LA79's hold): the state written, then the cards held until stopped
+    je      .no_hold
+    mov     r15d, 9                             ; 9: the hold's state file
+    mov     rdi, [hold_path]
+    call    gp10x_hold_save
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    call    gp10x_hold_wait
+.no_hold:
+    mov     r15d, 8                             ; 8: the input code (the shards, the tables, the generator)
+""")
+sub(""".usage:
+    mov     edi, 2
+    jmp     .exit
+.fail:
+""", """.hold:                                          ; LA94: --hold <state file> <first GGUF shard> <start state>
+    cmp     rdi, 5
+    jne     .hr_usage
+    mov     rax, [rsi + 16]
+    mov     [hold_path], rax
+    mov     rax, [rsi + 24]
+    mov     [argv1], rax
+    mov     rax, [rsi + 32]
+    mov     [argv2], rax                        ; (the third shard is named by the resumed run's text side)
+    lea     rax, [chat_shard3]
+    mov     [argv3], rax
+    and     rsp, -16
+    mov     edi, 2
+    lea     rsi, [s_chold]
+    call    chat_str
+    jmp     .setup
+.resume:                                        ; LA94: --resume <state file> <first GGUF shard> <the chat's arguments>
+    cmp     rdi, 5
+    jb      .hr_usage
+    mov     rbx, rdi                            ; argc and argv, kept through gp10x_resume
+    mov     rbp, rsi
+    and     rsp, -16
+    call    now_ms
+    mov     r12, rax                            ; this run's start
+    mov     eax, 32                             ; the resume's report on stderr: stdout is the reply's text alone
+    mov     edi, 1                              ; (dup(1); dup2(2, 1); ... dup2(saved, 1); close(saved))
+    syscall
+    mov     r13, rax
+    mov     eax, 33
+    mov     edi, 2
+    mov     esi, 1
+    syscall
+    mov     rdi, [rbp + 16]                     ; the holder's state
+    lea     rsi, [rbp + 24]                     ; the first shard: the holder's mapping of it is taken from this path
+    mov     edx, 1
+    call    gp10x_resume
+    mov     r14, rax
+    mov     eax, 33
+    mov     edi, r13d
+    mov     esi, 1
+    syscall
+    mov     eax, 3
+    mov     edi, r13d
+    syscall
+    test    r14, r14
+    jnz     .resume_fail
+    mov     [t0], r12                           ; .data/.bss are the holder's now: this run's start, no hold
+    mov     qword [hold_path], 0
+    mov     ecx, 4                              ; the text side on this run's arguments: <first shard> <state file>
+.rscan:                                         ; <message, options> (the held state where the start state stands),
+    cmp     rcx, rbx                            ; or with --inputs <first shard> <options> (no card touched)
+    jae     .rrun
+    mov     rax, [rbp + rcx * 8]
+    cmp     word [rax], '--'
+    jne     .rscan_n
+    cmp     byte [rax + 2], 0
+    je      .rrun                               ; "--": the rest is the message
+    mov     rdx, '--inputs'
+    cmp     [rax], rdx
+    jne     .rscan_n
+    cmp     byte [rax + 8], 0
+    je      .rinputs
+.rscan_n:
+    inc     ecx
+    jmp     .rscan
+.rrun:
+    mov     rax, [rbp + 16]                     ; argv[2] and argv[3] swapped: argv + 1 is then the chat's usual
+    mov     rcx, [rbp + 24]                     ; command line with the state file for the start state
+    mov     [rbp + 16], rcx
+    mov     [rbp + 24], rax
+    lea     rdi, [rbx - 1]
+    lea     rsi, [rbp + 8]
+    jmp     .rtext
+.rinputs:
+    lea     rdi, [rbx - 2]                      ; argv + 2: the first shard, then the options
+    lea     rsi, [rbp + 16]
+.rtext:
+    call    chat_cli
+    mov     [chat_mode], rax
+    jmp     .args
+.resumed:                                       ; (after the plan)
+    mov     edi, 2
+    lea     rsi, [s_cres]
+    call    chat_str
+    call    now_ms
+    sub     rax, [t0]
+    mov     rsi, rax
+    mov     edi, 2
+    call    chat_u64
+    mov     edi, 2
+    lea     rsi, [s_cms]
+    call    chat_str
+    jmp     .setup_done
+.resume_fail:                                   ; (gp10x_resume said where)
+    mov     edi, 2
+    jmp     .exit
+.hr_usage:
+    and     rsp, -16
+    mov     edi, 2
+    lea     rsi, [s_chrhelp]
+    call    chat_str
+    mov     edi, 2
+    jmp     .exit
+.usage:
+    mov     edi, 2
+    jmp     .exit
+.fail:
+""")
 open("p106/chat/gp10x_chat.asm", "w", encoding="utf-8").write(src)
 print("p106/chat/gp10x_chat.asm written")
