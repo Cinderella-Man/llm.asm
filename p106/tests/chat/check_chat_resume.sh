@@ -117,7 +117,7 @@ run() {     # run <name> <args...>: the program with a time limit; out, err, rc 
 }
 run r1 --resume "$tmp/state.bin" "$tmp/one/flashnext-00001-of-00003.gguf" "$msg" --max-tokens 24 --seed 42
 if [ "$(cat "$tmp/r1.rc")" = 2 ] && [ ! -s "$tmp/r1.out" ] && [ ! -e "$H" ] \
-    && grep -q "^gp10x_chat: prompt 64 tokens, 16 passes of 4; seed 42; at most 24 reply tokens$" "$tmp/r1.err" \
+    && grep -q "^gp10x_chat: prompt 64 tokens, 16 passes, the last of 4 tokens; seed 42; at most 24 reply tokens$" "$tmp/r1.err" \
     && grep -q "^gp10x_chat: resumed from the held state" "$tmp/r1.err" \
     && grep -q "^gp10x_chat: failed at step 8 " "$tmp/r1.err" && ! grep -q "^hold: " "$tmp/r1.err"; then
     ok "the run after the resume: r15's message planned (64 tokens, 16 passes, seed 42, at most 24), no hold, on to the input code"
@@ -125,16 +125,17 @@ else
     bad "the run after the resume: exit $(cat "$tmp/r1.rc"); $(tail -n 3 "$tmp/r1.err" | tr '\n' ' ')"
 fi
 run r2 --resume "$tmp/state.bin" "$tmp/one/flashnext-00001-of-00003.gguf" --seed 7 "$msg"
-if [ "$(cat "$tmp/r2.rc")" = 2 ] && grep -q "^gp10x_chat: prompt 64 tokens, 16 passes of 4; seed 7$" "$tmp/r2.err" \
+if [ "$(cat "$tmp/r2.rc")" = 2 ] && grep -q "^gp10x_chat: prompt 64 tokens, 16 passes, the last of 4 tokens; seed 7$" "$tmp/r2.err" \
     && grep -q "^gp10x_chat: failed at step 8 " "$tmp/r2.err" && [ ! -e "$H" ]; then
     ok "the run after the resume, options before the message: seed 7, no token limit"
 else
     bad "options before the message: exit $(cat "$tmp/r2.rc"); $(tail -n 3 "$tmp/r2.err" | tr '\n' ' ')"
 fi
-run r3 --resume "$tmp/state.bin" "$tmp/one/flashnext-00001-of-00003.gguf" "Hi"
-if [ "$(cat "$tmp/r3.rc")" = 2 ] && grep -q "^gp10x_chat: the prompt is 53 tokens" "$tmp/r3.err" \
+long=$(printf 'one %.0s' $(seq 1 2100))     # a prompt past the lists' reach (LA87: any length up to 2,047 tokens runs)
+run r3 --resume "$tmp/state.bin" "$tmp/one/flashnext-00001-of-00003.gguf" "$long"
+if [ "$(cat "$tmp/r3.rc")" = 2 ] && grep -q "^gp10x_chat: no pass list for the prompt's pass at position 2044 " "$tmp/r3.err" \
     && ! grep -q "failed at step" "$tmp/r3.err"; then
-    ok "a message refused after the resume (53 tokens, not a multiple of 4): stops before the input code"
+    ok "a message refused after the resume (2,100 words, a prompt past the lists' reach): stops before the input code"
 else
     bad "the refused message: exit $(cat "$tmp/r3.rc"); $(tail -n 2 "$tmp/r3.err" | tr '\n' ' ')"
 fi

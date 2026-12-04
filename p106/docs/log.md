@@ -1653,3 +1653,40 @@ differ in 36 lists); `check_all.sh` 36 of 36 (`lists` 638 s, the lists made agai
 **Not covered:** s + n > 16,383 for 2 to 4 tokens (the radix top-k's 5 blocks a row for 2+ rows, not recorded), s + n >
 16,639 for 1 token (past r20d's last view), the prompt's last 4-token pass from a view of 3,840 (no census ended a 4k
 prompt there), a 2-token pass ending on a 256-cell step below 2,048: -1. QUEUES LA101 records them.
+
+## 2026-12-04 12:25–14:15: the chat program with both seams filled, every reply Miner Llama's (LA87)
+
+**What:** `gp10x_chat` with the port's own start state (LA86, `gp10x_fresh.asm`) and each pass's launch list made for
+its shape and position from the card's template (LA85, `gp10x_lists.asm`), through the seams of
+`p106/chat/gp10x_chat_seams.inc`; the program's records are the 54 templates the chat runs, and a prompt of any length up
+to 2,047 tokens is cut as the server's `-ub 4` cuts it (the last pass the 1 to 4 tokens left). New
+`lists_kinds.py` gives every template's input kinds: each input lands in one of the server's input slots, the same in
+every kind of pass, whose kind census r15 checked; the constants come from the censuses (card 8's sampler integer is
+the pass's last row: 3, 2, 1, 0). No file of Miner Llama's run is read at run time, only the shards; the start state
+argument became optional ([chat.md](chat.md), "The seams, filled").
+
+**Test, the desk** (the build image): every input of every pass of censuses r15, r18a, r18b, r18c and r19 within the
+lists' reach against what the port's input code makes (11,457 passes' positions, pool ranges and table updates, 22,914
+cache rows, 467 draws byte for byte; the rows by size; one constant per kind, card and slot); `--inputs` for r15's
+message (1,042 of 1,042 prompt card-inputs, 207 of 207 reply card-passes byte for byte, as before) and for the messages
+of r18a, r18b, r18c and r20a (36,361, 5,160, 4,772 and 32,463 card-inputs byte for byte Miner Llama's uploads, the rows
+by size): `check_chat_inputs.sh`. LA94's `check_chat_resume.sh` updated (the plan's new line; the refused message is now
+one past the lists' reach). `check_all.sh` on this change before LA95 landed: all 36 checks pass; after the rebase on LA95 (its module and templates, the chat limited to kinds 2 to 7): `lists`, `chat_inputs` (with the censuses) and `chat_resume` again: pass (`lists` 90,144 of 90,144 card-passes; `chat_inputs` with `lists_kinds.inc` made again from LA95's templates the same and the four tails; `chat_resume` with the refusal at 2,047). **PASS.**
+
+**Test, rig 1** (one process per message, nothing else on the cards, seed 42, `--max-tokens` as each census request):
+r15 24 of 24 tokens Miner Llama's, r18c 59 of 59 (ending at the same end of turn), r18b 64 of 64 (a 1-token last
+prompt pass), r18a 320 of 320 (a 999-token prompt, a 3-token last pass), r20a 10 of 10 (2,038 tokens, to the lists'
+end at position 2,047; see below). Model 268.5–269.0 s; the
+prompt about 95 ms a token, the reply 326–338 ms a token (Miner Llama with the census's launch logger on: 16.7–24.9 and
+71–87 ms). **PASS.**
+
+**Found:** r20a's first run parted at its sixth token (the port 16561, Miner Llama 10033). LA85's module against
+census r20a's recorded lists: 4,680 of 4,689 card-passes; the 9 others the 2-token last prompt pass at 2,036, whose
+sparse attention took 20 splits where Miner Llama took 10: LA85 had carried the 1-token rule min(R/16, 20) to the
+2-token pass, and Miner Llama's `fasp_pick_splits` gives min(R/16, ⌈20/n⌉), the same up to R 160 (so no earlier census
+showed it). With that rule in the module the build's r20a is 10 of 10. LA95, pushed meanwhile, made the same
+correction (its quantity 5) and checks census r20a among its nine, so this change takes LA95's module and generator as
+they are.
+
+**Not covered:** positions from 2,048 on (LA95), several messages in one process (LA97); the candidates and logits at
+r20a's first parting (not recorded on Miner Llama's side; the cause was found in the lists).

@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """p106/chat/gp10x_chat.asm from gp10x_reply_test.asm (LA87, with LA80): text in, text out on the nine cards.
 
-  gp10x_chat <first GGUF shard> <start state> "<message>" [--seed N] [--max-tokens N]
-  gp10x_chat --hold <state file> <first GGUF shard> <start state>                              (LA94)
+  gp10x_chat <first GGUF shard> "<message>" [--seed N] [--max-tokens N]
+  gp10x_chat --hold <state file> <first GGUF shard> <start state>          (LA94; the start state is not read: LA86)
   gp10x_chat --resume <state file> <first GGUF shard> "<message>" [--seed N] [--max-tokens N]   (LA94)
 
 The message is rendered with Flash-Next's chat template and tokenized as Miner Llama's server does
-(gp10x_chat_text.asm); the prompt is fed 4 tokens a pass, then the reply 1 token a pass, each pass's token the one card
-8 drew in the pass before; each drawn token's text is written to stdout as it comes; the reply stops at an
-end-of-generation token, at --max-tokens, or where the pass lists end. Unlike the reply test:
+(gp10x_chat_text.asm); the prompt is fed 4 tokens a pass as the server's -ub 4 cuts it (its last pass the 1 to 4
+tokens left), then the reply 1 token a pass, each pass's token the one card 8 drew in the pass before; each drawn
+token's text is written to stdout as it comes; the reply stops at an end-of-generation token, at --max-tokens, or where
+the pass lists end. Unlike the reply test:
 - every pass's inputs, the prompt's too, are made at run time by the port's input code from the pass's tokens (the
   embeddings and n-gram rows read from shards 1 and 3, positions, cache rows, pool ranges, the pool tables' update, the
-  sampler's draws from the request's seed): each record's inputs by kind (chat_inputs.inc, chat_inputs.py);
-- the start state and the pass lists come through two seams (p106/chat/gp10x_chat_seams.inc: start_state and
-  start_tables, today census r15's window-1 dumps and warm-up; pass_list, today census r15's recorded lists);
+  sampler's draws from the request's seed): each record's inputs by kind (lists_kinds.inc, lists_kinds.py);
+- the records are the launch-list templates (LA85, gp10x_lists.asm with gp10x_lists_tpl.inc: six kinds a card, 54),
+  and the start state and each pass's list come through the seams (p106/chat/gp10x_chat_seams.inc: start_state and
+  start_tables, the port's own start, LA86's gp10x_fresh.asm; pass_list, the card's template patched for the pass's
+  shape and position by gp10x_lists_card; rec_fetch, a record from its template): no file of Miner Llama's run is read;
+  a start state argument before the message is still taken (LA94's resume puts its state file there) and not read;
 - nothing is compared with Miner Llama's dumps, no file is written; a list that would read a file of the census
   (a cuBLAS peek, a router check) stops the program (build with --cublas-router);
 - LA79's hold and resume on the chat program's own command line (LA94, the block at the end): --hold loads the model
@@ -21,10 +25,11 @@ end-of-generation token, at --max-tokens, or where the pass lists end. Unlike th
   state from the file and the cards, then takes the message (the text side, the plan) and goes on from .setup_done;
   its command buffers in card memory and dma_any stay, as in the reply test;
 - status and times on stderr, the reply's text alone on stdout.
-The third shard's path is the first's with "-00001-of-" made "-00003-of-". With --inputs <folder> instead of the
-start state, no card is touched: every prompt pass's inputs, and the reply's for --reply's ids as if drawn, are made
+The third shard's path is the first's with "-00001-of-" made "-00003-of-". With --inputs <folder> before the
+message, no card is touched: every prompt pass's inputs, and the reply's for --reply's ids as if drawn, are made
 by the same code and written to the folder (pin_p<pass>_c<card>_<input>.bin as prompt_inputs.py names them,
-p<reply pass>_c<card>.bin as gp10x_reply_test's reply_in/), for the desk check (p106/tests/chat/check_chat_inputs.sh).
+p<reply pass>_c<card>.bin as gp10x_reply_test's reply_in/, the numbers of at least two digits), for the desk check
+(p106/tests/chat/check_chat_inputs.sh, with chat_tails.py for the censuses' other prompts).
 
 Run from the fork's root; rewrites p106/chat/gp10x_chat.asm.
 
@@ -55,26 +60,37 @@ i0 = src.index("bits 64")
 src = """; ============================================================================
 ; gp10x_chat.asm - text in, text out: a typed message answered by Flash-Next on the nine cards (LA87, with LA80)
 ;
-;   gp10x_chat <first GGUF shard> <start state> "<message>" [--seed N] [--max-tokens N]
+;   gp10x_chat <first GGUF shard> "<message>" [--seed N] [--max-tokens N]
 ;   gp10x_chat <first GGUF shard> --inputs <out folder> "<message>" [--seed N] [--reply <id>...]
 ;   (the desk modes --render, --tokens, --decode, --pieces: gp10x_chat_text.asm)
 ;
 ; The message rendered with Flash-Next's chat template and tokenized as Miner Llama's server does
-; (gp10x_chat_text.asm); the prompt fed 4 tokens a pass, then the reply 1 token a pass, each pass fed the token card 8
-; drew in the pass before; each drawn token's text written to stdout as it comes; the reply ends at an
-; end-of-generation token, at --max-tokens (counting every drawn token, as the server's max_tokens), or where the pass
-; lists end. Every pass's inputs are made at run time by the port's input code from the pass's tokens: the embeddings
-; and n-gram rows read from shards 1 and 3 and dequantized, positions, cache rows, pool ranges, the pool tables'
-; update, and the sampler's draws from std::mt19937(seed) (seed 42 unless given, as census r15). The start state and
-; the pass list for a pass's shape and position come through gp10x_chat_seams.inc (today census r15's).
+; (gp10x_chat_text.asm); the prompt fed 4 tokens a pass as the server's -ub 4 cuts it (the last pass the 1 to 4 tokens
+; left), then the reply 1 token a pass, each pass fed the token card 8 drew in the pass before; each drawn token's text
+; written to stdout as it comes; the reply ends at an end-of-generation token, at --max-tokens (counting every drawn
+; token, as the server's max_tokens), or where the pass lists end (position 2,047). Every pass's inputs are made at run
+; time by the port's input code from the pass's tokens: the embeddings and n-gram rows read from shards 1 and 3 and
+; dequantized, positions, cache rows, pool ranges, the pool tables' update, and the sampler's draws from
+; std::mt19937(seed) (seed 42 unless given, as census r15). The start state is the port's own (LA86: every buffer
+; zeroed, the pool tables as the server's warm-up leaves them) and each pass's list is made for its shape and position
+; from the card's template (LA85), through gp10x_chat_seams.inc: no file of Miner Llama's run is read, only the shards.
 ; Status and times on stderr; exit 0 when the reply ended, 2 when a step failed.
-; GENERATED from gp10x_reply_test.asm (p106/tools/launch_census/gen_chat.py); the lists come from rig/build_chat.sh,
-; the reply's input table from prompt_inputs.py --reply (prompt_inputs.inc), every record's input kinds from
-; chat_inputs.py (chat_inputs.inc).
+; GENERATED from gp10x_reply_test.asm (p106/tools/launch_census/gen_chat.py); the records are gp10x_lists.asm's
+; templates (lt_recs, rig/build_chat.sh), their input kinds lists_kinds.py's (lists_kinds.inc), the shards' row places
+; and the warm-up from prompt_inputs.py (prompt_inputs.inc), the pool tables' buffer from start_state.py
+; (start_state.inc).
 ; ============================================================================
 """ + src[i0:]
 
-sub('%include "prompt_inputs.inc"\n', '%include "prompt_inputs.inc"\n%include "chat_inputs.inc"\n')
+cut('%include "c0.inc"\n', '%include "prompt_inputs.inc"\n', "")
+sub('%include "prompt_inputs.inc"\n',
+    '%include "prompt_inputs.inc"\n%include "start_state.inc"\n%include "lists_kinds.inc"\n')
+sub("%define N_REC       45                          ; five records a card: the prompt's first, a middle and its last pass,\n"
+    "                                                ; the reply's first and a later pass\n",
+    "%define N_REC       54                          ; six templates a card (record = (kind - 2) * 9 + card): the prompt's\n"
+    "                                                ; first, a middle and its last 4-token pass, its last pass of 3 and\n"
+    "                                                ; of 2 tokens, any 1-token pass (gp10x_chat_seams.inc)\n")
+cut("%macro CARD 3", "split:", "section .rodata\nalign 8\n")
 sub("extern gp10x_q3k_rows, gp10x_iq4nl_rows, gp10x_pass_small, gp10x_ple_rows, gp10x_mt_seed, gp10x_uniform\n",
     "extern gp10x_q3k_rows, gp10x_iq4nl_rows, gp10x_pass_small, gp10x_ple_rows, gp10x_mt_seed, gp10x_uniform\n"
     "extern chat_cli, chat_piece, chat_is_eog, chat_out, chat_str, chat_u64, chat_hex\n"
@@ -84,7 +100,6 @@ sub("%define PS_CAP_ROWS 32832",
     "%define CHAT_MAX_SEQ 131072                     ; the sequence's tokens at most (the cache's cells)\n"
     "%define CHAT_INPUTS 5                           ; chat_cli's mode: --inputs\n"
     "%define PS_CAP_ROWS 32832")
-sub("    dq %1_pin, %2_NIN, %1_pinnames, %3\n", "    dq %1_pin, %2_NIN, %1_kinds, %3\n")
 
 # strings
 cut('s_rtok1:    db "reply token ", 0\n', 's_skip:     db',
@@ -93,13 +108,12 @@ cut('s_rtok1:    db "reply token ", 0\n', 's_skip:     db',
     's_cms:      db " ms", 10, 0\n'
     's_cplan1:   db "gp10x_chat: prompt ", 0\n'
     's_cplan2:   db " tokens, ", 0\n'
-    's_cplan3:   db " passes of 4; seed ", 0\n'
+    's_cplan3:   db " passes, the last of ", 0\n'
+    's_cplan3b:  db " tokens; seed ", 0\n'
     's_cplan4:   db "; at most ", 0\n'
     's_cplan5:   db " reply tokens", 0\n'
-    's_cnot4:    db "gp10x_chat: the prompt is ", 0\n'
-    "s_cnot4b:   db \" tokens; today's prompt passes take 4 tokens each (census r15's lists), so it must be a multiple of 4 (LA85 adds the 1-, 2- and 3-token passes)\", 10, 0\n"
-    's_cnolist:  db "gp10x_chat: no pass list for a 4-token pass at position ", 0\n'
-    "s_cnolist2: db \" (today's lists: census r15's, prompt passes at positions 0 to 60, so a prompt of at most 64 tokens; LA85 makes lists for any position)\", 10, 0\n"
+    's_cnolist:  db "gp10x_chat: no pass list for the prompt\'s pass at position ", 0\n'
+    "s_cnolist2: db \" (the lists reach position 2,047, so a prompt of at most 2,047 tokens: docs/list_rules.md, LA95)\", 10, 0\n"
     's_clong:    db "gp10x_chat: the prompt is longer than the sequence can hold", 10, 0\n'
     's_cfail:    db "gp10x_chat: failed at step ", 0\n'
     's_con:      db " on card ", 0\n'
@@ -114,7 +128,7 @@ cut('s_rtok1:    db "reply token ", 0\n', 's_skip:     db',
     's_cmax:     db "at the token limit (--max-tokens ", 0\n'
     's_cmax2:    db ")", 10, 0\n'
     "s_cpos:     db \"where the pass lists end: no list for a 1-token pass at position \", 0\n"
-    "s_cpos2:    db \" (today's lists: census r15's; LA85)\", 10, 0\n"
+    "s_cpos2:    db \" (the lists reach position 2,047: docs/list_rules.md, LA95)\", 10, 0\n"
     's_cfull:    db "with the sequence full", 10, 0\n'
     "s_ctime1:   db \"gp10x_chat: the prompt's passes to the first token \", 0\n"
     "s_ctime2:   db \" ms; the reply's \", 0\n"
@@ -127,8 +141,7 @@ cut('s_rtok1:    db "reply token ", 0\n', 's_skip:     db',
     's_csp:      db " ", 0\n'
     's_cnl:      db 10, 0\n')
 sub('rin_path:   db "../reply_in/p00_c0.bin", 0         ; in the snapshot folder; digits at 13, 14 and 17\n',
-    'pin_path:   db "pin_p00_c0_0.bin", 0               ; --inputs: digits at 5, 6, 9 and 11\n'
-    'rin_path:   db "p00_c0.bin", 0                     ; --inputs: digits at 1, 2 and 5\n')
+    'in_name:    times 64 db 0                       ; --inputs: a file\'s name (chat_name)\n')
 
 # the state
 sub("tseq:       resd N_PROMPT + N_REPLY + 8         ; the tokens: the prompt's, then the reply's as drawn\n",
@@ -372,8 +385,9 @@ cut(""".fail:
 """)
 
 # the helpers: the reply test's replaced by the chat program's
-HELPERS = r"""; chat_plan(): the prompt in 4-token passes, each with a list on every card (pass_list); the sequence set up; told on
-; stderr. When the prompt cannot run, says why and exits 2.
+HELPERS = r"""; chat_plan(): the prompt in passes as the server's -ub 4 cuts it (4 tokens each, the last the 1 to 4 left), each
+; with a list on every card (pass_list, a walk from the warm-up's end); the sequence set up; told on stderr. When the
+; prompt cannot run, says why and exits 2.
 chat_plan:
     push    rbx
     push    r12
@@ -381,8 +395,7 @@ chat_plan:
     mov     rax, [chat_n_ids]
     cmp     rax, CHAT_MAX_SEQ - 8
     ja      .long
-    test    rax, 3
-    jnz     .not4
+    add     rax, 3
     shr     rax, 2
     mov     [n_pass_prompt], rax
     mov     dword [tseq_pre], -1                ; the sequence: the prompt's tokens, two missing predecessors before
@@ -393,20 +406,15 @@ chat_plan:
     rep     movsd
     mov     rax, [chat_n_ids]
     mov     [n_seq], rax
-    xor     r12d, r12d                          ; pass
+    mov     qword [pass_k], 0
 .p:
-    cmp     r12, [n_pass_prompt]
+    mov     rax, [pass_k]
+    cmp     rax, [n_pass_prompt]
     jae     .ok
     xor     r13d, r13d                          ; card
 .pc:
-    mov     edi, 4
-    lea     esi, [r12 * 4]
-    xor     edx, edx
-    lea     rax, [r12 + 1]
-    cmp     rax, [n_pass_prompt]
-    jne     .pc1
-    mov     edx, 1
-.pc1:
+    call    chat_shape
+    mov     r12d, esi                           ; (the pass's first position, for the message)
     mov     ecx, r13d
     call    pass_list
     test    rax, rax
@@ -414,9 +422,10 @@ chat_plan:
     inc     r13d
     cmp     r13d, N_CARDS
     jb      .pc
-    inc     r12
+    inc     qword [pass_k]
     jmp     .p
 .ok:
+    mov     qword [pass_k], 0
     mov     edi, 2
     lea     rsi, [s_cplan1]
     call    chat_str
@@ -431,6 +440,16 @@ chat_plan:
     call    chat_u64
     mov     edi, 2
     lea     rsi, [s_cplan3]
+    call    chat_str
+    mov     rsi, [n_pass_prompt]
+    dec     rsi
+    shl     rsi, 2
+    neg     rsi
+    add     rsi, [chat_n_ids]                   ; the last pass's tokens
+    mov     edi, 2
+    call    chat_u64
+    mov     edi, 2
+    lea     rsi, [s_cplan3b]
     call    chat_str
     mov     rsi, [chat_seed]
     mov     edi, 2
@@ -459,22 +478,11 @@ chat_plan:
     lea     rsi, [s_clong]
     call    chat_str
     jmp     .die
-.not4:
-    mov     edi, 2
-    lea     rsi, [s_cnot4]
-    call    chat_str
-    mov     rsi, [chat_n_ids]
-    mov     edi, 2
-    call    chat_u64
-    mov     edi, 2
-    lea     rsi, [s_cnot4b]
-    call    chat_str
-    jmp     .die
 .nolist:
     mov     edi, 2
     lea     rsi, [s_cnolist]
     call    chat_str
-    lea     rsi, [r12 * 4]
+    mov     esi, r12d
     mov     edi, 2
     call    chat_u64
     mov     edi, 2
@@ -531,8 +539,8 @@ chat_setup:
     ret
 
 ; chat_shape() -> edi = the pass's tokens, esi = its first position, edx = pass_list's flags: pass pass_k is the
-; prompt's p-th (4 tokens at 4p; flag 1 for its last) or a reply pass (the last token drawn at the next position;
-; flag 2 for the reply's first)
+; prompt's p-th (at 4p, 4 tokens or, for its last pass, the 1 to 4 left; flag 1 for its last) or a reply pass (the
+; last token drawn at the next position; flag 2 for the reply's first)
 chat_shape:
     mov     rax, [pass_k]
     cmp     rax, [n_pass_prompt]
@@ -543,6 +551,8 @@ chat_shape:
     inc     rax
     cmp     rax, [n_pass_prompt]
     jne     .ret
+    mov     edi, [chat_n_ids]                   ; the prompt's last pass: the tokens left
+    sub     edi, esi
     mov     edx, 1
     ret
 .reply:
@@ -924,6 +934,34 @@ chat_summary:
     pop     rbx
     ret
 
+; chat_dec2(rdi = out, rsi = value) -> rdi = after the digits: the value in decimal, at least two digits (Python's
+; :02d, as prompt_inputs.py and reply_check.py name the files)
+chat_dec2:
+    push    rbx
+    mov     rax, rsi
+    xor     ecx, ecx
+    mov     ebx, 10
+.d:
+    xor     edx, edx
+    div     rbx
+    add     edx, '0'
+    push    rdx
+    inc     ecx
+    test    rax, rax
+    jnz     .d
+    cmp     ecx, 2
+    jae     .w
+    push    '0'
+    inc     ecx
+.w:
+    pop     rax
+    mov     [rdi], al
+    inc     rdi
+    dec     ecx
+    jnz     .w
+    pop     rbx
+    ret
+
 ; chat_inputs_only(): --inputs: no card touched; every prompt pass's inputs and then, for --reply's ids as if drawn,
 ; every reply pass's, made by the same code as the run, each card's in the order its list uploads them, written to
 ; the out folder: pin_p<pass>_c<card>_<input>.bin for the prompt (prompt_inputs.py's names), p<reply pass, from
@@ -958,9 +996,9 @@ chat_inputs_only:
     mov     r14, rax
     test    rax, rax
     js      .fail
-    imul    rbx, rax, CR_SIZE
-    lea     rcx, [cards]
-    add     rbx, rcx                            ; the record
+    mov     [cur_r], rax
+    call    rec_fetch                           ; the record, from its template (no card touched)
+    lea     rbx, [cur_rec]
     mov     qword [rin_len], 0
     xor     r12d, r12d                          ; input
 .in:
@@ -982,18 +1020,23 @@ chat_inputs_only:
     mov     rax, [pass_k]
     cmp     rax, [n_pass_prompt]
     jae     .reply_in
-    xor     edx, edx                            ; a prompt pass: its own file
-    mov     ecx, 10
-    div     rcx
-    add     al, '0'
-    mov     [pin_path + 5], al
-    add     dl, '0'
-    mov     [pin_path + 6], dl
+    push    rsi                                 ; a prompt pass: its own file, pin_p<pass>_c<card>_<input>.bin
+    mov     rsi, rax
+    lea     rdi, [in_name]
+    mov     dword [rdi], 'pin_'
+    mov     byte [rdi + 4], 'p'
+    add     rdi, 5
+    call    chat_dec2
+    mov     word [rdi], '_c'
     lea     eax, [r13 + '0']
-    mov     [pin_path + 9], al
+    mov     [rdi + 2], al
+    mov     byte [rdi + 3], '_'
     lea     eax, [r12 + '0']
-    mov     [pin_path + 11], al
-    lea     rdi, [pin_path]
+    mov     [rdi + 4], al
+    mov     dword [rdi + 5], '.bin'
+    mov     byte [rdi + 9], 0
+    pop     rsi
+    lea     rdi, [in_name]
     mov     rdx, r15
     call    write_out
     mov     r14, rax
@@ -1013,17 +1056,17 @@ chat_inputs_only:
     mov     rax, [pass_k]
     sub     rax, [n_pass_prompt]
     jb      .card_next
-    inc     rax                                 ; a reply pass: the card's inputs in one file
-    xor     edx, edx
-    mov     ecx, 10
-    div     rcx
-    add     al, '0'
-    mov     [rin_path + 1], al
-    add     dl, '0'
-    mov     [rin_path + 2], dl
+    lea     rsi, [rax + 1]                      ; a reply pass: the card's inputs in one file, p<pass>_c<card>.bin
+    lea     rdi, [in_name]
+    mov     byte [rdi], 'p'
+    inc     rdi
+    call    chat_dec2
+    mov     word [rdi], '_c'
     lea     eax, [r13 + '0']
-    mov     [rin_path + 5], al
-    lea     rdi, [rin_path]
+    mov     [rdi + 2], al
+    mov     dword [rdi + 3], '.bin'
+    mov     byte [rdi + 7], 0
+    lea     rdi, [in_name]
     lea     rsi, [rin_buf]
     mov     rdx, [rin_len]
     call    write_out
@@ -1087,6 +1130,15 @@ chat_inputs_only:
     syscall
 
 """
+sub("""    mov     rax, [cur_r]
+    imul    rsi, rax, CR_SIZE
+    lea     rcx, [cards]
+    add     rsi, rcx
+    lea     rdi, [cur_rec]
+    mov     ecx, CR_SIZE / 8
+    rep     movsq
+""", """    call    rec_fetch                           ; SEAM (LA85): the record from its template (gp10x_chat_seams.inc)
+""")
 cut("; reply_setup() -> rax = 0, or < 0", "; save_card(): the current record's state into the per-record arrays (cur_r)\n", HELPERS)
 src = src.rstrip("\n") + "\n\nsection .text\n%include \"gp10x_chat_seams.inc\"\n"
 for gone in ("reply_setup", "reply_inputs", "reply_token", "reply_summary", "rin_name", "s_rtok1", "shift_tabs + "):

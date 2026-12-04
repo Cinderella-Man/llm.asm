@@ -1,24 +1,30 @@
 # Text in, text out: gp10x_chat (LA87, with LA80)
 
 `gp10x_chat` answers a typed message on the nine cards. The message is rendered with Flash-Next's chat template and
-tokenized exactly as Miner Llama's server does it. The prompt is fed to the cards 4 tokens a pass, then the reply 1
-token a pass, each pass fed the token card 8 drew in the pass before. Each drawn token's text is written out as it
-comes. Every pass's inputs are made by the port's own code at run time, the prompt's included (LA80). Until now the
-prompt's inputs were files written at the desk, as [reply.md](reply.md) describes.
+tokenized exactly as Miner Llama's server does it. The prompt is fed to the cards as the server's `-ub 4` cuts it, 4
+tokens a pass and the last pass the 1 to 4 tokens left, then the reply 1 token a pass, each pass fed the token card 8
+drew in the pass before. Each drawn token's text is written out as it comes. Every pass's inputs are made by the
+port's own code at run time, the prompt's included (LA80). The cards start from the port's own start state (LA86,
+[start_state.md](start_state.md)), and each pass's launch list is made for its shape and position from the card's
+template (LA85, [list_rules.md](list_rules.md)). **No file of Miner Llama's run is read when it runs, only the model's
+shards.**
 
-Built and checked at the desk (2026-12-04); the rig run is a later row.
+Built and checked at the desk, then run on rig 1 against Miner Llama's recorded replies (2026-12-04, "Results" below).
 
 ## Use
 
 ```
-gp10x_chat <first GGUF shard> <start state> "<message>" [--seed N] [--max-tokens N]
+gp10x_chat <first GGUF shard> "<message>" [--seed N] [--max-tokens N]
 ```
+
+A start state argument before the message (`<first GGUF shard> <start state> "<message>"`, the program's first form)
+is still taken and not read: LA94's resume puts its state file there.
 
 - **stdout:** the reply's text alone, each token's text written as the token is drawn, then a newline.
 - **stderr:** the plan (prompt tokens, passes, seed), the load and start times, the reply's token ids, why the reply
   stopped and the times (the prompt's passes to the first token, then per reply token).
 - **When the reply stops:** at an end-of-generation token (not written), at `--max-tokens`, or where the pass lists
-  end. `--max-tokens` counts every drawn token, as the server's `max_tokens` does: census r15's 24th token is drawn
+  end (a pass reaching position 2,048: [list_rules.md](list_rules.md), "Where the rules stop"; row LA95). `--max-tokens` counts every drawn token, as the server's `max_tokens` does: census r15's 24th token is drawn
   by the 23rd reply pass and never fed.
 - **`--seed`:** 42 unless given (census r15's request). The draws are `std::mt19937(seed)`'s, one per sampling pass
   ([sampler_draws.md](sampler_draws.md)). 4294967295 is refused, since Miner Llama draws a random seed for it.
@@ -111,9 +117,10 @@ tokens at 4p; for a reply pass, the last token drawn at the next position. The p
 - **the sampler's draw:** the next of `std::mt19937(seed)`, in the passes that sample (the prompt's last, every reply
   pass).
 
-Each list's inputs go where that list's census pass uploaded them, each of its kind. `chat_inputs.py` finds the kinds
-of the prompt's three lists from `prompt_inputs.py`'s files, in every pass that runs the list (the reply's two lists
-already had theirs). On census r15 every input has exactly one kind:
+Each pass's inputs go where its list uploads them (the template's input places, moved to the pass's input copy by the
+rules), each of its kind. `chat_inputs.py` found the kinds of census r15's lists from `prompt_inputs.py`'s files, in
+every pass that runs the list; `lists_kinds.py` gives every template its kinds (below, "The seams"). On census r15
+every input has exactly one kind:
 
 | List | Inputs | Kinds |
 |---|---|---|
@@ -122,47 +129,162 @@ already had theirs). On census r15 every input has exactly one kind:
 
 ### Checks (`p106/tests/chat/check_chat_inputs.sh`, in `check_all.sh` as `chat_inputs`)
 
-The whole program is built for census r15 (`rig/build_chat.sh`) and run in its `--inputs` mode on r15's message, with
-Miner Llama's reply ids standing in for the draws. The shards are sparse stand-ins (`fake_shards.py`). They hold the
-real first bytes and, at the real offsets, the rows `fetch_rows.py` read from the real shards on the rig. A row
-fetched for any other id reads as zeros and would fail the compare.
+The whole program is built (`rig/build_chat.sh`) and run in its `--inputs` mode, with Miner Llama's reply ids standing
+in for the draws: each pass's inputs go where its list (the template patched for the pass) uploads them. The shards are
+sparse stand-ins (`fake_shards.py`). They hold the real first bytes and, at the real offsets, the rows `fetch_rows.py`
+read from the real shards on the rig for census r15's tokens. For r15 a row fetched for any other id reads as zeros and
+would fail the compare; for the other censuses the rows are compared by size (`chat_tails.py`).
 
 | Test | Reference | Result |
 |---|---|---|
 | the prompt: 16 passes, nine cards, every input, made from the program's own tokens | `prompt_inputs.py`'s files, made fresh from the census's uploads | 1,042 of 1,042 card-inputs (1,796,872 bytes) byte for byte |
 | the reply: 23 passes, nine cards | Miner Llama's uploads of each reply pass (`reply_check.py`) | 207 of 207 card-passes byte for byte |
 | control: seed 43 | | caught: only the last pass's draw on card 8 differs |
+| with the censuses (`LISTS_WORK`): `lists_kinds.inc` made again | `lists_kinds.py` on the censuses and r15's kinds | the same |
+| census r18a's message: 999 tokens in 250 passes, the last of 3 tokens at 996; 319 reply passes | Miner Llama's uploads, every pass and card (`chat_tails.py`) | 36,361 card-inputs byte for byte, 1,264 row inputs of the right size |
+| census r18b's: 65 tokens, the last pass 1 token at 64; 63 reply passes | the same | 5,160 byte for byte, 168 rows |
+| census r18c's: 62 tokens, the last pass 2 tokens at 60; 58 reply passes | the same | 4,772 byte for byte, 156 rows |
+| census r20a's: 2,038 tokens in 510 passes, the last of 2 tokens at 2,036; the 9 reply passes within the lists' reach | the same | 32,463 byte for byte, 1,292 rows |
 
-**Left for the rig run** (the real shards are only on the rigs):
-- the tokenizer and the template from the real first shard (the same header bytes as the copies used here);
-- the rows read from the real shard files at the real offsets: `--inputs` on the rig for r15's message, compared with
-  the desk's files (md5 list in the private repo);
-- the whole answer: r15's message must give r15's 24 tokens.
+The rest is the rig's (the real shards are only on the rigs, the kernels run only on the cards): "Results" below.
 
-## The seams (`p106/chat/gp10x_chat_seams.inc`)
+## The seams, filled (`p106/chat/gp10x_chat_seams.inc`)
 
-Two calls, each with today's behaviour, for the rows that replace them:
+The program was written with two seams, each one call, for the rows that would replace census r15's state and lists;
+both are now the port's own:
 
-| Seam | Today | Replaced by |
+| Seam | Was (the code commit `d0763bd`) | Now |
 |---|---|---|
-| `start_state` (each buffer of a card before the prompt) and `start_tables` (the host's copy of the pool tables before the prompt) | census r15's window-1 "before" dumps, read from the state folder; the census's server warm-up passes replayed | LA86: the port's own start, no file of Miner Llama's run |
-| `pass_list` (the list for a pass's shape and position, on a card, and its address moves) | census r15's recorded lists: 4-token passes at positions 0 to 60 (first, middle and last pass's lists; LA76's moves where the census ran the list at that pass), 1-token passes up to position 86 (the reply's first pass's list, then the later passes') | LA85: lists made at run time for any shape and position |
+| `start_state` (each buffer of a card before the prompt), `start_tables` (the host's copy of the pool tables before it) | census r15's window-1 "before" dumps read from a state folder; the census's warm-up passes replayed | LA86's `gp10x_fresh.asm`: every buffer zeroed by the copy engine, the card's pool tables buffer (`start_state.inc`'s `fr_tabs`, matched by its census address) given the 64 rows the server's warm-up leaves; the host's copy the same warm-up through `gp10x_fresh_tables` |
+| `pass_list` (the list for a pass's shape and position, on a card) | census r15's recorded lists: 4-token passes at 0 to 60, 1-token passes to 86, LA76's moves | LA85's `gp10x_lists.asm`: the pass taken on card 0 (`gp10x_lists_pass`: kind, R, V, the server's pass number and input copy), each card's template patched for it (`gp10x_lists_card`); no shift table |
+| `rec_fetch` (new: a record into `cur_rec`) | `cards` (45 records of census r15) | the template (`lt_recs`), its input kinds (`lk_kinds`), its buffers the card's first record's |
 
-**What this allows today.** The prompt must be a multiple of 4 tokens and at most 64. The system part and the
-markers are 51 tokens, so the message must tokenize to 1, 5, 9 or 13 tokens. The reply can then run up to position 87
-(88 minus the prompt's tokens). A prompt outside that stops before any card is touched, with the reason. For r15's own
-prompt the moves make every buffer follow Miner Llama's, as in the reply test. For a shorter prompt the last pass's list
-reads the input copy and hop slot it was recorded with, which is correct but may not be the copy Miner Llama would use.
+**The records** are the 54 templates the chat runs, six kinds on nine cards (record = (kind − 2) · 9 + card): the
+prompt's first, a middle and its last 4-token pass, its last pass of 3 and of 2 tokens, any 1-token pass (the reply's,
+or a 1-token last prompt pass). Each is loaded at setup like the reply test's records (modules, kernels, launch slots
+and command buffers in card memory); records 0 to 8 own the card's buffers, which every template of a card numbers
+alike (census r15's). Each pass patches its kind's templates in place, so `pass_list` starts a new walk at the
+prompt's first pass (`gp10x_lists_reset(0)`): the plan walks the prompt once before any card is touched, the run walks
+it again; the same pass asked for twice (the reply's check ahead of the pass, then the pass) is taken once.
+
+**The prompt's passes** are the server's: 4 tokens each from position 0, the last pass the 1 to 4 tokens left, so a
+prompt of 4k + 3 tokens ends with the 3-token list, 4k + 2 with the 2-token list, 4k + 1 with a 1-token pass. The
+prompt and the reply run up to position 2,047, where LA85's kinds end (more than 512 pool rows: other kernels). LA95's
+module goes further (kinds 8 to 14, and kinds 2 to 7 past 2,047 for some shapes), but those kinds are not among the
+program's records and the input kinds were checked to 2,047, so `pass_list` answers "no list" for any pass reaching
+position 2,048, and the program stops before any card is touched (a prompt of more than 2,047 tokens) or where the reply
+reaches position 2,047, saying why. Taking them in means their templates as records and their input kinds
+(`lists_kinds.py` on LA95's include).
+
+**Every template's input kinds** (`p106/lists/lists_kinds.inc`, `p106/tools/launch_census/lists_kinds.py`): each input
+of a pass goes to one of the server's input slots (`p106/lists/copies.tsv`), the same slot in every kind of pass, so
+the slots take census r15's checked kinds (the embeddings, the n-gram rows, positions, cache rows twice, pool ranges,
+the pool tables' update, the sampler's draw, constants). The constants depend on the pass's shape and come from the
+censuses: the state slot's two zero words on every card, and card 8's sampler integer, which is the pass's last row
+(3 for a 4-token pass, 2 and 1 for the 3- and 2-token passes, 0 for a 1-token pass). Every other input of every pass of
+censuses r15, r18a, r18b, r18c and r19 within the lists' reach (1,283 passes, nine cards) is what the port's input
+code makes for it:
+
+| Kind | Inputs checked against the port's (`pass_bookkeeping.py`, the draws from seed 42) |
+|---|---|
+| positions, pool ranges, the pool tables' update | 11,457 each, byte for byte |
+| cache rows (two uploads a pass) | 22,914, byte for byte |
+| the sampler's draw | 467 (every sampling pass), byte for byte |
+| the embeddings, the n-gram rows | 1,273 each, by size (10,240 bytes a token; their bytes need the shards) |
+| constants | 23,381: one value per kind, card and slot; F, M, L4 and D's census r15's checked ones |
 
 ## Built (the build image)
 
-`rig/build_chat.sh` with census r15's lists and LA76's include, the router in cuBLAS's order (`--cublas-router`):
-44 cubins, 110 kernels, 10,454 instructions, none outside the Celeron's (check_isa, Kaby Lake); 7,012,616 bytes, md5
-`f5ed083c91930f2e9719b28b5cc587e2` (stripped `c8e4323d100f2bbd073c04ebff2afdd2`; a build's md5 changes with its temporary folder's name, kept in the symbol table).
-No list reads a file of the census: the build refuses otherwise, and so does the program. The card code is the reply
-test's as LA79 left it ([resume.md](resume.md)): launch slots and command buffers in card memory, copies through
-`dma_any`, `gp10x_resume.asm` linked in the reply test's order. LA79's hold and resume were not on this program's
-command line yet (they are since LA94, below). `check_all.sh`: all 33 checks pass, the two new ones included.
+`rig/build_chat.sh` (CUBINS Miner Llama's cubins and the port's router cubin, KTABLE, RUN census r15's launches and
+allocations for `start_state.py inc`, PINC census r15's `prompt_inputs.inc` for the shards' row places and the
+warm-up): the templates' 45 cubins as one module each (147 kernels: `p106/lists/modules.txt`, `p106/lists/kernels/`),
+`gp10x_lists.asm` with the template include, `gp10x_fresh.asm`, the input code, the text side, LA79's resume code in
+the reply test's order. Before it links, it checks that every card's pool tables buffer is one of its templates'
+buffers and that every template has as many input kinds as inputs. 10,855 instructions, none outside the Celeron's
+(check_isa, Kaby Lake); 8,214,968 bytes, md5 `9874707d092919a58c2f3b61fdd5d138` (built on the desk from the tree of this
+change before its rebase; a build's md5 changes with its temporary folder's name, kept in the symbol table). Of the
+first build (census r15's lists and dumps, `d0763bd`): the card code is the reply test's as LA79 left it
+([resume.md](resume.md)); LA94 put its hold and resume on this program's command line.
+
+## Results on rig 1 (2026-12-04 12:48–14:01)
+
+**Every reply token for token Miner Llama's.** The program with both seams filled (the build above, md5
+`9874707d092919a58c2f3b61fdd5d138`; for r20a's second run the build with the split fix, below), copied to rig 1 and run once per
+census message with nothing else on the cards:
+`gp10x_chat <first shard> "<message>" --seed 42 --max-tokens <the census request's max_tokens>`, each run loading the
+model itself. Miner Llama's settings are the censuses' (Flash-Next as the v5 preset runs it, `-ub 4`, no draft,
+`--ubatch-taper off`, `--ctx-checkpoints 0`, seed 42); its replies are the censuses' reply ids
+([tables/census_r18_replies.json](tables/census_r18_replies.json), [tables/census_r20_replies.json](tables/census_r20_replies.json),
+census r15's `reply.json`). No file of Miner Llama's run was on the program's command line or read by it.
+
+| Census message | Prompt (passes) | The prompt's last pass | The reply: the port against Miner Llama | Stopped |
+|---|---|---|---|---|
+| r15 (the 24-token reply) | 64 tokens (16) | 4 tokens at 60 | **24 of 24 the same** | at the token limit (24), as the server |
+| r18c (a short request) | 62 (16) | 2 tokens at 60 | **59 of 59 the same** | at the end of turn (248046), where the server stopped |
+| r18b (a short request) | 65 (17) | 1 token at 64 | **64 of 64 the same** | at the token limit (64) |
+| r18a (code to review) | 999 (250) | 3 tokens at 996 | **320 of 320 the same** | at the token limit (320) |
+| r20a (a long request) | 2,038 (510) | 2 tokens at 2,036 | **10 of 10 the same** (with the split fix; the first run parted at token 6, below) | where the lists end: no list for the pass at position 2,047 (Miner Llama went on to 2,096 tokens) |
+
+So every list kind ran on the cards: the prompt's first, middle and last 4-token pass, its 3-, 2- and 1-token last
+pass, and 1-token reply passes from position 62 to 2,046, with the pool tables' rows from 64 to 512 and the cache view
+from 256 to 2,048 (the lists' whole reach), from the port's own start state. The texts on stdout are the server's
+(reasoning, `</think>` and content as it streamed them). r15: "The user wants a short Python function that adds two
+numbers. This is simple. I'll provide a concise function and a". r18c, whole:
+
+````
+The user wants a short Python function that adds two numbers. This is straightforward. I need to provide a simple,
+clean function. Let me write it concisely with a brief explanation.
+</think>
+
+```python
+def add(a, b):
+    return a + b
+```
+````
+
+(the first line wrapped here). r18b's and r18a's texts are their tables' `reasoning_content` and `content` to the token
+limit.
+
+**r20a's first run parted at its sixth token, and the cause was a list.** With the first build the reply was Miner
+Llama's for 5 tokens (`1596 1144 4087 1156 25`), then the port drew 16561 where Miner Llama drew 10033, and it stopped
+where the lists end. At the desk LA85's module against census r20a's recorded lists (hashed as `list_rules.py` hashes
+them, through the module's harness): 4,680 of its 4,689 card-passes within reach as recorded, every reply pass at R 512 among them; the 9 that
+differed were the prompt's 2-token last pass at position 2,036, on all nine cards, in one field: the sparse attention
+kernel's splits (grid x), 20 where Miner Llama ran 10. LA85 had carried the 1-token rule min(R/16, 20) over to the
+2-token pass; Miner Llama's `fasp_pick_splits` gives min(⌈20/n⌉, R/16) on these cards, and the two differ only from R
+192, which no earlier census's 2-token pass reached (r18c's was at R 64). Another split count merges the partial sums
+in another order, so (an inference) the prompt's last two positions went into every later layer's cache a few bits
+off, and five tokens later a draw fell on the other side of a boundary. With quantity 5 of `gp10x_lists.asm` as
+min(R/16, ⌈20/n⌉) the module made all 4,689 of census r20a's card-passes, and that build's r20a reply was Miner
+Llama's to the end of the lists (the second r20a run above). LA95, pushed meanwhile, made the same correction (its
+quantity 5, min(n_kv_max/64, ⌈20/n⌉)) and checks census r20a among its nine, so the pushed tree has LA95's module and
+generator. The other runs are unchanged by it (their 2-token pass is r18c's at R 64, where both rules give 4). The candidates and logits at the parting token
+were not taken (Miner Llama's run recorded neither; the cause was found from the lists first).
+
+**The builds that ran:** the first (`9874707d…`) for r15, r18c, r18b, r18a and r20a's first run; for r20a's second
+run the tree on LA94's hold and resume with the split fix (10,972 instructions, none outside the Celeron's,
+8,215,720 bytes, md5 `c8b01fd39aa22e9002c9d148b33ac7f9`). The pushed tree (on LA95's module and templates, the chat
+capped at position 2,047 in `pass_list`) builds to 11,023 instructions, none outside the Celeron's, and passed `lists`,
+`chat_inputs` (with the censuses) and `chat_resume` at the desk; it was not run on the rig again.
+
+**Times** (a diagnostic, not the agent check; one run each). The port's from its stderr: the model from the process's
+start, the prompt from its first pass to the token its last pass drew, the reply per later token. Miner Llama's from
+the census server logs (`loading model` to `model loaded`, then the server's `prompt eval time` and `eval time`); **the
+censuses ran with the launch logger on** (every launch, copy and upload logged, the uploads written to files), which
+slows Miner Llama, so its numbers here are not its speed either.
+
+| Census | The port: model (ms) | prompt to the first token (ms; ms a prompt token) | reply (ms a token) | Miner Llama (launch logger on): model (s) | prompt eval (ms a token) | eval (ms a token) |
+|---|---:|---:|---:|---:|---:|---:|
+| r15 | 268,635 | 6,132 (95.8) | 326 | (census r15 dumped every buffer in five windows: 7,948.76 and 16,191.58 ms a token, no comparison) | | |
+| r18c | 268,559 | 5,884 (94.9) | 338 | 324.3 | 24.45 | 86.70 |
+| r18b | 268,651 | 6,230 (95.8) | 336 | 314.8 | 24.85 | 82.21 |
+| r18a | 268,964 | 94,260 (94.4) | 326 | 292.6 | 16.67 | 71.08 |
+| r20a (with the fix) | 268,669 | 193,501 (94.9) | 322 | 290.8 | 18.99 | 84.37 (its whole 2,096-token reply) |
+
+The port's setup after the model (54 templates' modules, launch slots and command buffers, every buffer zeroed, the
+tables written) took 3.5–3.6 s. Its replay is the reply test's card code as LA79 left it: each launch waits for the one
+before it (a wait for idle in the push buffer), each copy and fill is its own copy-engine job the CPU waits for, and the
+hop goes from card to card through host memory; making it fast is not this row's work.
 
 ## The hold and the resume (LA94)
 
@@ -189,7 +311,7 @@ message is given to the second process, so it can be typed after the switch.
   `.setup_done`, so it is still zero in the holder's state. Everything a normal run sets from its arguments is set
   again from this run's (the paths, the plan, the seed and token limit when given, the start time), and the hold flag
   is cleared.
-- **A message refused after the resume** (not UTF-8, a prompt that is not 4k tokens or over 64 tokens today) stops
+- **A message refused after the resume** (not UTF-8, a prompt of more than 2,047 tokens: past the lists' reach) stops
   before any card is touched, with the reason; the holder, or the cards after the switch, are as they were, so the
   resume can simply be run again with another message. A second message after one has run is not tested: the cards
   keep the first one's buffers (the start state is filled only by the holder).
@@ -210,9 +332,9 @@ start time.
 |---|---|
 | the state range (`g_state_lo` .. `g_state_hi`) | 18,701,552 bytes; all 175 `.data`/`.bss` symbols of the program inside it (the text side's, the input code's, the driver layer's), only `gp10x_resume`'s own 34 after it, none before |
 | `--inputs` after the resume, r15's message and Miner Llama's reply ids | the resume's report on stderr, nothing on stdout, exit 0; the prompt's 1,042 card-inputs byte for byte `prompt_inputs.py`'s (the census's), the reply's 207 card-passes Miner Llama's uploads |
-| the run after the resume, r15's message, `--max-tokens 24 --seed 42` | the plan "prompt 64 tokens, 16 passes of 4; seed 42; at most 24 reply tokens" on stderr, nothing on stdout, no hold (the planted state file not written), on to the input code's step (it stops there: the shard folder has no third shard) |
+| the run after the resume, r15's message, `--max-tokens 24 --seed 42` | the plan "prompt 64 tokens, 16 passes, the last of 4 tokens; seed 42; at most 24 reply tokens" (LA94: "16 passes of 4") on stderr, nothing on stdout, no hold (the planted state file not written), on to the input code's step (it stops there: the shard folder has no third shard) |
 | options before the message (`--seed 7`) | seed 7, no token limit |
-| a message refused after the resume (53 tokens) | stopped by the plan, before the input code |
+| a message refused after the resume (LA94: 53 tokens, not a multiple of 4; since LA87's wiring: 2,100 words, a prompt past the lists' reach) | stopped by the plan, before the input code |
 | `--hold` with a shard and a start state | no message taken, on to the setup (it stops at step 1 here: no driver), no state written |
 | wrong argument counts (5 kinds) | the usage, nothing written |
 | control: a state of another build (its hash) | refused at the resume's step 2 |
@@ -225,7 +347,7 @@ start time.
 As LA79's dry run: the holder and the resumed process on the same nine cards, both under NVIDIA's driver, no switch.
 The binary is `rig/build_chat.sh` with census r15's lists, LA76's include and `--cublas-router` (44 cubins, 110
 kernels, 10,571 instructions, none outside the Celeron's; 7,013,808 bytes, md5 `abbc9ae9d47066517bd58abaf423fdf1`).
-Start state: census r15's window-1 dumps (the `start_state` seam as it stands today).
+Start state: census r15's window-1 dumps (the `start_state` seam as it stood before LA87's wiring).
 
 - **The holder** (`--hold`, no message): the model on the nine cards in 268,481 ms, then the start state; the state
   file written 370.4 s after the start: 19,897,066 bytes (18,701,584 of `.data`/`.bss`, 2,933 mappings: 3 files, 36
@@ -252,8 +374,9 @@ kexec, `--resume` with the typed message after it.
 |---|---|
 | `00-engine/kernels/sm61/gp10x_chat_text.asm` | the text side: the command line, the vocabulary and template, render, tokenize, decode, end of generation (upstream's `host_tokenizer.asm` included unchanged) |
 | `p106/tools/launch_census/gen_chat.py` | generates `p106/chat/gp10x_chat.asm` from `gp10x_reply_test.asm` |
-| `p106/chat/gp10x_chat_seams.inc` | the two seams |
+| `p106/chat/gp10x_chat_seams.inc` | the seams: the port's start state (LA86), each pass's list from its template (LA85), a record from its template |
+| `p106/tools/launch_census/lists_kinds.py`, `p106/lists/lists_kinds.inc` | every template's input kinds, checked on every census pass within reach |
 | `p106/chat/chat_desk.asm` | the text side alone, for the checks |
-| `p106/tools/launch_census/chat_inputs.py` | every list's input kinds (`chat_inputs.inc`) |
+| `p106/tools/launch_census/chat_inputs.py` | census r15's lists' input kinds (`chat_inputs.inc`), which `lists_kinds.py` takes |
 | `p106/rig/build_chat.sh` | the build |
-| `p106/tests/chat/` | `check_chat_text.sh`, `chat_text_test.py`, `piece_oracle.cpp`; `check_chat_inputs.sh`, `fake_shards.py`; `check_chat_resume.sh`, `resume_state.py` (LA94) |
+| `p106/tests/chat/` | `check_chat_text.sh`, `chat_text_test.py`, `piece_oracle.cpp`; `check_chat_inputs.sh`, `fake_shards.py`, `chat_tails.py`; `check_chat_resume.sh`, `resume_state.py` (LA94) |

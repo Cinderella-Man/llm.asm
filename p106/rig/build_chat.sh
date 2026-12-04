@@ -1,67 +1,73 @@
 #!/usr/bin/env bash
-# The chat program (QUEUES LA87): gp10x_chat built for one census run with the reply's five-window snapshot (as
-# rig/build_reply.sh: windows 1, 2 and 3 the prompt's first, second and last 4-token pass, 4 and 5 the reply's first and
-# third 1-token pass; run_census.sh with -ub 4, no draft, no context checkpoints): layer_list.py makes each card's
-# five lists; each cubin they need becomes one module of the union of their kernels; prompt_inputs.inc
-# (prompt_inputs.py --reply) gives where each list's inputs go and the reply's input kinds, chat_inputs.inc
-# (chat_inputs.py) every list's input kinds; the input code (gp10x_inputs.asm, gp10x_ple.asm, gp10x_rng.asm) and the
-# text side (gp10x_chat_text.asm with upstream's tokenizer) are linked in, and LA79's gp10x_resume.asm (dma_any) in
-# the reply test's order (gp10x_state_lo.o first, gp10x_state_hi.o and gp10x_resume.o last). In the build image:
-#   CUBINS=<carved sm_61 cubins> KTABLE=<kernel_named.tsv> RUN=<the census run: launches.tsv, allocs.tsv, snap/index.tsv>
-#   PINC=<prompt_inputs.inc> CINC=<chat_inputs.inc> [LIST_ARGS=<more layer_list.py options>] p106/rig/build_chat.sh <out>
-# The router as Miner Llama computes it (docs/router_order.md), which the program needs (it refuses a list that
-# reads a census file): LIST_ARGS="--tensors p106/docs/tables/flash_next_v5_tensors.tsv --cublas-router" and CUBINS a
-# folder with Miner Llama's cubins and the port's llmasm_router.sm_61.cubin (tools/cublas_probe/build.sh).
-# On the rig: ./gp10x_chat <first GGUF shard> <the run's snap folder> "<message>" [--seed N] [--max-tokens N]
+# The chat program (QUEUES LA87): gp10x_chat with both seams filled. Its records are the launch-list templates (LA85,
+# gp10x_lists.asm with p106/lists/gp10x_lists_tpl.inc.gz: the prompt's first, middle and last 4-token pass, its last
+# pass of 3 and of 2 tokens, any 1-token pass, on nine cards), each pass's list made from its card's template for the
+# pass's shape and position; every template's input kinds are p106/lists/lists_kinds.inc (lists_kinds.py); the start
+# state is the port's own (LA86, gp10x_fresh.asm: every buffer zeroed, the pool tables as the server's warm-up leaves
+# them; start_state.py inc says which buffer holds the tables). Each cubin the templates need becomes one module of
+# their kernels (p106/lists/modules.txt, p106/lists/kernels/); the input code (gp10x_inputs.asm, gp10x_ple.asm,
+# gp10x_rng.asm) and the text side (gp10x_chat_text.asm with upstream's tokenizer) are linked in, and LA79's
+# gp10x_resume.asm (dma_any) in the reply test's order (gp10x_state_lo.o first, gp10x_state_hi.o and gp10x_resume.o
+# last). No file of Miner Llama's run is read when the program runs, only the shards. In the build image:
+#   CUBINS=<Miner Llama's sm_61 cubins and the port's llmasm_router.sm_61.cubin (tools/cublas_probe/build.sh)>
+#   KTABLE=<kernel_named.tsv> RUN=<census r15: launches.tsv, allocs.tsv> PINC=<census r15's prompt_inputs.inc
+#   (prompt_inputs.py --reply: the shards' row places, the n-gram parameters, the warm-up's passes)>
+#   p106/rig/build_chat.sh <out>
+# On the rig: ./gp10x_chat <first GGUF shard> "<message>" [--seed N] [--max-tokens N]
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 out=${1:?out dir}
-CUBINS=${CUBINS:?} KTABLE=${KTABLE:?} RUN=${RUN:?} PINC=${PINC:?} CINC=${CINC:?}
+CUBINS=${CUBINS:?} KTABLE=${KTABLE:?} RUN=${RUN:?} PINC=${PINC:?}
 mkdir -p "$out"
 tmp=$(mktemp -d)
-mkdir -p "$tmp/inc" "$tmp/union"
+mkdir -p "$tmp/inc"
 cp "$PINC" "$tmp/inc/prompt_inputs.inc"
-cp "$CINC" "$tmp/inc/chat_inputs.inc"
-list() {    # list <card> <prefix> <window>
-    # shellcheck disable=SC2086
-    python3 -I p106/tools/launch_census/layer_list.py "$RUN/launches.tsv" "$RUN/allocs.tsv" "$KTABLE" "$RUN/snap" \
-        --cubins "$CUBINS" --out "$tmp/list_$2" --card "$1" --prefix "$2" --window "$3" ${LIST_ARGS:-} > "$tmp/list_$2.log"
-    cp "$tmp/list_$2/layer_list.inc" "$tmp/inc/$2.inc"
-    while read -r c sym; do
-        [ -n "$c" ] || continue
-        cat "$tmp/list_$2/kernels_$c.txt" >> "$tmp/union/kernels_$c.txt"
-        echo "$c" >> "$tmp/union/modules.txt"
-    done < "$tmp/list_$2/modules_sym.txt"
-}
-for k in 0 1 2 3 4 5 6 7 8; do
-    list "$k" "c$k" 1
-    list "$k" "m$k" 2
-    list "$k" "l$k" 3
-    list "$k" "r$k" 4
-    list "$k" "s$k" 5
-done
-if grep -h "^window" "$tmp"/list_*.log | grep -v " 0 peeks, 0 router checks;"; then
-    echo "a list reads a file of the census (a cuBLAS peek or a router check): build with --cublas-router"; exit 1
-fi
-echo "lists: 45, none reads a file of the census"
-sort -u -o "$tmp/union/modules.txt" "$tmp/union/modules.txt"
+cp p106/lists/lists_kinds.inc "$tmp/inc/lists_kinds.inc"
+zcat p106/lists/gp10x_lists_tpl.inc.gz > "$tmp/inc/gp10x_lists_tpl.inc"
+python3 -I p106/tools/launch_census/start_state.py inc "$RUN" "$KTABLE" "$PINC" "$tmp/inc/start_state.inc" > /dev/null
+# the includes agree: every card's pool tables buffer is one of its templates' buffers, and every template has as many
+# input kinds as it has inputs
+python3 -I - "$tmp/inc/start_state.inc" "$tmp/inc/gp10x_lists_tpl.inc" "$tmp/inc/lists_kinds.inc" <<'PY'
+import re, sys
+ss, tpl, lk = (open(p, encoding="utf-8").read() for p in sys.argv[1:4])
+tabs = re.search(r"fr_tabs:[^\n]*\n((?:\s+dq [^\n]*\n)+)", ss).group(1)
+tabs = [int(v.split(",")[0].split()[1], 0) for v in tabs.strip().split("\n")]
+bad = 0
+for k, a in enumerate(tabs):
+    regs = re.search(rf"lt_reg_c{k}:[^\n]*\n((?:\s+dq [^\n]*\n)+)", tpl).group(1)
+    addrs = [int(r.split(",")[3], 0) for r in regs.strip().split("\n")]
+    if addrs.count(a) != 1:
+        print(f"card {k}: the pool tables' buffer {a:#x} is not one of the templates' buffers"); bad += 1
+for kind in ("F", "M", "L4", "L3", "L2", "D"):
+    for k in range(9):
+        nin = int(re.search(rf"lt_{kind}_c{k}_rec:[^\n]*\n(?:\s+dq [^\n]*\n){{4}}\s+dq lt_{kind}_c{k}_pin, (\d+)",
+                            tpl).group(1))
+        nk = len(re.search(rf"lk_{kind}_c{k}:[^\n]*\n((?:    dq [^\n]*\n)*)", lk).group(1).strip().split("\n"))
+        if nin != nk:
+            print(f"{kind} card {k}: {nin} inputs, {nk} kinds"); bad += 1
+if bad:
+    sys.exit(1)
+print("includes: the pool tables' buffer of every card is a template buffer; 54 templates, every input a kind")
+PY
 zcat p106/tools/sm61/model/forms_index.json.gz > "$tmp/forms_index.json"
 inc="-I 00-engine/kernels/sm86/dense/ -I p106/nvrm/ -I 00-engine/kernels/sm61/ -I shared/ -I p106/chat/ -I $tmp/inc/"
 tinc="-I 00-engine/kernels/sm61/qwen35_unicode/ -I 00-engine/kernels/sm86/qwen35-moe/ -I shared/"
 objs=""
+nk=0
 while read -r c; do
-    sort -u -o "$tmp/union/kernels_$c.txt" "$tmp/union/kernels_$c.txt"
+    [ -n "$c" ] || continue
     python3 -I p106/tools/sm61/import_cubin.py p106/tools/sm61/model/model.json.gz "$tmp/forms_index.json" \
         "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" > /dev/null
     python3 -I p106/tools/sm61/gen_module.py "$CUBINS/$c.sm_61.cubin" "$tmp/$c.asm" "llmod_${c#llama-server.}" \
-        "$tmp/$c.mod.asm" --only "$tmp/union/kernels_$c.txt" > /dev/null
+        "$tmp/$c.mod.asm" --only "p106/lists/kernels/kernels_$c.txt" > /dev/null
     nasm -f elf64 -Werror $inc -o "$tmp/$c.mod.o" "$tmp/$c.mod.asm"
     objs="$objs $tmp/$c.mod.o"
-done < "$tmp/union/modules.txt"
-echo "modules: $(wc -l < "$tmp/union/modules.txt") cubins, $(cat "$tmp"/union/kernels_*.txt | wc -l) kernels"
+    nk=$((nk + $(wc -l < "p106/lists/kernels/kernels_$c.txt")))
+done < p106/lists/modules.txt
+echo "modules: $(wc -l < p106/lists/modules.txt) cubins, $nk kernels"
 for f in nvrm_gp10x gp10x_launch gp10x_module gp10x_split gguf_p106 gp10x_load gp10x_inputs gp10x_ple gp10x_rng \
-        gp10x_resume gp10x_state_lo gp10x_state_hi; do
+        gp10x_lists gp10x_fresh gp10x_resume gp10x_state_lo gp10x_state_hi; do
     nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
 done
 nasm -f elf64 -Werror $tinc -o "$tmp/chat_text.o" 00-engine/kernels/sm61/gp10x_chat_text.asm
@@ -73,8 +79,8 @@ nasm -f elf64 -Werror $inc -o "$tmp/chat.o" p106/chat/gp10x_chat.asm
 # shellcheck disable=SC2086
 ld -static -nostdlib -o "$out/gp10x_chat" "$tmp/gp10x_state_lo.o" "$tmp/chat.o" $objs "$tmp/gp10x_module.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o" \
-    "$tmp/gp10x_inputs.o" "$tmp/gp10x_ple.o" "$tmp/gp10x_rng.o" "$tmp/chat_text.o" "$tmp/tokenizer.o" \
-    "$tmp/gp10x_state_hi.o" "$tmp/gp10x_resume.o"
+    "$tmp/gp10x_inputs.o" "$tmp/gp10x_ple.o" "$tmp/gp10x_rng.o" "$tmp/gp10x_lists.o" "$tmp/gp10x_fresh.o" \
+    "$tmp/chat_text.o" "$tmp/tokenizer.o" "$tmp/gp10x_state_hi.o" "$tmp/gp10x_resume.o"
 python3 -I scripts/check_isa.py --profile kbl "$out/gp10x_chat"
 md5sum "$out/gp10x_chat"
 rm -rf "$tmp"

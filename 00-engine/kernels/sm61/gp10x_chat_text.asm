@@ -5,7 +5,8 @@
 ;   chat_cli(rdi = argc, rsi = argv) -> rax = CHAT_RUN or CHAT_INPUTS (the program goes on), after the vocabulary is
 ;       loaded and the message rendered and tokenized; the desk modes (--render, --tokens, --decode, --pieces) and
 ;       every error end the process here (exit 0, or 2 with a message on stderr). Usage:
-;         gp10x_chat <first GGUF shard> <start state> "<message>" [--seed N] [--max-tokens N]
+;         gp10x_chat <first GGUF shard> [<start state>] "<message>" [--seed N] [--max-tokens N]
+;                                                                (the start state is not read: the port makes it, LA86)
 ;         gp10x_chat <first GGUF shard> --render "<message>"     the prompt, as Miner Llama's server renders it
 ;         gp10x_chat <first GGUF shard> --tokens "<message>"     its token ids
 ;         gp10x_chat <first GGUF shard> --inputs <out folder> "<message>" [--seed N] [--reply <id>...]
@@ -95,7 +96,7 @@ eog_t:      db 10, '<|eot_id|>', 7, '<|eot|>', 10, '<|im_end|>', 7, '<|end|>', 1
             db 27, 0xef, 0xbd, 0x9c, 'end', 0xe2, 0x96, 0x81, 'of', 0xe2, 0x96, 0x81, 'sentence', 0xef, 0xbd, 0x9c, '>'
             db 4, '[e~[', 15, '<|ifm|im_end|>', 0
 ; messages
-s_usage:    db 'usage: gp10x_chat <first GGUF shard> <start state> "<message>" [--seed N] [--max-tokens N]', 10
+s_usage:    db 'usage: gp10x_chat <first GGUF shard> "<message>" [--seed N] [--max-tokens N]', 10
             db '       gp10x_chat <first GGUF shard> --render | --tokens "<message>"', 10
             db '       gp10x_chat <first GGUF shard> --inputs <out folder> "<message>" [--seed N] [--reply <id>...]', 10
             db '       gp10x_chat <first GGUF shard> --decode <id>... | --pieces', 10, 0
@@ -1186,9 +1187,11 @@ chat_cli:
     je      .decode
     cmp     rax, 4
     je      .pieces
-    mov     rcx, 1                              ; the message: the last positional (run mode: state, message)
-    test    rax, rax
-    jnz     .one
+    mov     rcx, 1                              ; the message: the last positional (run mode: the message, or a
+    test    rax, rax                            ; start state and the message: LA87 reads no start state since
+    jnz     .one                                ; LA86, LA94's resume puts its state file there)
+    cmp     r15, 1
+    je      .one
     mov     rcx, 2
 .one:
     cmp     r15, rcx
