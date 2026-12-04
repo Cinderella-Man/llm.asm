@@ -1614,3 +1614,10 @@ with Linux's system call user dispatch: every system call raises SIGSYS, whose h
 **Not covered before the switch:** the layer's page tables over the rig's real BARs (the mappings themselves are the
 hosted run's), the program in ring 0 on the rig, the end screen on the rig's display; the switch needs the owner at the
 console.
+
+## 2026-12-04 13:27: the whole reply in our own program after the switch, PASS with no Linux (LA90 step 2)
+
+The reply test held under the driver with the port's own start state, the hosted preflight passed, and the kexec went
+into `own.bin` instead of a Linux kernel. The end screen showed PASS: our own program resumed the reply test from the
+state handed over in memory and served it from RAM, and the nine cards wrote Miner Llama's 24 tokens with no Linux
+kernel and no NVIDIA driver. [own_program.md](own_program.md), "Step 2's switch".

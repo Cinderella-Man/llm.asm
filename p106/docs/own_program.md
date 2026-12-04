@@ -252,6 +252,22 @@ hosted run's, and QEMU's page tables are the same code), the program running in 
 program's system calls: a card that never finished would leave the screen frozen mid-run (the reply test's waits spin
 without a timeout; QUEUES LA98).
 
+## Step 2's switch (rig 2, 2026-12-04 13:27): the whole reply with no Linux, PASS
+
+Rig 2 booted once without i915 (the one-time GRUB entry, removed after boot), NVIDIA's driver loaded, nine cards,
+nothing else running. `handover18.sh` (13:23:48, no dry run this time): the reply test held with the port's own start
+state (`state18.bin`, 20,236,784 bytes of `.data`/`.bss`, 2,933 mappings) at 13:27, the hosted preflight passed (every
+mapping made again and checked, nothing sent to the cards), the image loaded with its three segments, `la73_pmu`
+armed, and the kexec into `own.bin`: rig 2 stopped answering by 13:27:28.
+
+**The end screen showed PASS** (the owner, at the console): after the switch only `own.bin` ran. It set the nine cards
+up, resumed the reply test from the state handed over in memory, served its system calls from RAM (its files, the
+cards' BARs, the clock, the screen), and the reply test ran the prompt's 16 passes and the reply's 23 on the cards with
+no Linux kernel and no NVIDIA driver: the 24 tokens Miner Llama's ("The user wants a short Python function that adds
+two numbers. This is simple. I'll provide a concise function and a"). Every reply input was made at run time from the
+391 shard rows handed over in RAM. Nothing is written to disk after the switch; the screen is the record. Rig 2 was
+powered off and on to return to the driver.
+
 ## Next
 
 - The switch with the reply on rig 2, the owner at the console (booted once with `module_blacklist=i915` so the
