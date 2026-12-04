@@ -121,6 +121,21 @@ and stops if it does not pass.
 page tables over the rig's BARs, and whether the display keeps scanning the firmware framebuffer through the kexec.
 The switch itself needs the owner at the console.
 
+## The switch (rig 2, 2026-12-04 12:19): PASS with no Linux
+
+Rig 2 booted once with `module_blacklist=i915` (a one-time GRUB entry, removed after; the firmware's framebuffer
+1920x1080 at 32 bpp stayed the console), NVIDIA's driver loaded, nine cards, nothing else running. The dry run first
+(`DRY=1 handover16.sh`, 12:18): the loader took this boot's framebuffer, the preflight passed 9 of 9, and the hosted run
+rang every card's doorbell: the prepared kernel done in 0.062 to 0.064 ms on each card, 1,280 outputs, 0 differ. Then
+`handover16.sh` (12:19:22): the nine holders, the preflight 9 of 9, `la73_pmu` armed, `own_load --exec`; rig 2 stopped
+answering at about 12:19:35.
+
+**The screen showed PASS** (the owner, at the console): after the kexec only `own.bin` ran, with no Linux kernel and no
+NVIDIA driver, set every card up itself (bus mastering on the card and its bridges, a flush page of its own),
+launched each card's prepared kernel (Miner Llama's `mul_mat_vec_bf16_pascal`) through its channel's doorbell and
+compared the output with the run under the driver. Nothing is written to disk after the switch, so the screen is the
+record; rig 2 was powered off and on to return to the driver.
+
 ## Next
 
 - The switch on rig 2 (booted once with `module_blacklist=i915` so the firmware framebuffer is the one on screen).

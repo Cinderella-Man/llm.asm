@@ -1544,3 +1544,11 @@ masked padding slots read by no instruction of their 27 kernels; negative contro
 **Not covered:** positions from 2,047 on (more than 512 pool rows: the top-k's cap, CUB for 1-token passes, the
 sparse kernel for 4-token passes past 3,840 cells, recorded in census r19; 1-token passes between 576 and 1,024 rows
 not yet), and a 2-token pass ending on a 256-cell step: the module returns -1 there.
+
+## 2026-12-04 12:19: our own program after the switch, PASS with no Linux (LA90 step 1)
+
+Rig 2 booted once without i915 (the firmware's framebuffer kept), the dry run passed (9 of 9 cards, the prepared
+kernel through each doorbell, 1,280 outputs, 0 differ), then `handover16.sh` switched into `own.bin` instead of a
+Linux kernel. The screen showed PASS: our own program, with no Linux and no NVIDIA driver, set the nine cards up and
+ran Miner Llama's kernel on each through its doorbell, the outputs as under the driver. [own_program.md](own_program.md),
+"The switch".
