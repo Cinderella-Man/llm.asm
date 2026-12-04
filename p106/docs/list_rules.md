@@ -235,10 +235,10 @@ pass, the seam right before each card runs. The modules and kernels the template
   (r20d's prompt ended at R 4,096; its 1-row top-k was recorded at 5 blocks). The 1-token lists were recorded to
   position 16,408 (R 4,160, V 16,640) and are made to the end of that view; from R 4,224 and V 16,896 they would rest
   on linear rules not seen there (the radix's next step is at R 5,184 by the source: est. they hold to s + n = 20,479;
-  not taken without a census). QUEUES LA99 records past it;
+  not taken without a census). QUEUES LA101 records past it;
 - **the prompt's last 4-token pass with sparse attention** (a prompt of 4k tokens past 3,584: sparse and bitonic to
   4,092, sparse and radix beyond): no census ended a prompt there (L4 is recorded only in r15, at 60; card 8 adds the
-  output head and the sampler to the middle pass's list, so it is not M's). QUEUES LA99 records it too;
+  output head and the sampler to the middle pass's list, so it is not M's). QUEUES LA101 records it too;
 - **a 2-token pass ending on a 256-cell step below position 2,048:** 20V < 18(4R + 3) there, so the dense tile kernel
   takes it (no recorded list); a prompt of 4k + 2 tokens never ends there;
 - a pass of 2 or 3 tokens that is not the prompt's last, a 1-token prompt pass that is not the last, a first prompt

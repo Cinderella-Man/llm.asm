@@ -1652,4 +1652,4 @@ differ in 36 lists); `check_all.sh` 36 of 36 (`lists` 638 s, the lists made agai
 
 **Not covered:** s + n > 16,383 for 2 to 4 tokens (the radix top-k's 5 blocks a row for 2+ rows, not recorded), s + n >
 16,639 for 1 token (past r20d's last view), the prompt's last 4-token pass from a view of 3,840 (no census ended a 4k
-prompt there), a 2-token pass ending on a 256-cell step below 2,048: -1. QUEUES LA99 records them.
+prompt there), a 2-token pass ending on a 256-cell step below 2,048: -1. QUEUES LA101 records them.
