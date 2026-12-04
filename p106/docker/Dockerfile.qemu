@@ -1,0 +1,8 @@
+# The QEMU bench for own.bin, the program a kexec enters in place of a Linux kernel (QUEUES LA90,
+# p106/docs/own_program.md): the build image (Dockerfile, tagged llmasm-p106-build) plus Ubuntu 24.04's
+# qemu-system-x86, which boots the program on QEMU's standard VGA (p106/own/qemu_test.sh). No GPU.
+FROM llmasm-p106-build
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 \
+ && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,104 @@
+; ============================================================================
+; own_params.inc - the image header and the parameter block of own.bin (QUEUES LA90), shared with own_load.c
+; (own_params.h has the same offsets, checked there by static asserts).
+;
+; own.bin is a flat 64-bit image. The loader (own_load) fills the parameter block inside its copy of the image, then
+; kexec_load()s it; the program finds the block at a fixed offset from its own start (RIP-relative), so it runs at
+; whatever RAM address the loader chose.
+; ============================================================================
+
+%define OWN_VERSION     1
+%define OWN_MAXCARD     16
+%define OWN_MAXRAM      32
+%define OWN_MAXDMAR     8
+%define OWN_MAXBRIDGE   8
+%define OWN_NCLK        320                     ; 0x137000..0x1373fc (256 words), 0x132000..0x1320fc (64 words)
+
+; ---- the image header (offset 0 of own.bin)
+%define IH_JMP          0x00                    ; jmp near start
+%define IH_MAGIC        0x08                    ; 'LA90OWN1'
+%define IH_PB_OFF       0x10                    ; u32: the parameter block's offset in the image
+%define IH_PB_SIZE      0x14                    ; u32
+%define IH_PC_SIZE      0x18                    ; u32: one card's record
+%define IH_MAXCARD      0x1c                    ; u32
+%define IH_FILE_SIZE    0x20                    ; u64: bytes in the file
+%define IH_MEM_SIZE     0x28                    ; u64: bytes the image needs in memory (file + zeroed state), page-rounded
+%define IH_VERSION      0x30                    ; u32
+%define IH_HOSTED       0x34                    ; u32: offset of hosted_entry (a Linux process calls it; see OWN_F_HOSTED)
+%define IH_HTEXT        0x38                    ; u32: offset of the hosted run's text buffer,
+%define IH_HLEN         0x3c                    ; u32:   of its length (u32),
+%define IH_HTEXT_SIZE   0x40                    ; u32:   and the buffer's size
+%define IH_SIZE         0x100
+%define HTEXT_SIZE      0x40000
+
+; ---- the parameter block (at IH_SIZE)
+%define PB_OFF          IH_SIZE
+%define PB_MAGIC        0x000                   ; 'LA90PARM'
+%define PB_VERSION      0x008                   ; u32
+%define PB_FLAGS        0x00c                   ; u32: OWN_F_*
+%define PB_LOAD_ADDR    0x010                   ; u64: where the loader put the image (physical; hosted: virtual)
+%define PB_TSC_HZ       0x018                   ; u64: the TSC's rate, measured by the loader (0: assume 2.2 GHz)
+%define PB_UNIX_TIME    0x020                   ; u64: when the block was written
+%define PB_FB_BASE      0x028                   ; u64: the firmware framebuffer (physical)
+%define PB_FB_SIZE      0x030                   ; u64
+%define PB_FB_WIDTH     0x038                   ; u32 pixels
+%define PB_FB_HEIGHT    0x03c                   ; u32
+%define PB_FB_STRIDE    0x040                   ; u32 bytes a row
+%define PB_FB_BPP       0x044                   ; u32 (32 only)
+%define PB_FB_RPOS      0x048                   ; u8 each: red, green, blue position and size
+%define PB_FB_RSIZE     0x049
+%define PB_FB_GPOS      0x04a
+%define PB_FB_GSIZE     0x04b
+%define PB_FB_BPOS      0x04c
+%define PB_FB_BSIZE     0x04d
+%define PB_DISP_BDF     0x050                   ; u32: the display's PCI address (bus << 8 | dev << 3 | fn) | 1 << 31
+%define PB_N_RAM        0x054                   ; u32
+%define PB_N_CARD       0x058                   ; u32
+%define PB_N_DMAR       0x05c                   ; u32
+%define PB_RAM          0x060                   ; OWN_MAXRAM x (u64 start, u64 end exclusive): System RAM
+%define PB_DMAR         0x260                   ; OWN_MAXDMAR x u64: the IOMMU units' register bases (ACPI DMAR)
+%define PB_NOTE         0x2a0                   ; 96 bytes of text (the loader's: when, where from)
+%define PB_CARD         0x300                   ; OWN_MAXCARD x PC_SIZE
+%define PC_SIZE         0x600
+%define PB_SIZE         (PB_CARD + OWN_MAXCARD * PC_SIZE)
+
+%define OWN_F_FAULT     1                       ; exception self-test: a page fault once the screen is up
+%define OWN_F_HOSTED    2                       ; called by a Linux process (own_load --hosted): no CPU or PCI setup,
+                                                ; no flush page, text into a buffer; BAR fields are virtual addresses
+%define OWN_F_NOLAUNCH  4                       ; everything but ringing the doorbell
+
+; ---- one card's record (at PB_CARD + k * PC_SIZE)
+%define PC_BDF          0x000                   ; u32 bus << 8 | dev << 3 | fn
+%define PC_FLAGS        0x004                   ; u32: PCF_*
+%define PC_BAR0         0x008                   ; u64 physical (hosted: virtual)
+%define PC_BAR0_SIZE    0x010
+%define PC_BAR1         0x018
+%define PC_BAR1_SIZE    0x020
+%define PC_BOOT0        0x028                   ; u32, read by the loader before the switch
+%define PC_PMC_EN       0x02c                   ; u32 PMC_ENABLE (0x200) before
+%define PC_PMU_CTL      0x030                   ; u32 PMU falcon CPUCTL (0x10a100) before
+%define PC_TEMP         0x034                   ; u32 thermal sensor word (0x20460) before
+%define PC_RING_VA      0x038                   ; u64 the holder's GPFIFO ring (GPU address)
+%define PC_ENTRY        0x040                   ; u64 the GPFIFO entry of the prepared command buffer
+%define PC_BUF_VA       0x048                   ; u64 the holder's buffer (GPU address; its marker at +0)
+%define PC_PUT          0x050                   ; u32 the ring's next slot when the holder stopped
+%define PC_DONE_VAL     0x054                   ; u32 the done word's value once the command buffer has run
+%define PC_MARK         0x058                   ; 4 x u32: the buffer's marker
+%define PC_DST_OFF      0x068                   ; u32 offsets in the buffer: the kernel's output,
+%define PC_REF_OFF      0x06c                   ;     the output of the run under the driver,
+%define PC_N_BYTES      0x070                   ;     the output's size,
+%define PC_DONE_OFF     0x074                   ;     the done word,
+%define PC_REL_OFF      0x078                   ;     the launch's own completion word,
+%define PC_REL_VAL      0x07c                   ;     and its value,
+%define PC_SCRATCH_OFF  0x080                   ;     a word nothing uses (the memory window's write test)
+%define PC_UNWRITTEN    0x084                   ; u32 the value the output holds until the kernel writes it
+%define PC_VRAM_MB      0x088                   ; u32
+%define PC_N_BRIDGE     0x08c                   ; u32 bridges on the card's path, the root port first
+%define PC_BRIDGE       0x090                   ; OWN_MAXBRIDGE x u32 BDF
+%define PC_RMARK        0x0b0                   ; 4 x u32: the ring's marker,
+%define PC_RMARK_OFF    0x0c0                   ; u32 at this offset from the ring
+%define PC_CLK          0x100                   ; OWN_NCLK x u32: the clock words before the switch
+
+%define PCF_PRESENT     1
+%define PCF_HOLDER      2                       ; the holder's fields are filled
+%define PCF_CLK         4                       ; PC_CLK and PC_BOOT0.. read before the switch

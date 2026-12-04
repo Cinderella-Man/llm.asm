@@ -1474,3 +1474,24 @@ bytes, all named); the tables equal the desk reference on every card; window 1 r
 (3,530 reads of its own writes, 160 views into them, none else); every leftover zeroed by the pass's fills, written by
 it before any read, or never touched. Three negative controls refused (only the first MiB zeroed, the members one row
 early, no tables). **PASS** at the desk; the rig run (the 24 tokens and every buffer from this start) is next.
+
+## 2026-12-04 11:10–12:00: our own program after the switch, built and tested up to the switch (LA90 step 1)
+
+**What:** `p106/own/`: `own.asm`, a flat 64-bit image a kexec enters in place of a Linux kernel (its own GDT, TSS, IDT
+with an exception screen, PAT and page tables; text on the firmware framebuffer; for each card bus mastering on the
+card and its bridges, MSI off, a flush page of its own, BOOT_0, the PMU, the clock words against the reading before
+the switch, the holder's channel found by its ring, the card's page tables walked to the holder's buffer and ring,
+the markers and a write through the PRAMIN window, then the prepared launch through the doorbell and its output
+against the run under the driver; PASS or FAIL in large letters; halt); `own_load.c`, the loader (`kexec_load`,
+`--exec`, `--unload`, and `--hosted`, the card code run in its own process under the driver); a QEMU bench
+(`qemu_entry.asm`, `qemu_test.sh`, `docker/Dockerfile.qemu` with Ubuntu's `qemu-system-x86`). [own_program.md](own_program.md).
+
+**Tests:** in QEMU 8.2.2 the screen (header, framebuffer, "no card", **NO CARD**) and the exception path (a page fault
+at 1 TiB: vector 14, CR2, RIP inside the image, every register, **FAULT**), and the framebuffer's GiB through its own
+page directory. On rig 2 under the driver: the loader refuses while i915 drives the display, loads with
+`--allow-i915` and unloads; holders (LA73 step 4a's kernel) on all nine cards; **the program's card code, hosted,
+launched the prepared kernel on every card: 9 of 9, all 1,280 outputs identical to the run under the driver**; the
+image loaded with the holders' fields and unloaded; rig 2 left with no holder, no image and no module. The first
+hosted try stopped at mapping BAR1 from its start (the kernel refuses it while a holder runs): the hosted run maps
+only BAR1's USERD area now. `own.bin` md5 `e2061d26de36bd8cf4382ecb08d1cb7e`. The switch itself waits for the owner
+at rig 2's console.
