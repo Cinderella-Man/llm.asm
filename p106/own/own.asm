@@ -498,6 +498,11 @@ main_body:
     call    fault_test
 .nf:
     call    dmar_check
+    test    dword [r15 + PB_FLAGS], OWN_F_NET   ; LA103: the network without a program: own.bin's echo, no card touched
+    jz      .cards0
+    test    dword [r15 + PB_FLAGS], OWN_F_REPLY
+    jz      net_main                            ; returns the verdict to main_body's caller
+.cards0:
     ; the cards
     mov     ecx, [r15 + PB_N_CARD]
     cmp     ecx, OWN_MAXCARD
@@ -2718,6 +2723,7 @@ beep:                                           ; edx = PIT divisor, ecx = milli
 %include "own_layer.asm"
 %include "own_disk.asm"                         ; LA91: the n-gram table read from the SSD
 %include "own_kbd.asm"                         ; the keyboard after the switch (LA93): stdin of the layer's program
+%include "own_net.asm"                         ; the network after the switch (LA103): an address, ping, a TCP console
 
 ; ============================================================================
 s_pass:     db "PASS", 0
@@ -2848,5 +2854,6 @@ sc_stack_top:
 cap_buf:        resb CAP_SIZE
     DISK_BSS                                    ; LA91 (own_disk.asm)
 KBD_BSS                                         ; the keyboard's state and the USB controller's structures (LA93)
+NET_BSS                                         ; the network's state, its rings and TCP's buffers (LA103)
 alignb 4096
 mem_end:

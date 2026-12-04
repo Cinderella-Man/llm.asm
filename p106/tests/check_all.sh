@@ -21,6 +21,9 @@
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 # own_keyboard (own.bin's USB keyboard and line editor in QEMU, p106/own/qemu_kbd_test.sh) needs qemu-system-x86_64: it
 # runs in the QEMU image (p106/docker/Dockerfile.qemu, the build image plus QEMU) and is skipped in the build image.
+# own_network (own.bin's network in QEMU on an e1000, p106/own/qemu_net_test.sh: QEMU's user network, and the echo
+# program through the layer) needs the same; own_network_tap (the DHCP decision against a router and a laptop on a tap)
+# also QEMU_TAP=1, for a container started with --cap-add NET_ADMIN --device /dev/net/tun.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -91,5 +94,7 @@ check own_readonly     ""                    p106/tests/disk/check_readonly.sh
 check own_disk         "DISK_IMAGES"         p106/own/qemu_disk_test.sh "$tmp/own_disk" "${DISK_IMAGES:-}"
 check own_build        ""                    p106/own/build.sh "$tmp/own"
 check own_keyboard     "QEMU_SYSTEM"         p106/own/qemu_kbd_test.sh "$tmp/own_kbd"
+check own_network      "QEMU_SYSTEM"         p106/own/qemu_net_test.sh "$tmp/own_net" slirp layer
+check own_network_tap  "QEMU_SYSTEM QEMU_TAP" p106/own/qemu_net_test.sh "$tmp/own_net_tap" router laptop
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]

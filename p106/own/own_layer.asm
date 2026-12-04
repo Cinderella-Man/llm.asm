@@ -153,6 +153,7 @@ reply_run:
     mov     byte [rel host_live], 1
 .stack:
     call    disk_init                           ; LA91: the disk, when the loader handed over its map
+    call    netc_start                          ; LA103: the network console, its address on the screen (OWN_F_NET)
     ; the program's stack, its arguments as Linux lays them out (argc, argv, 0, envp 0, auxv), RSP 16-aligned
     mov     rcx, STACK_BYTES
     call    va_alloc
@@ -973,6 +974,13 @@ sys_read_at:
     jnz     .eof
     test    r14, r14
     jns     .eof
+    test    dword [r15 + PB_FLAGS], OWN_F_NET   ; LA103: or a line from the network console (also hosted)
+    jz      .kbd
+    mov     rsi, r12
+    mov     rdx, r13
+    call    netc_read
+    jmp     .ret
+.kbd:
     cmp     byte [rel g_hosted], 0
     jne     .eof
     mov     rsi, r12
@@ -1150,6 +1158,12 @@ sys_write:
     mov     rsi, r12
     mov     rcx, r13
     call    con_out
+    test    dword [r15 + PB_FLAGS], OWN_F_NET   ; LA103: and to the network console
+    jz      .shown
+    mov     rsi, r12
+    mov     rcx, r13
+    call    netc_write
+.shown:
     mov     rax, r13
     jmp     .ret
 .ebadf:
@@ -2011,7 +2025,11 @@ reply_finish:
     COLOR   C_TEXT
     call    show_lines
     call    kbd_end_screen                      ; LA93: -1, or the verdict of a program that read the keyboard (its exit
-    mov     [rel kbd_verdict], eax              ; code and its typed lines), which then has no reply to compare
+    test    eax, eax                            ; code and its typed lines), which then has no reply to compare
+    jns     .kv
+    call    netc_end_screen                     ; LA103: the same for a program that read the network console
+.kv:
+    mov     [rel kbd_verdict], eax
     test    eax, eax
     jns     .noreply
     cmp     byte [rel preflight_stop], 0

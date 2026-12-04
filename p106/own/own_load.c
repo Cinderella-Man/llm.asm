@@ -40,6 +40,11 @@
 //                     disks only); --disk-draft <file> ("context" and "feed" token lines: the next token's rows asked
 //                     for ahead); --disk-dev <path> (hosted: the raw sectors from this device or image, read only);
 //                     --disk-flags <n> (tests). p106/own/own_disk_load.c, p106/docs/own_disk.md
+//   --net             LA103: the network after the switch (an address by DHCP, or served on a cable with no DHCP
+//                     server; ping; a TCP console on port 8080): with --reply the program's stdin and stdout, without
+//                     it own.bin's own echo (no card touched); --net-secs <s> (the echo's time), --net-wait <s> (for a
+//                     DHCP server, 6), --net-pings <n> (the gateway, 3), --net-no-serve, --net-expect-peer (tests);
+//                     hosted: --net-dev <bdf> (the chip, bound to vfio-pci). p106/own/own_net_load.c, own_network.md
 //
 // What it reads: the firmware framebuffer from /sys/kernel/boot_params (the kernel's screen_info: it must be the EFI
 // or VESA linear framebuffer, and the display device it lives in must have no driver bound, since i915 switches the
@@ -475,6 +480,7 @@ static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
 }
 
 #include "own_disk_load.c"                // LA91: --disk, the key, the hosted raw reader
+#include "own_net_load.c"                 // LA103: --net, the hosted chip through VFIO
 
 // the program's image: its PT_LOAD segments laid out from the lowest address (page-aligned)
 struct elf_img { uint8_t * img; uint64_t lo, hi, entry, filesz; };
@@ -625,6 +631,9 @@ static void usage(void) {
                     "                [--file <path>]... [--rows <manifest>] [--vocab <gguf>] [--temp-stop <C>] [--out-dir <dir>]\n"
                     "                [--qemu <MiB> --save-segs <file>] [--disk <map> (--disk-key-stdin | --disk-key-file <f>)\n"
                     "                [--disk-draft <f>] [--disk-dev <raw, hosted>] [--disk-flags <n>]] -- <the program's arguments>\n"
+                    "       own_load [options] <own.bin> [--exec | --hosted --net-dev <bdf> | --qemu <MiB> --save-segs <file>] --net\n"
+                    "                [--net-secs <s>] [--net-wait <s>] [--net-pings <n>] [--net-no-serve] [--net-expect-peer]\n"
+                    "                (also with --reply: the program's stdin and stdout on TCP port 8080)\n"
                     "       own_load --unload\n");
 }
 
@@ -645,6 +654,7 @@ int main(int argc, char ** argv) {
             prog_argc = argc - a - 1;
             break;
         } else if (disk_opt(argc, argv, &a)) {      // LA91
+        } else if (net_opt(argc, argv, &a)) {       // LA103
         } else if (!strcmp(s, "--reply") && a + 1 < argc) reply_path = argv[++a];
         else if (!strcmp(s, "--state") && a + 1 < argc) state_path = argv[++a];
         else if (!strcmp(s, "--rows") && a + 1 < argc) rows_path = argv[++a];
@@ -695,12 +705,16 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "--preflight is for the hosted reply\n");
         return 2;
     }
-    if (qemu_mb && (!reply_path || exec || hosted || !segs_path)) {
-        fprintf(stderr, "--qemu is for the reply mode with --save-segs, without --exec or --hosted\n");
+    if (qemu_mb && ((!reply_path && !net_on) || exec || hosted || !segs_path)) {
+        fprintf(stderr, "--qemu is for the reply mode (or --net) with --save-segs, without --exec or --hosted\n");
         return 2;
     }
     if (disk_map_path && (!reply_path || (disk_key_stdin && (segs_path || save_path)))) {
         fprintf(stderr, "--disk is for the reply mode, and the real key (--disk-key-stdin) never goes into a file\n");
+        return 2;
+    }
+    if ((net_dev && (!hosted || !net_on)) || (hosted && net_on && !net_dev)) {
+        fprintf(stderr, "--net-dev <bdf> is the chip of a hosted --net run, and a hosted --net run needs it\n");
         return 2;
     }
     if (disk_no_cards && !hosted) {
@@ -724,8 +738,10 @@ int main(int argc, char ** argv) {
         return 1;
     }
     size_t memsz = h->mem_size;
-    uint8_t * img = mmap(NULL, memsz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (img == MAP_FAILED) {
+    uint8_t * img = net_dev ? mmap((void *) (uintptr_t) NET_HOSTED_VA, memsz, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0)    // LA103: a DMA address
+                            : mmap(NULL, memsz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (img == MAP_FAILED || (net_dev && img != (uint8_t *) (uintptr_t) NET_HOSTED_VA)) {
         perror("mmap");
         return 1;
     }
@@ -738,6 +754,7 @@ int main(int argc, char ** argv) {
     pb->flags = (fault ? OWN_F_FAULT : 0) | (nolaunch ? OWN_F_NOLAUNCH : 0) | (hosted ? OWN_F_HOSTED : 0) |
                 (reply_path ? OWN_F_REPLY : 0) | (preflight ? OWN_F_PREFLIGHT : 0);
     pb->temp_stop = temp_stop;
+    net_params(pb);                                     // LA103
     pb->unix_time = (uint64_t) time(NULL);
     printf("own.bin: %zu bytes, %zu in memory\n", fsize, memsz);
 
@@ -749,6 +766,11 @@ int main(int argc, char ** argv) {
         pb->ram[0][0] = 0x100000;
         pb->ram[0][1] = (uint64_t) qemu_mb << 20;
         printf("QEMU bench: System RAM taken as [1 MiB, %u MiB), no card\n", qemu_mb);
+        goto cards_done;
+    }
+    if (hosted && net_on && !reply_path) {
+        // ---- LA103: own.bin's own echo, hosted: the network chip only (no framebuffer, no card)
+        printf("hosted network run: no framebuffer, no card\n");
         goto cards_done;
     }
     {
@@ -1221,10 +1243,12 @@ cards_done:
             printf("hosted reply: the program's image at %#llx, system calls outside %p..%p dispatched to own.bin's layer\n",
                    (unsigned long long) elf.lo, (void *) __executable_start, (void *) etext);
         }
+        if (net_dev && !net_hosted(pb, img, memsz)) return 1;     // LA103
         printf("---- hosted run of the program's card code\n");
         fflush(stdout);
         int (*fn)(void) = (int (*)(void)) (void *) (img + h->hosted);
         int v = fn();
+        net_hosted_end(img, memsz);
         uint32_t n = *(uint32_t *) (img + h->hlen);
         fwrite(img + h->htext, 1, n < h->htext_size ? n : h->htext_size, stdout);
         printf("\n---- verdict %d (0 PASS, 1 FAIL, 2 no card)\n", v);

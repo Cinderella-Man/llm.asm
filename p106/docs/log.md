@@ -1866,3 +1866,31 @@ LA40's commits, merged after the measurements: built (plain, and with `-DTIMELIN
 **What did not work:** dropping the shader-data and texture-data cache invalidation, or every wait for idle, hangs a
 pass (some kernels poll memory); the QMD's membars and per-launch release cost under 0.5 ms; chained dependent grids
 (QMD 2.1's dependent-QMD fields) run correctly but gain nothing while a chain waits for its building.
+
+## 2026-12-04 16:08–17:30: a super simple network in our own program (LA103)
+
+**What:** after the switch, a laptop on a cable can reach `own.bin` ([own_network.md](own_network.md)): an RTL8111/8168
+driver (`own/own_r8168.asm`, written from the 8168E-VL's register behaviour: the chip and its PHY taken over from the
+state Linux leaves, the PHY reset and powered on, polled rings in own.bin's memory) under upstream llm.asm's NIC seam,
+with upstream's network stack included unchanged (`own/own_net.asm`: ARP, IPv4, ICMP, UDP and its DHCP client, TCP;
+its e1000 driver too, for QEMU). The address, safely: upstream's DHCP client first (a lease from the home router when
+the rig is on its switch); only when no DHCP server answers within 6 s (a cable straight to a laptop) own.bin serves
+one address itself (10.106.6.1 the rig, 10.106.6.2 the first computer that asks; the mask only, no router, no DNS; a
+NAK for any other address asked for; serving stops for good when any other DHCP server answers). Ping answered, the
+gateway pinged after a lease. A console on TCP port 8080: the newest connection is the console, its lines are the
+program's stdin through the layer and the program's output goes back to it; a disconnect is not the end of input,
+Ctrl-D alone is; without a program own.bin echoes each line itself. `own_load --net` (hosted: `--net-dev`, the chip
+held through VFIO with own.bin's image in its IOMMU domain at its own address).
+
+**Test, QEMU** (`own/qemu_net_test.sh`, an e1000; `own/net_peer.py` the other end, a pcap of every frame on the tap):
+four runs PASS on both ends: QEMU's user network (a lease, the gateway pinged, the console through a port forward); a
+router on a tap (the lease taken, ping answered, no DHCP reply of own.bin's own); a laptop on a tap with no server
+(silent during its wait, then OFFER 10.106.6.2 without router or DNS 8.1 s after its first DISCOVER, NAK for another
+network's address, ACK, ping, a renewal ACKed, and no more offers once a second server's OFFER appeared); the echo
+program through the layer with its stdin and stdout on the console. Each with the console checks (lines, a line in
+pieces, two in one segment, a reconnect, a takeover, 12 s idle, Ctrl-D).
+
+**Test, rig 2 hosted under Linux** (the chip moved to vfio-pci for 31 s by a script that put r8169 back by itself): the
+real RTL8168E-VL (XID 2c9; its PHY found powered down, reset and on), 1000 Mbit/s full duplex, a DHCP lease from the
+home router in 3.8 s, the gateway 3 of 3 echo replies; a computer on the same network: ping 3 of 3 and every console
+check: **PASS**. The switch with the owner's laptop on a cable is next.

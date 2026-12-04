@@ -72,6 +72,15 @@
 %define PB_N_FREE       0x6330                  ; u32: RAM the program may use (2 MiB-aligned ranges, after the switch)
 %define PB_TEMP_STOP    0x6334                  ; u32: a card at this many degrees stops the run (the kit's 70)
 %define PB_FREE         0x6338                  ; OWN_MAXFREE x (u64 start, u64 end)
+; ---- the network (QUEUES LA103, OWN_F_NET; p106/docs/own_network.md)
+%define PB_NET_FLAGS    0x6440                  ; u32 NETF_*
+%define PB_NET_SECS     0x6444                  ; u32 own.bin's own echo (no program): stop after this many s (0: never)
+%define PB_NET_BDF      0x6448                  ; u32 hosted: the chip's PCI address (the loader holds it through VFIO)
+%define PB_NET_ID       0x644c                  ; u32 hosted: its vendor | device << 16
+%define PB_NET_BAR      0x6450                  ; u64 hosted: its register BAR, mapped here
+%define PB_NET_V2P      0x6458                  ; u64 hosted: (address) -> the chip's DMA address for it; 0: the address
+%define PB_NET_WAIT     0x6460                  ; u32 s the DHCP client waits for a server before serving (0: 6)
+%define PB_NET_PINGS    0x6464                  ; u32 echo requests to the gateway after a lease (0: 3)
 %define PB_SIZE         0x6500
 
 %define OWN_F_FAULT     1                       ; exception self-test: a page fault once the screen is up
@@ -82,6 +91,10 @@
                                                 ; run from its holder's state with the layer (own_layer.asm)
 %define OWN_F_PREFLIGHT 16                      ; the reply mode, hosted: stop at the program's first pass (its resume
                                                 ; done, nothing sent to the cards), so the hold stays usable
+%define OWN_F_NET       32                      ; the network (LA103): with OWN_F_REPLY the program's stdin and stdout
+                                                ; are a TCP console; without it own.bin's own echo there, no card touched
+%define NETF_NO_SERVE   1                       ; never serve an address, even where no DHCP server answers
+%define NETF_EXPECT_PEER 2                      ; own.bin's echo passes only with a ping answered and a line echoed
 
 ; ---- the hosted callbacks (PB_HCB; System V functions of the loader)
 %define HCB_WRITE       0x00                    ; (text, bytes): the program's console

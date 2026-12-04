@@ -18,6 +18,9 @@
 #define OWN_F_NOLAUNCH 4u
 #define OWN_F_REPLY 8u
 #define OWN_F_PREFLIGHT 16u
+#define OWN_F_NET 32u
+#define NETF_NO_SERVE 1u
+#define NETF_EXPECT_PEER 2u
 #define PCF_PRESENT 1u
 #define PCF_HOLDER 2u
 #define PCF_CLK 4u
@@ -65,7 +68,12 @@ struct own_params {                 // at IH_SIZE = 0x100
     uint64_t blob, blob_size;
     uint32_t n_free, temp_stop;
     uint64_t free[OWN_MAXFREE][2];
-    uint8_t pad2[0x6500 - 0x6438];
+    uint8_t pad2[0x6440 - 0x6438];
+    // the network (LA103)
+    uint32_t net_flags, net_secs, net_bdf, net_id;
+    uint64_t net_bar, net_v2p;
+    uint32_t net_wait, net_pings;
+    uint8_t pad3[0x6500 - 0x6468];
 };
 
 struct own_hcb {                    // the loader's callbacks for a hosted reply (System V)
@@ -128,6 +136,10 @@ static_assert(offsetof(struct own_params, blob) == 0x6320, "PB_BLOB");
 static_assert(offsetof(struct own_params, n_free) == 0x6330, "PB_N_FREE");
 static_assert(offsetof(struct own_params, temp_stop) == 0x6334, "PB_TEMP_STOP");
 static_assert(offsetof(struct own_params, free) == 0x6338, "PB_FREE");
+static_assert(offsetof(struct own_params, net_flags) == 0x6440, "PB_NET_FLAGS");
+static_assert(offsetof(struct own_params, net_bar) == 0x6450, "PB_NET_BAR");
+static_assert(offsetof(struct own_params, net_v2p) == 0x6458, "PB_NET_V2P");
+static_assert(offsetof(struct own_params, net_pings) == 0x6464, "PB_NET_PINGS");
 static_assert(sizeof(struct own_params) == 0x6500, "PB_SIZE");
 static_assert(offsetof(struct own_hcb, selector) == 0x20, "HCB_SELECTOR");
 static_assert(offsetof(struct own_hcb, file_out) == 0x28, "HCB_FILE_OUT");
