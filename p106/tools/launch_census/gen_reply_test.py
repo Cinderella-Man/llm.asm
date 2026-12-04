@@ -32,10 +32,14 @@ goes on from .setup_done, every copy by the CPU (dma_any), no buffer compared.
   gp10x_reply_test <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v] [--hold <state file>]
   gp10x_reply_test --resume <state file> <first GGUF shard> <the run's snapshot folder> <third GGUF shard> [-v]
 
-Run from the fork's root; rewrites p106/tests/load/gp10x_reply_test.asm.
+Run from the fork's root; rewrites p106/tests/load/gp10x_reply_test.asm. With --fresh it writes
+p106/tests/load/gp10x_reply_fresh_test.asm instead: the same test from the port's own start state (LA86, gen_fresh.py).
 
-  python3 -I p106/tools/launch_census/gen_reply_test.py
+  python3 -I p106/tools/launch_census/gen_reply_test.py [--fresh]
 """
+import os
+import sys
+
 N_REC = 45
 PX = ["c", "m", "l", "r", "s"]
 src = open("p106/tests/load/gp10x_prompt_test.asm", encoding="utf-8").read()
@@ -983,5 +987,11 @@ sub(""".pass_bad:
     mov     rdi, [ndiff_all]
 """)
 
-open("p106/tests/load/gp10x_reply_test.asm", "w", encoding="utf-8").write(src)
-print("p106/tests/load/gp10x_reply_test.asm written")
+out = "p106/tests/load/gp10x_reply_test.asm"
+if "--fresh" in sys.argv[1:]:                  # LA86: from the port's own start state
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from gen_fresh import fresh
+    src = fresh(src)
+    out = "p106/tests/load/gp10x_reply_fresh_test.asm"
+open(out, "w", encoding="utf-8").write(src)
+print(f"{out} written")

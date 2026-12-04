@@ -1454,3 +1454,23 @@ its hold and resume not on this command line). No list reads a file of the censu
 
 **Left:** the rig run (r15's message must give r15's 24 tokens; the real shards' reads), then LA84's prompts once LA85
 and LA86 replace the seams.
+
+## 2026-12-04 09:15–10:55: the port's own start state, no dump of Miner Llama's run (LA86)
+
+**What:** the reply test started each card from Miner Llama's memory dump before the prompt (census r15's window 1,
+72 files, 4.8 GB). `tools/launch_census/start_state.py map` names every non-zero byte of those dumps from the census's
+own events: the pool tables (the warm-up's 64 padded rows), the prompt's first pass's own uploads and hop, and the
+server's two warm-up passes' leftovers (tensors in the compute buffer and the pool; on cards 3 to 8 also rows in the
+caches and states, where the server's clear ran before the warm-up's last kernels). The port's start state
+(`00-engine/kernels/sm61/gp10x_fresh.asm`): every buffer zeroed by the copy engine, the pool tables from
+`gp10x_pass_small`'s own copy after the warm-up's passes. `FRESH=1 rig/build_reply.sh` builds `gp10x_reply_fresh`,
+the reply test from that start (`gen_reply_test.py --fresh`, `gen_fresh.py`), its compares counting the warm-up's
+untouched leftovers apart. Write-up: [start_state.md](start_state.md).
+
+**Tests:** `tests/load/check_fresh.sh` (in `check_all.sh` as `fresh`), on census r15's real dumps: the start state on
+the fake driver for all nine cards, every buffer filled with 0xA5 first, read back: all nine tables buffers byte for
+byte, every other byte the dump's or zero where the dump holds an upload, the hop or a warm-up leftover (80,642,723
+bytes, all named); the tables equal the desk reference on every card; window 1 reads nothing it did not write first
+(3,530 reads of its own writes, 160 views into them, none else); every leftover zeroed by the pass's fills, written by
+it before any read, or never touched. Three negative controls refused (only the first MiB zeroed, the members one row
+early, no tables). **PASS** at the desk; the rig run (the 24 tokens and every buffer from this start) is next.

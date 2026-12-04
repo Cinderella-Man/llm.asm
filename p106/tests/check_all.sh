@@ -11,6 +11,8 @@
 #        LLAMA_TREE: gp10x_chat's text side, check_chat_text.sh)] \
 #       [CHAT_CUBINS=<Miner Llama's cubins and llmasm_router.sm_61.cubin> KTABLE=<kernel_named.tsv> CHAT_R15=... (gp10x_chat
 #        built and its inputs made for r15's message, check_chat_inputs.sh)] \
+#       [R15W1=<census r15: launches.tsv, allocs.tsv, snap/ with window 1's "before" dumps> KTABLE=<kernel_named.tsv>
+#        PINC=<r15's prompt_inputs.inc> (with OGKM: the port's own start state against the dumps, check_fresh.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
@@ -63,6 +65,7 @@ check fake_driver      "OGKM CUBINS"         env MODULE_CUBINS="$CUBINS/llama-se
                                              FILL_CUBIN="$CUBINS/llama-server.124.sm_61.cubin" \
                                              p106/tests/fakerm/check_fakerm.sh
 check loader           "OGKM GGUFPY"         p106/tests/load/check_load.sh
+check fresh            "OGKM R15W1 KTABLE PINC" p106/tests/load/check_fresh.sh
 check kernel_tests     "OGKM CUBINS"         p106/tests/fakerm/check_kernel_tests.sh
 check grammar_oracle   "LLAMA_TREE CHAT_TEMPLATE" p106/tests/grammar/check_grammar_oracle.sh
 check gbnf             "LLAMA_TREE"          p106/tests/gbnf/check_gbnf.sh
