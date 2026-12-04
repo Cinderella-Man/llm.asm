@@ -1517,3 +1517,30 @@ drew `/std` + `lib` where the tokenizer splits `/` + `stdlib`) and was read off 
 
 **Not recorded:** CUB's single-tile limit (not reached: the 1-row path leaves CUB at R 4,096), `blocks_per_row` past 4
 in passes of 2+ tokens, views past 16,640.
+
+## 2026-12-04 10:15–12:15: launch lists for any position, from templates and rules (LA85)
+
+**What:** `list_rules.py` cuts every pass of censuses r15, r18a, r18b, r18c and r19 into the port's list form (per card:
+each launch with its parameter block and its pointers as buffer and offset, the copies and fills, the hop launches,
+the input places, the results), lines the passes of each kind up, and explains each field that moves by a rule of the
+pool tables' rows R, the cache view V (and P2(R), ⌈R/256⌉, min(R/16, 20)), the server's pass number k or the input
+copy; kinds recorded at one position take the rules of the 4-token and 1-token kinds' matching launches. It writes 72
+templates (8 kinds, 9 cards) with 5,968 rules as `p106/lists/gp10x_lists_tpl.inc.gz`, which
+`00-engine/kernels/sm61/gp10x_lists.asm` patches per pass ([list_rules.md](list_rules.md)).
+
+**Found:** the server moves to its next input copy on every graph it builds (each warm-up and prompt pass, and a reply
+pass whose list differs from the one before), so the reply's copy steps with R and V (census r18a: copies 3, 0, 1, 2,
+3 at positions 999, 1,023, 1,024, 1,279, 1,280); 2-token passes attend with the sparse decode kernels; the model
+loader's pinned staging buffers are freed without a logged free and a card's buffer takes their addresses later (the
+first cut took four cards' key-cache pointers for host memory: the comparison with `layer_list.py` showed it).
+
+**Test** (the build image): the module's list for every pass and card within the rules' reach against the recorded
+one: 11,547 of 11,547 (r19's prompt to position 2,040 among them: the 4-token rules hold to 512 pool rows and a view of
+2,048 with no new rule; its 605 later passes left out); 16 passes at the rules' edges as expected; templates F, M, L4
+and D against `layer_list.py --cublas-router` on r15's windows 1 to 4: 0 entries differ in 36 lists (141 routers); 28
+masked padding slots read by no instruction of their 27 kernels; negative control (a new copy every pass): 8,415 of
+11,547, refused. `check_all.sh` runs it as `lists`. **PASS.**
+
+**Not covered:** positions from 2,047 on (more than 512 pool rows: the top-k's cap, CUB for 1-token passes, the
+sparse kernel for 4-token passes past 3,840 cells, recorded in census r19; 1-token passes between 576 and 1,024 rows
+not yet), and a 2-token pass ending on a 256-cell step: the module returns -1 there.

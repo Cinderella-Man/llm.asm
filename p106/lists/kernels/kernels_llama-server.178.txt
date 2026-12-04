@@ -1,0 +1,2 @@
+_ZN4kcol12mul_mat_kcolILi2ELi1ELi1EEEvNS_4argsE
+_ZN4kcol16quantize_recordsILi2EEEvPKfPjiii

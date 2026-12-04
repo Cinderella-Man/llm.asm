@@ -247,6 +247,8 @@ On card 8 the prompt's last pass (3 or 2 tokens) adds the output head and the sa
 1-token prompt tail is a reply pass. Passes of 2 to 4 tokens attend with `flash_attn_tile<256,256,4,4>` (grid
 1,5,6) and `flash_attn_combine_results`; 1-token passes with `flash_attn_mask_to_sparse_indices` and
 `flash_attn_ext_sparse_pascal` (the preset's sparse decode attention), and their products with the 1-token kernels.
+(Correction, LA85: the 2-token passes, the warm-up's and r18c's last prompt pass, attend with the sparse decode kernels
+too: the preset's rule V ≥ 0.45 · n · (4R+3) holds for them; [list_rules.md](list_rules.md).)
 
 **Where a list changes with the position:** at two quantities only, both stepping every 256 positions. With s the
 pass's first position and n its tokens: the pool tables' rows R = max(64, ⌈(⌊(s+n)/4⌋+1)/64⌉·64), which steps on

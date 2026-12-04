@@ -13,6 +13,7 @@
 #        built and its inputs made for r15's message, check_chat_inputs.sh)] \
 #       [R15W1=<census r15: launches.tsv, allocs.tsv, snap/ with window 1's "before" dumps> KTABLE=<kernel_named.tsv>
 #        PINC=<r15's prompt_inputs.inc> (with OGKM: the port's own start state against the dumps, check_fresh.sh)] \
+#       [LISTS_WORK=<the censuses r15w1 r18a r18b r18c r19 with the cubin tables> (the lists made again, check_lists.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
@@ -48,6 +49,7 @@ check split            ""                    p106/tests/split/check_split.sh
 check ple              ""                    p106/tests/ple/check_ple.sh
 check rng              ""                    p106/tests/rng/check_rng.sh
 check inputs           ""                    p106/tests/inputs/check_inputs.sh
+check lists            ""                    p106/tests/lists/check_lists.sh
 check expf             ""                    p106/tests/expf/check_expf.sh
 check spec             ""                    p106/tests/spec/check_spec.sh
 check pretok           "LLAMA_SRC"           p106/tests/pretok/check_pretok.sh
