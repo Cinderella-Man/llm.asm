@@ -1858,11 +1858,35 @@ netc_write:
     ret
 
 ; netc_start(): the reply mode with OWN_F_NET: the chip and an address before the program starts (the address on the
-; screen while the program loads); its stdin and stdout then go through the console
+; screen while the program loads); its stdin and stdout then go through the console. When the chip does not come up
+; (the reason said above), OWN_F_NET is cleared: the run goes on as one without --net, its stdin the rig's USB keyboard
+; and its stdout the screen (the owner, 2026-12-04, after rig 1's first switch: "skip network if wrong and allow me to
+; use keyboard as a fallback")
 netc_start:
     test    dword [r15 + PB_FLAGS], OWN_F_NET
     jz      .r
     call    nt_up
+    cmp     byte [rel nt_chip_up], 0
+    jne     .r
+    and     dword [r15 + PB_FLAGS], ~OWN_F_NET
+    mov     byte [rel nt_fell_back], 1
+    COLOR   C_WARN
+    PS      "network: the chip did not come up (said above): the program's console is the rig's keyboard and screen"
+    NL
+    COLOR   C_TEXT
+.r:
+    ret
+
+; netc_fallback_note(): on the end screen, a line when netc_start fell back to the keyboard
+netc_fallback_note:
+    cmp     byte [rel nt_fell_back], 0
+    je      .r
+    COLOR   C_HEAD
+    PS      "network (LA103): "
+    COLOR   C_WARN
+    PS      "the chip did not come up; the rig's keyboard was the program's console"
+    NL
+    COLOR   C_TEXT
 .r:
     ret
 
@@ -2212,6 +2236,7 @@ nt_said_stranger:   resb 1
 nt_link:            resb 1
 nt_chip_up:         resb 1
 nt_used:            resb 1
+nt_fell_back:       resb 1                  ; netc_start fell back to the keyboard
 nt_time_up:         resb 1
 nt_ping_got:        resb 1
 alignb 16

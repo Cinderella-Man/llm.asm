@@ -1952,3 +1952,16 @@ the resumed hop out 30.78 ms a prompt pass and 6.88 a reply pass (1.71 and 0.49 
 build read card 0's copy area through BAR1 at 12 MB/s with streaming loads (11 with four lines in flight, 3 with 8-byte
 loads): the prompt's hops read back are the ~520 ms left. Desk: `chat_resume` PASS on the final tree; 13,344
 instructions, none outside the Celeron's. **PASS.**
+
+## 2026-12-04 19:10–19:40: the chat after the switch on rig 1; the keyboard when the network does not come up
+
+**What:** LA100's switch (`handover20.sh`) on rig 1 with the LA81 build: the first switch set up all nine cards,
+resumed the chat with its copies on the copy engines (9 of 9) and passed the disk's check (368 of 368 rows), but the
+network chip did not come up (0 frames), so the chat read the end of input at once and the run said FAIL. Rig 1's chip
+has its registers above 4 GiB (0x2ff2104000), unlike the hosted test's path; the failing step's line scrolled away.
+`netc_start` now falls back to the keyboard: with no chip, `OWN_F_NET` is cleared and the program's stdin is the rig's
+USB keyboard, its stdout the screen ([own_network.md](own_network.md)).
+
+**Test:** own.bin built; `qemu_kbd_test.sh`, `qemu_net_test.sh` (slirp, layer, chat, chatint), `qemu_reply_test.sh`
+pass. Rig 1, second switch with it: the owner chatted at the rig's keyboard ("it worked"). **PASS** (the network after
+the switch on rig 1: open).

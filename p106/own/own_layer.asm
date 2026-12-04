@@ -2144,6 +2144,7 @@ reply_finish:
     NL
     COLOR   C_TEXT
     call    show_lines
+    call    netc_fallback_note                  ; the network fell back to the keyboard: said
     call    kbd_end_screen                      ; LA93: -1, or the verdict of a program that read the keyboard (its exit
     test    eax, eax                            ; code and its typed lines), which then has no reply to compare
     jns     .kv

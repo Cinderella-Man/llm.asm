@@ -171,6 +171,21 @@ PCI steps, bridges and bus mastering, run only in QEMU), a laptop on a real cabl
 script speaking NetworkManager's sequence), chips other than the 8168E-VL, DHCP lease renewal by the rig (a home
 router's lease outlasts a run), IPv6, more than one console.
 
+## When the chip does not come up: the keyboard instead (2026-12-04)
+
+On rig 1's first switch with the chat (LA100's `handover20.sh`, after LA81) own.bin set up all nine cards, resumed the
+chat and passed the disk's check, but the network chip did not come up (the end screen: "no address; frames 0
+in, 0 out"); with no chip the console gave the program the end of input at once, the chat ended at its first prompt and
+the run said FAIL. Rig 1's chip has its register window above 4 GiB (BAR2 at 0x2ff2104000), the path of `nt_chip` that
+maps it itself; the red line that said which step failed had scrolled away before the end screen. Not found yet.
+
+Now `netc_start` clears `OWN_F_NET` when the chip did not come up: the run goes on as one without `--net`, the program's
+stdin the rig's USB keyboard (LA93's line editor) and its stdout the screen, and says so in yellow ("network: the chip did
+not come up (said above): the program's console is the rig's keyboard and screen"); the end screen keeps a line for it.
+A reply cannot be stopped from the keyboard (no Ctrl-C while the program is not reading). Checks: own.bin built,
+`qemu_kbd_test.sh`, `qemu_net_test.sh` (slirp, layer, chat, chatint) and `qemu_reply_test.sh` pass. On rig 1's second
+switch with it the owner chatted from the rig's keyboard ("it worked").
+
 ## Next
 
 - The switch on rig 2 with the owner: the echo program through the layer with `--net`, the laptop on a cable (private
