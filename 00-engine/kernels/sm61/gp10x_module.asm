@@ -8,7 +8,8 @@
 ;       The caller sets grid, block, LP_SMEM (dynamic shared bytes), constant bank 0 and the release in the LP record;
 ;       this sets the program offset, registers, barriers, shared (static + dynamic) and local memory from the
 ;       kernel's table, fills the QMD (gp10x_fill_qmd) and binds bank 2 (the kernel's), bank 3 and bank 4 (the
-;       module's) where present.
+;       module's) where present. The QMD is built on the stack and stored whole (only writes to the caller's
+;       256 bytes, which may be card memory: LA99).
 ;   gp10x_module_kernel(rdi = MR_* record, esi = kernel index) -> rax = the kernel's table entry (MK_*), 0 if none
 ;   gp10x_module_find(rdi = MR_* record, rsi = mangled name, NUL-terminated) -> eax = kernel index, -1 if absent
 ;
@@ -339,12 +340,18 @@ gp10x_module_find:
     ret
 
 gp10x_module_qmd:
+    ; LA99: the QMD is built in a host buffer on the stack and then stored whole: gp10x_fill_qmd and
+    ; gp10x_qmd_bind_cbuf set each field by a read, a mask and a write, and a QMD in card memory (a launch slot mapped
+    ; through BAR1) made each of those ~40 reads a round trip over the card's PCIe link
     push    rbx
+    push    rbp
     push    r12
     push    r13
     push    r14
     push    r15
-    mov     r12, rdi                            ; QMD
+    sub     rsp, 264                            ; the QMD (256 bytes; rsp stays 16-byte aligned)
+    mov     rbp, rdi                            ; the caller's QMD
+    mov     r12, rsp                            ; the one being built
     mov     r13, rsi                            ; module record
     mov     r14, rcx                            ; LP record
     mov     r15d, edx                           ; kernel index
@@ -411,14 +418,20 @@ gp10x_module_qmd:
     mov     ecx, [rbx + MK_BANK2_BYTES]
     call    gp10x_qmd_bind_cbuf
 .ok:
+    mov     rdi, rbp                            ; the QMD stored whole, writes only
+    mov     rsi, rsp
+    mov     ecx, 32
+    rep     movsq
     xor     eax, eax
     jmp     .ret
 .none:
     mov     rax, -1
 .ret:
+    add     rsp, 264
     pop     r15
     pop     r14
     pop     r13
     pop     r12
+    pop     rbp
     pop     rbx
     ret

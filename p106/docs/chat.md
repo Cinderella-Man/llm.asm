@@ -294,6 +294,13 @@ tables written) took 3.5–3.6 s. Its replay is the reply test's card code as LA
 before it (a wait for idle in the push buffer), each copy and fill is its own copy-engine job the CPU waits for, and the
 hop goes from card to card through host memory; making it fast is not this row's work.
 
+**Since LA99 ([speed.md](speed.md)):** 52.74 and 52.61 ms a token on rig 2 for r15's message (from 313), prompt 1,361
+and 1,349 ms, against Miner Llama's 62.11 ms a token in a first request with graphs (52.01 later): launch slots built in
+host memory and written where they changed, the push buffer after every launch, 2-D copies on the copy engine, a
+keep-alive block on each card between its parts of a pass (the boost clock), the token rows read ahead, every list's
+slots written before the first pass, a card's inputs and hop in as one copy batch. `CHAT_DEFS=-DTIMELINE` builds the
+timeline, `-DEXPERIMENTS` the experiments (`LA99X`).
+
 ## The hold and the resume (LA94)
 
 [resume.md](resume.md) (LA79) split the reply test in two: a holder that loads the model and the start state under

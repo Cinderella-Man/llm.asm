@@ -987,6 +987,277 @@ sub(""".pass_bad:
     mov     rdi, [ndiff_all]
 """)
 
+# LA99: the host side of a pass made cheaper, every byte on the cards as before (p106/docs/speed.md).
+# 1. A launch's slot (QMD, constant bank 0, the parameters) is built in host memory (slot_h) and written to its slot in
+#    card memory only where it differs from what this process last wrote there (the record's host shadow, pc_shd: one
+#    SHD_STRIDE-byte copy an operation, made on the record's first launch; its last 8 bytes say it holds the slot).
+#    The slots are the same pass after pass but for the pointers LA76's moves change, so a pass writes a few bytes a
+#    launch instead of ~700 (gp10x_module_qmd builds the QMD on the stack since LA99 too).
+# 2. The push buffer goes to the card after every launch (SEG_BYTES; every 16 launches was 0.8 ms a reply pass slower
+#    on rig 2) while the rest is built (pbsubo: the bytes of it already submitted), so the card runs while the CPU
+#    builds; flush submits the rest with the semaphore release.
+sub("%define PB_BYTES    0x10000\n", """%define PB_BYTES    0x10000
+%define SHD_STRIDE  0x800                       ; LA99: a launch slot's host shadow (its last 8 bytes: 1 when valid)
+%define SEG_BYTES   24                          ; LA99: the push buffer submitted after every launch (its 24 bytes)
+""")
+sub("pc_scratch: resq N_REC\n", """pc_scratch: resq N_REC
+pc_shd:     resq N_REC                          ; LA99: per record, its launch slots' host shadow (0: none yet)
+pbsubo:     resq 1                              ; LA99: the push buffer's bytes already submitted
+alignb 64
+slot_h:     resb 0x1000                         ; LA99: a launch slot as built, before it goes to the card
+""")
+sub("""    mov     rdi, r13
+    lea     rcx, [lp]
+    call    gp10x_module_qmd
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    lea     rdi, [r13 + 0x100]
+    lea     rsi, [lp]
+    call    gp10x_fill_cbuf0
+    lea     rdi, [r13 + 0x100 + 0x140]          ; the census's block (pointers zeroed), then its pointers
+    mov     rsi, [rbx + OP_BLOB]
+    mov     ecx, [rbx + OP_BYTES]
+    rep     movsb
+""", """    lea     rdi, [slot_h]                       ; LA99: the slot built in host memory, then written (slot_write)
+    lea     rcx, [lp]
+    call    gp10x_module_qmd
+    mov     r14, rax
+    test    rax, rax
+    jnz     .fail
+    lea     rdi, [slot_h + 0x100]
+    lea     rsi, [lp]
+    call    gp10x_fill_cbuf0
+    lea     rdi, [slot_h + 0x100 + 0x140]       ; the census's block (pointers zeroed), then its pointers
+    mov     rsi, [rbx + OP_BLOB]
+    mov     ecx, [rbx + OP_BYTES]
+    mov     r14, -5
+    cmp     ecx, 0x1000 - 0x240
+    ja      .fail
+    rep     movsb
+""")
+sub("""    mov     edx, [r8]                           ; offset in the block
+    mov     [r13 + 0x100 + 0x140 + rdx], rax
+    add     r8, 16
+    dec     ecx
+    jmp     .rel
+.rel_done:
+""", """    mov     edx, [r8]                           ; offset in the block
+    lea     rdi, [slot_h]
+    mov     [rdi + 0x100 + 0x140 + rdx], rax
+    add     r8, 16
+    dec     ecx
+    jmp     .rel
+.rel_done:
+    call    slot_write                          ; LA99: to the card, the bytes that changed
+""")
+sub("""    cmp     dword [rbx + OP_KIND], 5
+    je      .router_out
+    mov     rcx, [pb]
+    sub     rax, rcx
+    cmp     rax, PB_BYTES - 0x400
+""", """    cmp     dword [rbx + OP_KIND], 5
+    je      .router_out
+    mov     rcx, [pb]
+    sub     rax, rcx
+    mov     rdx, rax                            ; LA99: every SEG_BYTES, the launches pushed so far to the card
+    sub     rdx, [pbsubo]
+    cmp     rdx, SEG_BYTES
+    jb      .seg_done
+    mov     rdi, rcx
+    add     rdi, [pbsubo]
+    mov     [pbsubo], rax
+    mov     rsi, rdx
+    shr     rsi, 2
+    push    rax
+    push    rax
+    call    gpu_submit_compute                  ; (a segment: no release, no wait)
+    pop     rax
+    pop     rax
+.seg_done:
+    cmp     rax, PB_BYTES - 0x400
+""")
+sub("""    call    gp10x_push_sem_release
+    mov     rdi, [pb]
+    sub     rax, rdi
+    shr     rax, 2
+    mov     rsi, rax
+    call    gpu_submit_compute
+    mov     rdi, [pb]
+    add     rdi, PB_BYTES - 0x100
+    mov     rsi, [seq]
+    call    gpu_wait_u64
+    mov     rax, [pb]
+    mov     [pbcur], rax
+.empty:
+""", """    call    gp10x_push_sem_release
+    mov     rdi, [pb]
+    add     rdi, [pbsubo]                       ; LA99: from the first byte not yet submitted
+    sub     rax, rdi
+    shr     rax, 2
+    mov     rsi, rax
+    call    gpu_submit_compute
+    mov     rdi, [pb]
+    add     rdi, PB_BYTES - 0x100
+    mov     rsi, [seq]
+    call    gpu_wait_u64
+    mov     rax, [pb]
+    mov     [pbcur], rax
+    mov     qword [pbsubo], 0
+.empty:
+""")
+# 3. A 2-D copy (cudaMemcpy2DAsync) goes to the card's copy engine as one pitch-linear multi-line copy, as Miner
+#    Llama's does, instead of both spans through host memory (card 0's four took ~0.8 ms each a pass); a resumed run
+#    (copies by the CPU) keeps the host path.
+sub("extern gpu_init, gpu_select, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu_verbose\n",
+    "extern gpu_init, gpu_select, gpu_alloc, gpu_submit_compute, gpu_wait_u64, gpu_dma_copy, g_gpu_verbose\n"
+    "extern gpu_submit_copy, g_gpu_cur\n")
+sub("""    mov     r14, rax                            ; the destination
+    mov     eax, [rbx + OP_H]
+""", """    mov     r14, rax                            ; the destination
+    cmp     dword [g_resumed], 0                ; LA99: on the copy engine, unless the copies are the CPU's
+    jne     .c2host
+    mov     rdi, r14
+    mov     rsi, r13
+    call    ce_copy2d
+    inc     qword [nodd]
+    jmp     .op_next
+.c2host:
+    mov     eax, [rbx + OP_H]
+""")
+sub("; reg_addr(edi = region, -1 the weights, -2 the scratch buffer; rsi = delta) -> rax = the address on the card\n",
+    """; ce_copy2d(rdi = destination, rsi = source, rbx = the operation: OP_H rows of OP_W bytes, the source's rows OP_SP
+; bytes apart, the destination's OP_DP): LA99: one copy by the selected card's copy engine (PASCAL_DMA_COPY_B, pitch
+; to pitch, multi-line, flushed), then a semaphore release, waited for; the push buffer and semaphore gpu_dma_copy
+; uses. Clobbers rax, rcx, rdx, rsi, rdi, r8-r11
+ce_copy2d:
+    mov     r8, [g_gpu_cur]
+    mov     r9, [r8 + GPU_INIT_PB_VA]           ; the push buffer at +0, the semaphore at +0x8000
+    inc     qword [r8 + GPU_SEM_SEQ]
+    mov     r10, [r8 + GPU_SEM_SEQ]
+    mov     dword [r9], PUSH_INCR(SUBCH_COPY, NVC1B5_OFFSET_IN_UPPER, 8)
+    mov     rax, rsi
+    shr     rax, 32
+    and     eax, 0x1ffff
+    mov     [r9 + 4], eax                       ; OFFSET_IN_UPPER, _LOWER
+    mov     [r9 + 8], esi
+    mov     rax, rdi
+    shr     rax, 32
+    and     eax, 0x1ffff
+    mov     [r9 + 12], eax                      ; OFFSET_OUT_UPPER, _LOWER
+    mov     [r9 + 16], edi
+    mov     eax, [rbx + OP_SP]
+    mov     [r9 + 20], eax                      ; PITCH_IN
+    mov     eax, [rbx + OP_DP]
+    mov     [r9 + 24], eax                      ; PITCH_OUT
+    mov     eax, [rbx + OP_W]
+    mov     [r9 + 28], eax                      ; LINE_LENGTH_IN
+    mov     eax, [rbx + OP_H]
+    mov     [r9 + 32], eax                      ; LINE_COUNT
+    mov     dword [r9 + 36], PUSH_INCR(SUBCH_COPY, NVC1B5_LAUNCH_DMA, 1)
+    mov     dword [r9 + 40], NVC1B5_LAUNCH_COPY_FLUSHED | (1 << 9)   ; + MULTI_LINE_ENABLE
+    lea     rsi, [r9 + 0x8000]
+    lea     rdi, [r9 + 44]
+    mov     edx, r10d
+    call    gp10x_push_sem_release
+    push    r9
+    push    r10
+    mov     rdi, r9
+    sub     rax, r9
+    shr     rax, 2
+    mov     rsi, rax
+    call    gpu_submit_copy
+    pop     rsi
+    pop     rdi
+    add     rdi, 0x8000
+    jmp     gpu_wait_u64
+
+; slot_write(r13 = a launch's slot in card memory, rbx = its operation, r12 = its index; slot_h built): LA99: the
+; slot's bytes [0, 0x240 + OP_BYTES) to the card, only those that differ from the record's host shadow of the slot
+; (what this process last wrote there). The record's shadow is made on its first launch (fresh memory, SHD_STRIDE
+; bytes an operation, the last 8 the operation's "valid" mark); a slot not yet written, or one too big for the
+; shadow, is written whole. Clobbers rax, rcx, rdx, rsi, rdi, r8-r11
+slot_write:
+    mov     ecx, [rbx + OP_BYTES]
+    add     ecx, 0x240                          ; the bytes
+    mov     rax, [cur_r]
+    lea     rdx, [pc_shd]
+    mov     rsi, [rdx + rax * 8]
+    test    rsi, rsi
+    jnz     .have
+    push    rcx
+    push    rcx
+    mov     rsi, [cur_rec + CR_NOPS]            ; mmap(0, (ops + 1) * SHD_STRIDE, read | write, private | anonymous)
+    inc     rsi
+    imul    rsi, rsi, SHD_STRIDE
+    xor     edi, edi
+    mov     edx, 3
+    mov     r10d, 0x22
+    mov     r8, -1
+    xor     r9d, r9d
+    mov     eax, 9
+    syscall
+    pop     rcx
+    pop     rcx
+    cmp     rax, -4096
+    ja      .whole                              ; (no memory: every slot written whole)
+    mov     rsi, rax
+    mov     rax, [cur_r]
+    lea     rdx, [pc_shd]
+    mov     [rdx + rax * 8], rsi
+.have:
+    mov     rax, r12
+    imul    rax, rax, SHD_STRIDE
+    add     rsi, rax                            ; this operation's shadow
+    cmp     ecx, SHD_STRIDE - 8
+    ja      .big
+    cmp     qword [rsi + SHD_STRIDE - 8], 1
+    jne     .first
+    lea     rdi, [slot_h]
+    xor     edx, edx
+.q:
+    lea     rax, [rdx + 8]
+    cmp     rax, rcx
+    ja      .tail
+    mov     rax, [rdi + rdx]
+    cmp     rax, [rsi + rdx]
+    je      .qn
+    mov     [rsi + rdx], rax
+    mov     [r13 + rdx], rax
+.qn:
+    add     rdx, 8
+    jmp     .q
+.tail:
+    cmp     rdx, rcx
+    jae     .ret
+    mov     al, [rdi + rdx]
+    cmp     al, [rsi + rdx]
+    je      .tn
+    mov     [rsi + rdx], al
+    mov     [r13 + rdx], al
+.tn:
+    inc     rdx
+    jmp     .tail
+.first:
+    mov     qword [rsi + SHD_STRIDE - 8], 1     ; the shadow takes the slot's bytes
+    push    rcx
+    mov     rdi, rsi
+    lea     rsi, [slot_h]
+    rep     movsb
+    pop     rcx
+    jmp     .whole
+.big:
+    mov     qword [rsi + SHD_STRIDE - 8], 0     ; too big for the shadow: no longer valid
+.whole:
+    mov     rdi, r13
+    lea     rsi, [slot_h]
+    rep     movsb
+.ret:
+    ret
+
+; reg_addr(edi = region, -1 the weights, -2 the scratch buffer; rsi = delta) -> rax = the address on the card
+""")
+
 out = "p106/tests/load/gp10x_reply_test.asm"
 if "--fresh" in sys.argv[1:]:                  # LA86: from the port's own start state
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

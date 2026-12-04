@@ -1842,3 +1842,27 @@ upload 38,478 ms. **PASS.**
 
 **Not yet:** the draft and verify lists as templates and rules, the step in `gp10x_chat --draft`, the run against r22
 (draft.md, "What is left").
+## 2026-12-04 13:58–16:25: a token's time on the port, 313 → 52.6 ms (LA99, rig 2)
+
+**What:** a timeline of the chat program's passes (TSC stamps in a ring, `-DTIMELINE`, `tools/speed/timeline.py`)
+showed where 313 ms a token went on rig 2: 240 ms of a reply pass was the CPU writing launch slots into card memory
+(140 ms of it reading each QMD field back across the card's PCIe link), the cards ran ~60 ms, and only after the CPU had
+built everything. Then, measured after each step: the QMD built on the stack; slots built in host memory and written
+only where they differ from a host shadow; the push buffer handed over after every launch; 2-D copies on the copy
+engine; a keep-alive block on each card between its parts of a pass (the driver held every card at 1,354 MHz; with it
+1,860–1,911); the prompt's next pass's token rows asked of the kernel ahead, a reply pass's 17 rows at once; every list's
+slots written before the first pass; a card's inputs and hop in as one copy batch. Merged with LA87 (the templates'
+lists, the port's own start state) before the last two measurements. Details and every number: [speed.md](speed.md).
+
+**Tests:** every run on rig 2 answered r15's message with Miner Llama's 24 tokens (seed 42), including the experiment
+runs except the two that hung on purpose (no data-cache invalidation, no wait for idle). The final build, two runs:
+**52.74 and 52.61 ms a token**, prompt 1,361 and 1,349 ms; Miner Llama v5 with the same settings on rig 2: 62.11 ms a
+token in a server's first request with CUDA graphs (52.01 later), 72.05 with graphs off (60.44 later); its prompt 1,272
+and 1,041 ms (627 and 604 later). `check_all.sh` 36 of 36 on the first fix set and on the tree with the keep-alive (before the merge with
+LA87); on the merged tree 31 checks passed (the launch code's among them) before the run was stopped on the owner's
+word, none failed; the rest is the main session's suite. The pushed tree also takes LA93's, LA97's (the chat loop) and
+LA40's commits, merged after the measurements: built (plain, and with `-DTIMELINE -DEXPERIMENTS`), not run on a rig.
+
+**What did not work:** dropping the shader-data and texture-data cache invalidation, or every wait for idle, hangs a
+pass (some kernels poll memory); the QMD's membars and per-launch release cost under 0.5 ms; chained dependent grids
+(QMD 2.1's dependent-QMD fields) run correctly but gain nothing while a chain waits for its building.

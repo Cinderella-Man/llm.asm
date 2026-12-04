@@ -1,0 +1,42 @@
+// keepalive.ptx - LA99: holds a card's boost clock while the card waits for its next part of a pass. One thread reads a
+// 32-bit word in host memory every poll_cycles SM cycles and ends when the word reaches gen (word - gen >= 0 as a
+// signed difference) or when limit_ns have passed (so a host that never writes the word leaves no block running).
+// While it runs the driver counts the card as busy and keeps its boost clock: with nine cards taking turns each card
+// is idle ~8/9 of a pass, and the driver then runs it at 1,354 MHz instead of up to 1,911 (Miner Llama's
+// GGML_CUDA_KEEPALIVE does the same with a block of its own). Compiled once by ptxas for sm_61 and imported as NASM
+// source (p106/chat/keepalive.mod.asm, p106/docs/speed.md); the engine builds it with nasm alone.
+.version 7.0
+.target sm_61
+.address_size 64
+
+.visible .entry llmasm_keepalive(.param .u64 word, .param .u32 gen, .param .u32 poll_cycles, .param .u64 limit_ns)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<6>;
+    .reg .b64 %rd<12>;
+    ld.param.u64        %rd1, [word];
+    ld.param.u32        %r1, [gen];
+    ld.param.u32        %r2, [poll_cycles];
+    ld.param.u64        %rd2, [limit_ns];
+    cvta.to.global.u64  %rd3, %rd1;
+    cvt.u64.u32         %rd10, %r2;
+    mov.u64             %rd4, %globaltimer;
+    add.s64             %rd5, %rd4, %rd2;
+POLL:
+    ld.volatile.global.u32 %r3, [%rd3];
+    sub.s32             %r4, %r3, %r1;
+    setp.ge.s32         %p1, %r4, 0;
+    @%p1 bra            DONE;
+    mov.u64             %rd6, %globaltimer;
+    setp.ge.u64         %p2, %rd6, %rd5;
+    @%p2 bra            DONE;
+    mov.u64             %rd7, %clock64;
+WAIT:
+    mov.u64             %rd8, %clock64;
+    sub.s64             %rd9, %rd8, %rd7;
+    setp.lt.u64         %p3, %rd9, %rd10;
+    @%p3 bra            WAIT;
+    bra.uni             POLL;
+DONE:
+    ret;
+}
