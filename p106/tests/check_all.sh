@@ -7,6 +7,10 @@
 #       [CHAT_TEMPLATE=<a Qwen3.5 chat template, e.g. the fork's models/templates/Qwen3.5-4B.jinja (the grammar oracle)>] \
 #       [FLASHNEXT_VOCAB=... FLASHNEXT_PROMPTS=... FLASHNEXT_IDS=... (Flash-Next's own vocabulary, check_flashnext_tok.sh)] \
 #       [MASK_ORACLE_DIR=... AGENT_BODIES=... (with FLASHNEXT_VOCAB: the grammar mask against Miner Llama's, check_mask.sh)] \
+#       [CHAT_ORACLE=<render_prompt> CHAT_R15=<census r15's files> (with FLASHNEXT_VOCAB, CHAT_TEMPLATE, MASK_ORACLE_DIR and
+#        LLAMA_TREE: gp10x_chat's text side, check_chat_text.sh)] \
+#       [CHAT_CUBINS=<Miner Llama's cubins and llmasm_router.sm_61.cubin> KTABLE=<kernel_named.tsv> CHAT_R15=... (gp10x_chat
+#        built and its inputs made for r15's message, check_chat_inputs.sh)] \
 #       p106/tests/check_all.sh
 # Checks whose inputs are not given are skipped and named. Prints one line per check; exit 0 when all that ran passed.
 set -u
@@ -67,5 +71,7 @@ check mask             "MASK_ORACLE_DIR FLASHNEXT_VOCAB AGENT_BODIES" p106/tests
 check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
 check hazards          "LISTINGS"            hazards
 check dual             "LISTINGS"            p106/tests/check_dual.sh
+check chat_text        "FLASHNEXT_VOCAB CHAT_TEMPLATE CHAT_ORACLE MASK_ORACLE_DIR LLAMA_TREE" p106/tests/chat/check_chat_text.sh
+check chat_inputs      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_inputs.sh
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]

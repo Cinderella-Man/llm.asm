@@ -1424,3 +1424,33 @@ the same binary resumed from the cards alone: bus mastering and a flush page set
 of 2,866 card-memory mappings matched through BAR1, then 16 prompt passes and 23 reply passes with every copy and hop
 by the CPU. **All 24 tokens Miner Llama's**, exit 0, 31.3 s for the resumed process. [resume.md](resume.md), "After
 the switch".
+
+## 2026-12-04 09:30–11:35: text in, text out: gp10x_chat built and checked at the desk (LA87, with LA80)
+
+**What:** `gp10x_chat <first shard> <start state> "<message>" [--seed N] [--max-tokens N]`
+([chat.md](chat.md)). The message is rendered with Flash-Next's chat template and tokenized as Miner Llama's server
+does it; every pass's inputs, the prompt's included, are made at run time by the port's input code; each drawn token's
+text is written as it comes; the reply stops at an end-of-generation id, at the token limit or where the lists end.
+The text side is a new module (`gp10x_chat_text.asm`, upstream's tokenizer included unchanged). The program is
+generated from the reply test (`gen_chat.py`); `chat_inputs.py` gives every list's input kinds. Two seams carry
+today's start state (census r15's dumps, LA86 next) and pass lists (r15's, LA85 next).
+
+**Test, the text side** (`check_chat_text.sh`): r15's prompt, ids and reply text are the server's own, and so are LA84's
+r18a/b/c (prompts of 999, 65 and 62 tokens; replies decoded to the server's reasoning and content; r18c's end of turn
+found where the server stopped). 542 of 544
+messages are rendered byte for byte as the prompt oracle and tokenized id for id as the v5 build's libllama (153,953
+tokens); the other 2 are refused by both. All 248,320 tokens decode as libllama's `token_to_piece`, with the same
+5 end-of-generation ids. 334 recorded agent-check replies decode back to their text. Three controls are caught.
+**PASS.**
+
+**Test, the inputs** (`check_chat_inputs.sh`: the whole program built for census r15, its `--inputs` mode on r15's
+message, sparse shards holding the real rows): the prompt's 1,042 card-inputs are byte for byte `prompt_inputs.py`'s;
+the reply's 207 card-passes are byte for byte Miner Llama's uploads; a control with seed 43 is caught. **PASS.**
+
+**Built:** 44 cubins, 110 kernels, 10,454 instructions, none outside the Celeron's (md5
+`f5ed083c91930f2e9719b28b5cc587e2`), on the reply test as LA79 left it (command buffers in card memory, `dma_any`;
+its hold and resume not on this command line). No list reads a file of the census. `check_all.sh`: 33 of 33 pass
+(before and after LA79's and LA88's commits).
+
+**Left:** the rig run (r15's message must give r15's 24 tokens; the real shards' reads), then LA84's prompts once LA85
+and LA86 replace the seams.
