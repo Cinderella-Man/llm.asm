@@ -339,3 +339,89 @@ lists up to position 1,016 are r18a's, signature for signature; the four runs ha
 count, total size and an md5 of every file's md5). `census_upload_select.py` picked the 8,401 needed first (card 0's
 positions and token rows of every pass, and every upload of 31 passes around positions 3,584, 3,840, 4,096, the
 prompt's end and the reply's ends); they took 11 s, so the rest followed (35 s).
+
+## The steps r19 did not reach (2026-12-04, rig 1, LA89)
+
+**Why:** r19 (LA88) left four kinds of list unrecorded: 1-token passes at pool rows 576 to 1,024, the 2- and 3-token
+last prompt passes where they move to the sparse kernel, the radix top-k's own steps past R = 1,088, and, past about
+16,000 tokens, the 1-row top-k past R = 4,096.
+
+**What the engine's source says** (Miner Llama at the rig's commit): the sparse switch is V ≥ 0.45 · n · `n_kv_max`
+(`fasp_rule_takes`) with `n_kv_max` = 4·min(R, 512)+3 (`qwen4exp.cpp`: 512 pools of 4 cells kept, plus 3). For a
+prompt of 4k+n tokens the last pass has V = 4R while R ≤ 512, so a 2-token pass is sparse at every view (0.9·(V+3) ≤ V)
+and a 3-token pass at none while R ≤ 512, then from V ≥ 1.35 · 2,051 = 2,768.85, the view 2,816. (r18c's 2-token tail at
+position 60 was sparse already, grid 4,2,2; the LA84 table above that puts 2- to 4-token passes on `flash_attn_tile`
+holds for 3 and 4 there, not for 2.) The top-k (`top_k_pick`, CUB's own top-k not built with CUDA 12.9): bitonic while R ≤ 512, and
+for 2 or more rows (up to the card's SM count) while R ≤ 1,024; past that the radix top-k for 2+ rows, and for 1 row CUB's argsort while R ≤ 4,096, the radix top-k
+beyond.
+
+**How:** four censuses with r19's settings exactly (no MTP draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0`, the
+request's seed 42, graphs off, every launch's parameter block, allocation and upload, no snapshot windows), prompt
+lengths counted beforehand with `tok_oracle` (the server's `/tokenize` agreed on each):
+
+| run | message | prompt | passes (warm-up, prompt, reply) | generated | launches | request |
+|---|---|---|---|---|---|---|
+| r20a | a request about a small asynchronous web crawler (three files, ten reported problems) | 2,038 = 4·509+2 | 2,607 (2, 509×4 + 1×2, 2,095) | 2,096 (the limit) | 7,074,934 | 218.2 s |
+| r20b | the same request with the crawler's command-line tool and its tests | 2,611 = 4·652+3 | 718 (2, 652×4 + 1×3, 63) | 64 | 1,843,278 | 52.8 s |
+| r20c | the same request with the tests and two more problems | 2,343 = 4·585+3 | 651 (2, 585×4 + 1×3, 63) | 64 | 1,672,544 | 43.6 s |
+| r20d | a refactoring request around eight of this folder's census scripts, pasted as files | 16,346 = 4·4086+2 | 4,152 (2, 4,086×4 + 1×2, 63) | 64 | 10,927,277 | 388.5 s |
+
+The messages, prompts, prompt ids and replies' ids: [tables/census_r20_replies.json](tables/census_r20_replies.json)
+(r20a: 2,096 reply tokens from position 2,038; r20d: 16,346 prompt ids). `census_rule_check.py` now checks the 1-token
+passes as it checks the 4-token ones (each change named by whether R or V moved between the two passes, by LA84's
+formulas) and lists the 2- and 3-token passes apart.
+
+**r20a, 1-token passes from R 512 to 1,088:** the 2-token tail at position 2,036 (R 512, V 2,048) is sparse (grid
+10,2,2, `n_kv_max` 2,051; bitonic top-k over 2 rows). The 1-token list changes 18 times a card between positions 2,047
+and 4,096, at every R step (s = 255 mod 256) and V step (s = 0 mod 256), nowhere else. At pass 521, position 2,047 (R
+512 → 576), the bitonic argsort gives way to CUB's: `init_indices` (grid ⌈R/256⌉), `init_offsets` (grid 1) and
+`DeviceRadixSortSingleTileKernel` (grid 1, block 256, R items), 2 launches more per QSA layer (card 0: 346 → 348). From
+there to R 1,088 only R-sized fields move. r20a's lists at positions 2,304-2,558, 2,560-2,814 and 4,096-4,132 are r20c's,
+r20b's and r19's reply lists, signature for signature.
+
+**r20b and r20c, the 3-token tail either side of its switch:** at view 2,560 (r20c, R 640) `flash_attn_tile` (grid
+1,5,6) and `flash_attn_combine_results` (grid 3,24,1); at view 2,816 (r20b, R 704) `flash_attn_mask_to_sparse_indices`
+(grid 3,1,1) and `flash_attn_ext_sparse_pascal` (grid 7,2,3, `n_kv_max` 2,051). The launch count is the same (card 0:
+345).
+
+**r20d, to position 16,408:** the 4-token list changes 126 times a card (63 R steps, 63 V steps), each at a step. The
+radix top-k's fields follow `blocks_per_row` = min(⌈R/1,024⌉, 64) and `block_cols` = ⌈R/(256·`blocks_per_row`)⌉·256,
+the histogram and gather grids n·`blocks_per_row`:
+
+| R | pass, first position | `blocks_per_row` | `block_cols` | histogram grid (4 tokens) |
+|---|---|---|---|---|
+| 1,088-1,536 | 1025-1536, 4,092-6,136 | 2 | 768 | 8 |
+| 1,600 | 1537, 6,140 | 2 | 1,024 | 8 |
+| 2,112 | 2049, 8,188 | 3 | 768 | 12 |
+| 2,368 | 2305, 9,212 | 3 | 1,024 | 12 |
+| 3,136 | 3073, 12,284 | 4 | 1,024 | 16 |
+
+The 2-token tail at 16,344 (R 4,096, V 16,384): the radix top-k over 2 rows (grid 8), sparse attention grid 10,2,2. The
+1-token passes at R 4,096 (positions 16,346-16,382) still sort with CUB in one tile (4,096 items; `init_indices` grid
+16). At pass 4126, position 16,383 (R 4,160), the 1-row radix top-k: `top_k_radix_init` (`nrows` 1), four rounds of
+histogram (grid 5, `blocks_per_row` 5) and select, and the gather (grid 5): 7 launches more per QSA layer than CUB's
+three (card 0: 348 → 355; cards 1, 3 and 6, two QSA layers each: +14).
+
+**The rule holds** on every card of every run: no list change at neither step, and no field that changes inside a list
+other than those r18 and r19 showed (the rotating input copies, the hop's sequence number, `topk_moe_config`'s
+padding). The eight runs r18a/b/c, r19 and r20a-d have 164 lists a card
+([tables/census_r20_lists.tsv](tables/census_r20_lists.tsv)). Card 0's launches in the new lists (card 8 in brackets):
+2-token tail at R 512, 345 (180); 1-token at R ≤ 512, 346 (182); 1-token with CUB, 348 (184); 3-token tail, either
+kernel, 345 (180); 4-token with the radix top-k, 348 (110); 2-token tail at R 4,096, 354 (189); 1-token with the radix
+top-k, 355 (191).
+
+**A reply's text does not always give back its tokens.** r20b's reasoning has "aiohttp/stdlib": Miner Llama's tokenizer
+splits it `/` + `stdlib`, but the model drew `/std` + `lib` (ids 20,886 and 2,653 for 14 and 12,767), so the text gives
+64 tokens with one wrong row. The ids were read off the rows instead (`reply_rows.py`: each fed token's embedding row
+looked up among the rows of other censuses' checked tokens, 2,291 known; index 34's row is `lib`'s, and index 33 must
+then be the one vocabulary token "/std", `vocab_pieces.py`); with them `reply_tokens.py` passes. So the port's chat must
+keep the ids it draws for a reply, and build a later turn's prompt by tokenizing the text, as the server does.
+
+**Not reached:** CUB's single-tile limit (the 1-row path leaves CUB at R 4,096 with one tile; CUB's tile for 4-byte keys
+on this architecture is 256 × 19 = 4,864 items by its source, not recorded); `blocks_per_row` past 4 in passes of 2+
+tokens (prompts past 16,383 tokens); 2- and 3-token tails at views between those recorded (by the inequality); views
+past 16,640.
+
+**Copies:** all four runs stay on rig 1. On the build host: all of r20a and r20b (sizes, md5 and every upload file's md5
+compared), and of r20c and r20d all but the upload files plus the upload files the tables need
+(`census_upload_select.py`: 4,360 and 30,784 of 43,118 and 270,683), compared the same way.

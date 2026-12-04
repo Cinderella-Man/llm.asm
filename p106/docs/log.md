@@ -1495,3 +1495,25 @@ image loaded with the holders' fields and unloaded; rig 2 left with no holder, n
 hosted try stopped at mapping BAR1 from its start (the kernel refuses it while a holder runs): the hosted run maps
 only BAR1's USERD area now. `own.bin` md5 `e2061d26de36bd8cf4382ecb08d1cb7e`. The switch itself waits for the owner
 at rig 2's console.
+
+## 2026-12-04 10:48–12:20: the long-context steps r19 did not reach recorded (LA89)
+
+**What:** four censuses of Miner Llama on rig 1 with r19's settings ([census.md](census.md), "The steps r19 did not
+reach"): r20a (2,038 prompt tokens, 4·509+2, and a 2,096-token reply), r20b and r20c (2,611 and 2,343 tokens, 4k+3) and
+r20d (16,346 tokens, 4·4086+2), the lengths chosen from the engine's sparse-attention rule and top-k choice and counted
+beforehand with `tok_oracle`; 21,518,033 launches, every parameter block, allocation and upload. `census_rule_check.py`
+now checks the 1-token passes too; new tools `reply_rows.py` (a reply's ids read off the embedding rows) and
+`vocab_pieces.py` (token texts from the vocabulary).
+
+**Result:** every step came where the rules say. 1-token passes take CUB's argsort from R 576 (position 2,047: +2
+launches a QSA layer) to R 4,096, still in one tile at 4,096 items, and the 1-row radix top-k from R 4,160 (position
+16,383: +7 a layer). The 2-token last prompt pass is sparse at every view (r18c's was already); the 3-token one is
+dense at view 2,560 and sparse at 2,816. The radix top-k's `block_cols` and `blocks_per_row` step at R 1,600, 2,112,
+2,368 and 3,136 as min(⌈R/1,024⌉, 64) and ⌈R/(256·bpr)⌉·256 give. LA84's rule holds on every card of every run (no list
+change off an R or V step, no new field inside a list); 164 lists a card over eight runs
+([tables/census_r20_lists.tsv](tables/census_r20_lists.tsv)). The four replies are kept as checked ids
+([tables/census_r20_replies.json](tables/census_r20_replies.json)); r20b's could not be checked from its text (the model
+drew `/std` + `lib` where the tokenizer splits `/` + `stdlib`) and was read off the rows.
+
+**Not recorded:** CUB's single-tile limit (not reached: the 1-row path leaves CUB at R 4,096), `blocks_per_row` past 4
+in passes of 2+ tokens, views past 16,640.
