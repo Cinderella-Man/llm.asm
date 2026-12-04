@@ -107,3 +107,26 @@ model's load (201,185 ms) included.
   the hop compare, the unaligned copy's two halves) still went to the copy engine; the first, card 0's hop out after
   the first pass, waited for ever on a semaphore in fresh anonymous memory (the copy engine read the holder's old push
   buffer). Now all 15 copies go through `dma_any`, and the guard above stops any other.
+
+## After the switch (rig 2, 2026-12-04 10:49–10:55): the whole reply with no NVIDIA driver
+
+The same binary (md5 `03882a1effdda353d681c6402633238a`), the owner at the rig's console for the disk passphrase:
+- **Before the switch** (`handover15.sh`): the restart image loaded first; the reply test loaded the model and census
+  r15's starting state under the driver (the model on the nine cards in 200,763 ms) and held at its setup's end
+  (`state15.bin`: 2,404,224 bytes of `.data`/`.bss`, 2,933 mappings: 3 files, 36 of system memory, 2,866 of card
+  memory, 18 USERD pages); every card was in P0 at the switch, graphics 1,354 MHz (card 8: 1,898 MHz), memory
+  4,006 MHz; our module armed to hold the cards' PMUs in reset after the driver's shutdown; then the kexec into the
+  same kernel with NVIDIA's modules blocked (no `/dev/nvidia*` after it).
+- **After the switch** (`resume15.sh`, the owner had typed the passphrase): with no driver bound, each card's bus
+  mastering turned on and a flush page set (the first run of that path); all 2,866 card-memory mappings made again
+  through BAR1 with 2,866 of 2,866 fingerprints as the holder's; both channels of every card idle at the holder's put
+  counters; then the prompt's 16 passes and the reply's 23, every copy and hop by the CPU.
+- **Result: all 24 tokens Miner Llama's** ("The user wants a short Python function that adds two numbers. This is
+  simple. I'll provide a concise function and a"), exit 0; 31.3 s from the resumed process's start to its end (one
+  run, the CPU's copies and hops; not a speed measurement). Buffer compares skipped (no dumps after a resume): the
+  check is the reply.
+- Back to the driver: a reboot at the console, as after every switch.
+
+So the engine now answers on the nine cards after Linux has dropped NVIDIA's driver: the model and the starting state
+are loaded under the driver, and everything after the switch is the port's own code talking to the cards' registers
+and memory.

@@ -1415,3 +1415,12 @@ kernel's grid is min(R/16, 20), already 20 at R = 384.
 
 **Not recorded:** 1-token passes between views 1,536 and 4,352, 3-token passes at other views, 2-token passes past
 view 256 (their switch points follow from the same rules), pool rows past 1,088, views past 4,352.
+
+## 2026-12-04 10:49–10:55: the whole reply after the switch, no NVIDIA driver (LA79)
+
+The reply test held at its setup's end under the driver (model load 200,763 ms, every card in P0, memory 4,006 MHz),
+the kexec switched to the same kernel with NVIDIA's modules blocked, and after the owner typed the disk passphrase
+the same binary resumed from the cards alone: bus mastering and a flush page set by the port (no driver bound), 2,866
+of 2,866 card-memory mappings matched through BAR1, then 16 prompt passes and 23 reply passes with every copy and hop
+by the CPU. **All 24 tokens Miner Llama's**, exit 0, 31.3 s for the resumed process. [resume.md](resume.md), "After
+the switch".
