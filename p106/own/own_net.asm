@@ -17,7 +17,9 @@
 ;   - a line console on TCP port 8080 (upstream's TCP): the newest connection is the console (an older one is told and
 ;     closed); every line it sends is the program's stdin (the layer's read of fd 0), the program's stdout goes back to
 ;     it; a disconnect is not the end of input (the next connection carries on); a line holding only Ctrl-D (0x04) is;
-;   - without a program (own_load --net without --reply): own.bin's own echo on that console, each line sent back.
+;   - without a program (own_load --net without --reply): own.bin's own echo on that console, each line sent back;
+;   - for the chat (LA100, own_chat.asm): netc_ready (a line there yet, without waiting), the console's Ctrl-C (a line
+;     holding only 0x03: nt_n_intr) and its connection going away (nt_n_drop), counted for the layer.
 ; Everything is polled with interrupts off. Every wait has a timeout; failures are said on the screen.
 ; ============================================================================
 
@@ -1382,6 +1384,7 @@ nt_poll:
     call    tcp_flush_and_close
 .gone:
     mov     qword [rel nt_con], 0
+    inc     dword [rel nt_n_drop]               ; LA100: the chat takes it as Ctrl-C during a reply
     COLOR   C_DIM
     PS      "network: the console's connection closed (a new one carries on)"
     NL
@@ -1497,6 +1500,11 @@ netc_read:
     cmp     byte [rel nt_chip_up], 0
     je      .ret                                ; no chip: the end of input
 .have:
+    cmp     byte [rel nt_eof], 0                ; LA100: the end of input that netc_ready saw
+    je      .have1
+    mov     byte [rel nt_eof], 0
+    jmp     .eof
+.have1:
     mov     ecx, [rel nt_llen]
     sub     ecx, [rel nt_lpos]
     jbe     .wait
@@ -1514,8 +1522,8 @@ netc_read:
     jmp     .ret
 .wait:
     call    nt_poll
-    call    nt_line_take                        ; -> eax: 1 a line in nt_line, 2 the end of input, 0 none yet
-    cmp     eax, 1
+    call    nt_line_take                        ; -> eax: 1 a line in nt_line, 2 the end of input, 3 Ctrl-C alone
+    cmp     eax, 1                              ;   (dropped here: counted for the layer), 0 none yet
     je      .have
     cmp     eax, 2
     je      .eof
@@ -1557,8 +1565,64 @@ netc_read:
     pop     rbx
     ret
 
+; netc_ready() -> eax = 1: netc_read has a line to give at once, or the end of input (or no chip: the end at once);
+; 0: not yet. One look at the network (frames, the console's connection, the link); a Ctrl-C line is counted and
+; dropped (LA100: the chat's ppoll and its Ctrl-C between passes). Every register but rax kept.
+netc_ready:
+    push    rbx
+    push    rcx
+    push    rdx
+    push    rsi
+    push    rdi
+    push    rbp
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    push    r12
+    push    r13
+    push    r14
+    mov     byte [rel nt_used], 1
+    mov     eax, 1
+    cmp     byte [rel nt_chip_up], 0
+    je      .r
+    call    nt_poll                             ; first: frames, a dropped connection, a new one
+    mov     eax, 1
+    cmp     byte [rel nt_eof], 0
+    jne     .r
+    mov     ecx, [rel nt_llen]
+    cmp     ecx, [rel nt_lpos]
+    ja      .r
+    call    nt_line_take
+    cmp     eax, 1
+    je      .r
+    cmp     eax, 2
+    jne     .none
+    mov     byte [rel nt_eof], 1
+    mov     eax, 1
+    jmp     .r
+.none:
+    call    nt_link_watch
+    xor     eax, eax
+.r:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rbp
+    pop     rdi
+    pop     rsi
+    pop     rdx
+    pop     rcx
+    pop     rbx
+    ret
+
 ; nt_line_take() -> eax = 1: a line from the console's receive buffer is in nt_line (its "\r\n" made "\n"; shown on
-; the screen and kept for the end screen), 2: the end of input (Ctrl-D alone), 0: no whole line yet
+; the screen and kept for the end screen), 2: the end of input (Ctrl-D alone), 3: a line holding only Ctrl-C (0x03;
+; counted in nt_n_intr, not handed over: LA100), 0: no whole line yet
 nt_line_take:
     push    rbx
     push    r12
@@ -1650,6 +1714,19 @@ nt_line_take:
     mov     eax, 2
     jmp     .r
 .line:
+    cmp     ecx, 1                              ; LA100: Ctrl-C alone (nc: Ctrl-V Ctrl-C Enter)
+    jne     .line1
+    cmp     byte [rel nt_line], 3
+    jne     .line1
+    mov     dword [rel nt_llen], 0
+    inc     dword [rel nt_n_intr]
+    COLOR   C_DIM
+    PS      "network: ^C from the console"
+    NL
+    COLOR   C_TEXT
+    mov     eax, 3
+    jmp     .r
+.line1:
     inc     dword [rel nt_n_lines]
     mov     eax, [rel nt_llen]
     add     [rel nt_n_bytes], eax
@@ -1760,6 +1837,7 @@ netc_write:
     test    eax, eax
     jnz     .r
     mov     qword [rel nt_con], 0
+    inc     dword [rel nt_n_drop]
     COLOR   C_DIM
     PS      "network: the console's connection stopped answering"
     NL
@@ -2009,7 +2087,8 @@ net_main:
 
 s_nt_ping:          db "own.bin LA103 ping, 32 bytes...."
 s_nt_hello:         db "own.bin (QUEUES LA103): this connection is the program's console: each line you send is its stdin, "
-                    db "its output comes back here; a line holding only Ctrl-D (Ctrl-V Ctrl-D Enter in nc) ends its input", 10
+                    db "its output comes back here; a line holding only Ctrl-D (Ctrl-V Ctrl-D Enter in nc) ends its input; "
+                    db "the chat (LA100): Ctrl-C in nc, or a line holding only Ctrl-C (Ctrl-V Ctrl-C Enter), stops a reply", 10
 s_nt_hello_n        equ $ - s_nt_hello
 s_nt_hello_echo:    db "own.bin (QUEUES LA103): no Linux on this machine; every line you send comes back", 10
 s_nt_hello_echo_n   equ $ - s_nt_hello_echo
@@ -2118,6 +2197,9 @@ nt_con_port:        resd 1
 nt_llen:            resd 1
 nt_lpos:            resd 1
 nt_tail_n:          resd 1
+nt_n_intr:          resd 1                      ; LA100: Ctrl-C lines from the console
+nt_n_drop:          resd 1                      ; LA100: times the console's connection went away
+nt_eof:             resb 1                      ; LA100: netc_ready saw the end of input; netc_read says it
 nt_peer_mac:        resb 8
 nt_mode:            resb 1
 nt_serving:         resb 1

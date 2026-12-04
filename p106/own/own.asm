@@ -2724,6 +2724,7 @@ beep:                                           ; edx = PIT divisor, ecx = milli
 %include "own_disk.asm"                         ; LA91: the n-gram table read from the SSD
 %include "own_kbd.asm"                         ; the keyboard after the switch (LA93): stdin of the layer's program
 %include "own_net.asm"                         ; the network after the switch (LA103): an address, ping, a TCP console
+%include "own_chat.asm"                        ; the chat program's calls after the switch (LA100): its console, Ctrl-C
 
 ; ============================================================================
 s_pass:     db "PASS", 0
@@ -2855,5 +2856,6 @@ cap_buf:        resb CAP_SIZE
     DISK_BSS                                    ; LA91 (own_disk.asm)
 KBD_BSS                                         ; the keyboard's state and the USB controller's structures (LA93)
 NET_BSS                                         ; the network's state, its rings and TCP's buffers (LA103)
+CHAT_BSS                                        ; the chat's console and Ctrl-C (LA100)
 alignb 4096
 mem_end:

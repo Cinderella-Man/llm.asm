@@ -23,7 +23,9 @@
 # runs in the QEMU image (p106/docker/Dockerfile.qemu, the build image plus QEMU) and is skipped in the build image.
 # own_network (own.bin's network in QEMU on an e1000, p106/own/qemu_net_test.sh: QEMU's user network, and the echo
 # program through the layer) needs the same; own_network_tap (the DHCP decision against a router and a laptop on a tap)
-# also QEMU_TAP=1, for a container started with --cap-add NET_ADMIN --device /dev/net/tun.
+# also QEMU_TAP=1, for a container started with --cap-add NET_ADMIN --device /dev/net/tun. own_chat (LA100: the chat's
+# text code through own.bin's layer, hosted, its console a local TCP port) needs FLASHNEXT_VOCAB; own_chat_net (the same
+# through the network console in QEMU) also QEMU_SYSTEM.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -96,5 +98,7 @@ check own_build        ""                    p106/own/build.sh "$tmp/own"
 check own_keyboard     "QEMU_SYSTEM"         p106/own/qemu_kbd_test.sh "$tmp/own_kbd"
 check own_network      "QEMU_SYSTEM"         p106/own/qemu_net_test.sh "$tmp/own_net" slirp layer
 check own_network_tap  "QEMU_SYSTEM QEMU_TAP" p106/own/qemu_net_test.sh "$tmp/own_net_tap" router laptop
+check own_chat         "FLASHNEXT_VOCAB"     p106/own/chat_desk_test.sh "$tmp/own_chat" "${FLASHNEXT_VOCAB:-}"
+check own_chat_net     "QEMU_SYSTEM FLASHNEXT_VOCAB" env VOCAB="${FLASHNEXT_VOCAB:-}" p106/own/qemu_net_test.sh "$tmp/own_chat_net" chat chatint
 echo "== $pass passed${failed:+; FAILED:$failed}${skipped:+; skipped:$skipped} (logs: $tmp)"
 [ -z "$failed" ]

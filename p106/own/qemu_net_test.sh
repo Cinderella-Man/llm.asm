@@ -14,11 +14,20 @@
 #           OFFER shows up
 #   layer   the echo program of the keyboard bench (qemu_kbd_echo) run by the layer as the reply test is, its stdin and
 #           stdout the network console (own_load --reply ... --net), through QEMU's user network
+#   chat    (LA100; VOCAB=<a GGUF with Flash-Next's vocabulary>) the chat program's own text code with no card
+#           (conv_desk --dry: gp10x_chat_text.asm, gp10x_chat_conv.asm) through the layer: the vocabulary's header handed
+#           over as rows (the layer copies it into fresh memory at the program's mapping, as the first shard's after the
+#           switch), lines read as the chat reads them (ppoll, read) from the network console; p106/own/chat_client.py
+#           sends LA97's messages and compares everything the program wrote with its output under Linux
+#   chatint (LA100, with VOCAB) the chat's other terminal calls through the layer and the network console
+#           (qemu_chat_int: rt_sigaction, rt_sigprocmask, TCGETS, getrandom, dup, dup2; rt_sigpending and rt_sigtimedwait
+#           between the words of a slow reply): a reply cut by closing the connection and one by a line of Ctrl-C
 # Each run: the serial output, the peer's checks, a pcap of the tap (router, laptop), a screenshot of the end screen.
 set -eu
 OUT=${1:?out dir}
 shift
 RUNS=${*:-slirp router laptop layer}
+VOCAB=${VOCAB:-}
 mkdir -p "$OUT"
 p106/own/build.sh "$OUT" > "$OUT/build.txt" 2>&1 || { cat "$OUT/build.txt"; exit 1; }
 cat "$OUT/build.txt"
@@ -39,6 +48,14 @@ $L "$OUT/seg_slirp.segs" "$OUT/own.bin" --net > "$OUT/load_slirp.txt"
 $L "$OUT/seg_tap.segs" "$OUT/own.bin" --net --net-expect-peer > "$OUT/load_tap.txt"
 $L "$OUT/seg_layer.segs" "$OUT/own.bin" --reply "$OUT/qemu_kbd_echo" --state "$OUT/echo_state.bin" --net -- 0 > "$OUT/load_layer.txt"
 cat "$OUT/load_tap.txt"
+if [ -n "$VOCAB" ]; then                        # LA100: the chat's text code through the layer
+    PREP_ONLY=1 p106/own/chat_desk_test.sh "$OUT/desk" "$VOCAB"
+    D=$OUT/desk
+    $L "$OUT/seg_chat.segs" "$OUT/own.bin" --reply "$D/conv_desk" --state "$D/desk_state.bin" --rows "$D/rows.txt" \
+        --file "$D/replies.bin" --net -- "$VOCAB" --dry "$D/replies.bin" > "$OUT/load_chat.txt"
+    $L "$OUT/seg_chatint.segs" "$OUT/own.bin" --reply "$D/qemu_chat_int" --state "$D/int_state.bin" --net -- 10 \
+        > "$OUT/load_chatint.txt"
+fi
 topng() {
     python3 - "$1" "$2" <<'EOF'
 import struct, sys, zlib
@@ -73,7 +90,15 @@ run() {                                         # name, segments, peer mode, pee
     shift 4
     rm -f "$OUT/$name".* "$OUT/$mode.ready"
     : > "$OUT/$name.serial"
-    python3 -u p106/own/net_peer.py "$mode" "$OUT" $parg > "$OUT/$name.peer" 2>&1 &
+    if [ "$mode" = chat ]; then                 # LA100: chat_client.py against the program's output under Linux
+        python3 -u p106/own/chat_client.py 127.0.0.1 $parg "$OUT/desk/script.txt" "$OUT/$name.transcript" --wait 120 \
+            --batch "$OUT/desk/expected.txt" > "$OUT/$name.peer" 2>&1 &
+    elif [ "$mode" = chatint ]; then
+        python3 -u p106/own/chat_client.py 127.0.0.1 $parg "$OUT/desk/int_script.txt" "$OUT/$name.transcript" \
+            --wait 120 > "$OUT/$name.peer" 2>&1 &
+    else
+        python3 -u p106/own/net_peer.py "$mode" "$OUT" $parg > "$OUT/$name.peer" 2>&1 &
+    fi
     local peer=$!
     if [ "$mode" = router ] || [ "$mode" = laptop ]; then
         for i in $(seq 1 100); do [ -f "$OUT/$mode.ready" ] && break; sleep 0.1; done
@@ -93,8 +118,12 @@ run() {                                         # name, segments, peer mode, pee
     grep -E "^check_exception|^ *[0-9]+: v=|Triple fault|CPU Reset" "$OUT/$name.qemu.log" | head -20 || true
     local v p
     v=$(tr -d '\r' < "$OUT/$name.serial" | grep -E "^(PASS|FAIL|FAULT)" | tail -n 1 || true)
-    p=$(grep -E "^\[.*\] peer: " "$OUT/$name.peer" | sed 's/.*peer: //' | cut -d' ' -f1 || true)
+    p=$(grep -E "^\[.*\] (peer|client): " "$OUT/$name.peer" | sed -E 's/.*(peer|client): //' | cut -d' ' -f1 || true)
     echo "== $name: own.bin ${v:-no verdict}, the peer ${p:-no verdict}"
+    if [ "$name" = chatint ] && [ "$p" = PASS ]; then  # the calls at the start (before any connection: on the screen)
+        tr -d '\r' < "$OUT/$name.serial" | grep -aqF "rt_sigaction 0, rt_sigprocmask 0, TCGETS -25, getrandom 8 (two draws differ: 1), dup 3, dup2 1, close 0" || p=FAIL
+        echo "== chatint: the calls at the start: $p"
+    fi
     echo "$name own.bin=${v:-none} peer=${p:-none}" >> "$OUT/summary.txt"
 }
 : > "$OUT/summary.txt"
@@ -106,6 +135,8 @@ for r in $RUNS; do
         router) run router "$OUT/seg_tap.segs" router "" $TAPNET ;;
         laptop) run laptop "$OUT/seg_tap.segs" laptop "" $TAPNET ;;
         layer)  run layer "$OUT/seg_layer.segs" layer 18080 $USERNET ;;
+        chat)   run chat "$OUT/seg_chat.segs" chat 18080 $USERNET ;;
+        chatint) run chatint "$OUT/seg_chatint.segs" chatint 18080 $USERNET ;;
         *) echo "unknown run $r"; exit 2 ;;
     esac
 done

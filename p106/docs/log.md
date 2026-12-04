@@ -1894,3 +1894,36 @@ pieces, two in one segment, a reconnect, a takeover, 12 s idle, Ctrl-D).
 real RTL8168E-VL (XID 2c9; its PHY found powered down, reset and on), 1000 Mbit/s full duplex, a DHCP lease from the
 home router in 3.8 s, the gateway 3 of 3 echo replies; a computer on the same network: ping 3 of 3 and every console
 check: **PASS**. The switch with the owner's laptop on a cable is next.
+
+## 2026-12-04 17:10–18:20: the chat in our own program, built and tested up to the switch (LA100)
+
+**What:** after the switch `own.bin` runs the chat program itself ([own_program.md](own_program.md), "LA100: the
+chat"): `gp10x_chat --resume <state> <first shard> --chat`, unchanged (LA97's loop, LA99's speed, LA95's lists, LA86's
+start state), resumed from its holder's state through the layer, its stdin and stdout the network console (LA103),
+the n-gram table read from the SSD by own.bin's driver (LA91), the first shard's header (the vocabulary, merges and
+template, 10,967,904 bytes) and all 248,320 rows of `token_embd` (273,152,000 bytes) handed over in RAM, each card's
+temperature watched. New in the layer (`own/own_chat.asm`): `ppoll`/`poll` on the console, Ctrl-C as `rt_sigpending`'s
+answer (the console's connection going away during a reply, which is Ctrl-C in `nc`, or a line holding only Ctrl-C),
+`rt_sigtimedwait`, `getrandom` (RDRAND), `dup`/`dup2`, the header copied into the program's mapping of the shard, the
+preflight stopping at the chat's "resumed" line (the resumed chat starts LA99's keep-alive block on every card before its
+prompt). Hosted (`own/own_chat_load.c`): `--con-port` (the console on 127.0.0.1), `--host-file` (the table through
+Linux). The loader puts own.bin above the program's image when that reaches past 64 MiB (the chat's: 70 MB).
+
+**Test, at the desk** (hosted, no card; `own/chat_desk_test.sh`): the chat's text code (`conv_desk --dry`) through the
+layer with its console on a TCP port: LA97's messages, 2,292 bytes of output byte for byte as under Linux; a stand-in
+for the chat's other calls (`own/qemu_chat_int.asm`): `getrandom`, `dup`, `dup2`, `TCGETS`, a reply stopped by a dropped
+connection and one by a `^C` line. **PASS.**
+
+**Test, QEMU** (`own/qemu_net_test.sh`'s new `chat` and `chatint` runs, an e1000): the same through own.bin's network
+console: the text code's output byte for byte as under Linux; the stand-in's reply stopped by a dropped connection and
+by a `^C` line. **PASS** (both). The other own.bin benches (LA103's network runs, LA93's keyboard, LA90's, LA91's disk) pass with
+the new image.
+
+**Test, rig 2 under the driver** (the switch script's dry run; hosted, the console on 127.0.0.1, the table through
+Linux): the holder held, the preflight remade 3,642 of 3,642 card mappings and stopped before the cards, the image with
+the chat and the network loaded (own.bin at 0x4400000, the blob 339,681,280 bytes, 3,618 MiB of RAM left for the
+program) and unloaded; **the hosted chat, seed 42: turn 1 59 of 59, turn 2 53 of 53, turn 3 67 of 67 reply ids Miner
+Llama's** (LA97's three-turn reference), the kept and fed tokens as the server's, 412 to 413 ms a token (every copy
+through the CPU after a resume: QUEUES LA81); a fourth turn stopped by closing the connection, a new connection got the
+prompt, `/quit`: exit 0, **PASS** (100.5 s). A second dry run with the final image and no seed (each turn's seed from `getrandom`): three turns, the second stopped by a `^C` line, `/quit`: PASS. The switch, with the owner at the console for the disk's
+passphrase and at `nc`, is next.

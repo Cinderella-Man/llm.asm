@@ -40,6 +40,9 @@
 //                     disks only); --disk-draft <file> ("context" and "feed" token lines: the next token's rows asked
 //                     for ahead); --disk-dev <path> (hosted: the raw sectors from this device or image, read only);
 //                     --disk-flags <n> (tests). p106/own/own_disk_load.c, p106/docs/own_disk.md
+//   --con-port <p>    LA100, hosted: the program's stdin and stdout on TCP port <p> of 127.0.0.1 (as --net's console
+//                     after the switch); --host-file <path>: that file read through Linux when the program reads it
+//                     (the n-gram table, which own.bin reads from the SSD after the switch). p106/own/own_chat_load.c
 //   --net             LA103: the network after the switch (an address by DHCP, or served on a cable with no DHCP
 //                     server; ping; a TCP console on port 8080): with --reply the program's stdin and stdout, without
 //                     it own.bin's own echo (no card touched); --net-secs <s> (the echo's time), --net-wait <s> (for a
@@ -456,7 +459,7 @@ static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
         r->kind = f->kind ? f->kind : FK_ROWS;
         r->fsize = f->fsize;
         size_t data_at = off;
-        memcpy(b + off, f->data, f->dlen);
+        if (f->dlen) memcpy(b + off, f->data, f->dlen);
         off += (f->dlen + 7) & ~(size_t) 7;
         if (r->kind == FK_ROWS || r->kind == FK_DISK) {
             r->n_range = f->nrg;
@@ -481,6 +484,7 @@ static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
 
 #include "own_disk_load.c"                // LA91: --disk, the key, the hosted raw reader
 #include "own_net_load.c"                 // LA103: --net, the hosted chip through VFIO
+#include "own_chat_load.c"                // LA100: the hosted chat's console on a local TCP port, files read through Linux
 
 // the program's image: its PT_LOAD segments laid out from the lowest address (page-aligned)
 struct elf_img { uint8_t * img; uint64_t lo, hi, entry, filesz; };
@@ -634,6 +638,8 @@ static void usage(void) {
                     "       own_load [options] <own.bin> [--exec | --hosted --net-dev <bdf> | --qemu <MiB> --save-segs <file>] --net\n"
                     "                [--net-secs <s>] [--net-wait <s>] [--net-pings <n>] [--net-no-serve] [--net-expect-peer]\n"
                     "                (also with --reply: the program's stdin and stdout on TCP port 8080)\n"
+                    "       own_load [options] <own.bin> --hosted --reply ... [--con-port <port>] [--host-file <path>]...\n"
+                    "                -- <the program's arguments>   (LA100: the console on 127.0.0.1, files read through Linux)\n"
                     "       own_load --unload\n");
 }
 
@@ -655,6 +661,7 @@ int main(int argc, char ** argv) {
             break;
         } else if (disk_opt(argc, argv, &a)) {      // LA91
         } else if (net_opt(argc, argv, &a)) {       // LA103
+        } else if (chat_opt(argc, argv, &a)) {      // LA100
         } else if (!strcmp(s, "--reply") && a + 1 < argc) reply_path = argv[++a];
         else if (!strcmp(s, "--state") && a + 1 < argc) state_path = argv[++a];
         else if (!strcmp(s, "--rows") && a + 1 < argc) rows_path = argv[++a];
@@ -715,6 +722,10 @@ int main(int argc, char ** argv) {
     }
     if ((net_dev && (!hosted || !net_on)) || (hosted && net_on && !net_dev)) {
         fprintf(stderr, "--net-dev <bdf> is the chip of a hosted --net run, and a hosted --net run needs it\n");
+        return 2;
+    }
+    if ((con_port || n_host_file) && (!hosted || !reply_path || net_on)) {
+        fprintf(stderr, "--con-port and --host-file are for the hosted reply mode without --net\n");
         return 2;
     }
     if (disk_no_cards && !hosted) {
@@ -1103,11 +1114,16 @@ cards_done:
         if (rows_path) blob_add_rows(rows_path);
         if (vocab_path) blob_add_vocab(vocab_path);
         disk_load(qemu_mb != 0);                     // LA91
+        chat_blob();                                 // LA100: --host-file
         char ** pa = calloc((size_t) prog_argc + 2, sizeof(char *));
         const char * base = strrchr(reply_path, '/');
         pa[0] = (char *) (base ? base + 1 : reply_path);
         for (int i = 0; i < prog_argc; i++) pa[i + 1] = prog_argv[i];
         blobm = blob_make(prog_argc + 1, pa, &blobn);
+        for (int i = 0; i < nbfile; i++) {           // LA100: the blob holds them now (shard 1's rows: 273 MB)
+            free(bfiles[i].data);
+            bfiles[i].data = NULL;
+        }
         printf("blob: %d files, %zu bytes; the program's arguments:", nbfile, blobn);
         for (int i = 0; i <= prog_argc; i++) printf(" %s", pa[i]);
         printf("\n");
@@ -1115,6 +1131,10 @@ cards_done:
         pb->elf_hi = elf.hi;
         pb->elf_entry = elf.entry;
         pb->blob_size = blobn;
+        if (!dest_set && dest < ((elf.hi + 0x1fffff) & ~0x1fffffull)) {
+            dest = (elf.hi + 0x1fffff) & ~0x1fffffull;     // LA100: the chat's image (70 MB) reaches past 64 MiB
+            printf("own.bin goes at %#llx, above the program's image\n", (unsigned long long) dest);
+        }
         if (!hosted) {
             // after the switch: the image at its own address, own.bin at dest, the blob after it; the rest is the
             // program's RAM (2 MiB-aligned, from 16 MiB up)
@@ -1218,6 +1238,7 @@ cards_done:
             hcb.exit = hc_exit;
             hcb.selector = &sud_selector;
             hcb.file_out = hc_file_out;
+            if (!chat_hosted(&hcb)) return 1;        // LA100: --con-port, --host-file
             pb->hcb = (uint64_t) (uintptr_t) &hcb;
             h_pb = pb;
             h_cards = cards;

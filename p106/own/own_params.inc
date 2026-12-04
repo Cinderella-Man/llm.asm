@@ -103,6 +103,16 @@
 %define HCB_EXIT        0x18                    ; (code): does not return
 %define HCB_SELECTOR    0x20                    ; u64: the address of the system call dispatch selector byte
 %define HCB_FILE_OUT    0x28                    ; (path, data, bytes): a file the program wrote (may be 0)
+%define HCB_CON         0x30                    ; LA100: (op, buffer, bytes) -> see HCON_*: the program's console on a
+                                                ; local TCP port of the hosted run (own_load --con-port; 0: none)
+%define HCB_PREAD       0x38                    ; LA100: (file record, buffer, bytes, offset) -> bytes, or -errno: an
+                                                ; FK_HOST file read through Linux (hosted only; 0: none)
+%define HCON_POLL       0                       ; (buffer, bytes) -> without waiting: > 0 a whole line copied (with its
+                                                ; newline; a longer one in parts), 0 none yet, -1 the end of input (a
+                                                ; line holding only Ctrl-D), -2 a line holding only Ctrl-C (0x03)
+%define HCON_WRITE      1                       ; (data, bytes): the program's output to the console
+%define HCON_DROPS      2                       ; -> how many times the console's connection went away so far
+%define HCON_WAIT       3                       ; (0, milliseconds): wait that long at most for the console to stir
 
 ; ---- one card's record (at PB_CARD + k * PC_SIZE)
 %define PC_BDF          0x000                   ; u32 bus << 8 | dev << 3 | fn
@@ -159,4 +169,6 @@
 %define FK_DATA         1                       ; the whole file
 %define FK_ROWS         2                       ; parts of it: ranges (u64 file offset, u64 bytes, u64 offset in the blob)
 %define RG_SIZE         24
+%define FK_HOST         4                       ; LA100, hosted only: a file Linux reads for the layer (HCB_PREAD); after
+                                                ; the switch the same path is an FK_DISK file (the table on the SSD)
 %define BLOB_VOCAB      "/own/vocab"            ; the model's token texts (u32 n, u32 ends[n], bytes), for the screen

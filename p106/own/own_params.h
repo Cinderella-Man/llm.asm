@@ -83,7 +83,13 @@ struct own_hcb {                    // the loader's callbacks for a hosted reply
     void (*exit)(uint64_t code);
     volatile char * selector;
     void (*file_out)(const char * path, const void * data, uint64_t len);
+    int64_t (*con)(uint64_t op, void * buf, uint64_t len);       // LA100: the hosted console (HCON_*), or 0
+    int64_t (*pread)(const void * file, void * buf, uint64_t len, uint64_t off);   // LA100: FK_HOST reads, or 0
 };
+#define HCON_POLL 0u
+#define HCON_WRITE 1u
+#define HCON_DROPS 2u
+#define HCON_WAIT 3u
 
 // the files handed over (own_params.inc, BL_* and FR_*)
 struct own_blob {
@@ -103,6 +109,7 @@ struct own_file {
 struct own_range { uint64_t off, len, at; };
 #define FK_DATA 1u
 #define FK_ROWS 2u
+#define FK_HOST 4u                  // LA100, hosted only: read through Linux (own_hcb.pread)
 
 static_assert(offsetof(struct own_header, pb_off) == 0x10, "IH_PB_OFF");
 static_assert(offsetof(struct own_header, file_size) == 0x20, "IH_FILE_SIZE");
@@ -143,6 +150,8 @@ static_assert(offsetof(struct own_params, net_pings) == 0x6464, "PB_NET_PINGS");
 static_assert(sizeof(struct own_params) == 0x6500, "PB_SIZE");
 static_assert(offsetof(struct own_hcb, selector) == 0x20, "HCB_SELECTOR");
 static_assert(offsetof(struct own_hcb, file_out) == 0x28, "HCB_FILE_OUT");
+static_assert(offsetof(struct own_hcb, con) == 0x30, "HCB_CON");
+static_assert(offsetof(struct own_hcb, pread) == 0x38, "HCB_PREAD");
 static_assert(offsetof(struct own_blob, argv) == 0x20, "BL_ARGV");
 static_assert(sizeof(struct own_blob) == 0x40, "BL_SIZE");
 static_assert(offsetof(struct own_file, kind) == 0x100, "FR_KIND");

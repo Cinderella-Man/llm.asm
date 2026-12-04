@@ -102,8 +102,12 @@ Each received line is shown on the rig's screen after `net> ` and kept for the e
 console is told and closed. With `--net` and no program, own.bin answers each line itself (`echo: <line>`, prompt
 `own> `): the first test, no card touched.
 
-For the chat (LA100) nothing more is needed: `own_load --reply <the chat program> ... --net` makes its stdin and stdout
-this console.
+For the chat (LA100, [own_program.md](own_program.md) "LA100: the chat"): `own_load --reply gp10x_chat ... --net` makes
+its stdin and stdout this console; the chat waits for a line with `ppoll`, which the layer answers from `netc_ready` (a
+whole line there yet, without waiting). A console has no Ctrl-C key, so for the chat a line holding only Ctrl-C (byte
+3; in `nc`: Ctrl-V Ctrl-C Enter) and the console's connection going away during a reply (Ctrl-C in `nc` ends `nc`) are
+its Ctrl-C (counted here as `nt_n_intr` and `nt_n_drop`; the layer decides); while the program waits for a line both
+are nothing. The greeting says so.
 
 ## The laptop's side (Ubuntu with NetworkManager, nothing installed)
 

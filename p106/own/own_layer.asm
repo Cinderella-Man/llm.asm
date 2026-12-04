@@ -411,6 +411,24 @@ layer_dispatch:
     je      .openat
     cmp     rax, 221                            ; LA91: posix_fadvise (WILLNEED asks the disk ahead)
     je      .fadvise
+    cmp     rax, 271                            ; LA100: the chat (own_chat.asm): ppoll, poll, the signals it takes
+    je      .ppoll                              ; for Ctrl-C, getrandom, dup, dup2
+    cmp     rax, 7
+    je      .poll
+    cmp     rax, 13
+    je      .sigaction
+    cmp     rax, 14
+    je      .sigprocmask
+    cmp     rax, 127
+    je      .sigpending
+    cmp     rax, 128
+    je      .sigtimedwait
+    cmp     rax, 318
+    je      .getrandom
+    cmp     rax, 32
+    je      .dup
+    cmp     rax, 33
+    je      .dup2
     ; not served: said (the first 16), -ENOSYS
     inc     dword [rel n_unserved]
     cmp     dword [rel n_unserved], 16
@@ -446,6 +464,53 @@ layer_dispatch:
     mov     rdx, [rbx + 24]
     mov     ecx, [rbx + 32]
     call    disk_fadvise
+    jmp     .ret
+.ppoll:
+    mov     rdi, [rbx + 8]
+    mov     esi, [rbx + 16]
+    mov     rdx, [rbx + 24]
+    call    sys_ppoll
+    jmp     .ret
+.poll:
+    mov     rdi, [rbx + 8]
+    mov     esi, [rbx + 16]
+    mov     edx, [rbx + 24]
+    call    sys_poll_ms
+    jmp     .ret
+.sigaction:
+    mov     edi, [rbx + 8]
+    mov     rsi, [rbx + 16]
+    mov     rdx, [rbx + 24]
+    call    sys_sigaction
+    jmp     .ret
+.sigprocmask:
+    mov     edi, [rbx + 8]
+    mov     rsi, [rbx + 16]
+    mov     rdx, [rbx + 24]
+    call    sys_sigprocmask
+    jmp     .ret
+.sigpending:
+    mov     rdi, [rbx + 8]
+    call    sys_sigpending
+    jmp     .ret
+.sigtimedwait:
+    mov     rdi, [rbx + 8]
+    mov     rsi, [rbx + 16]
+    call    sys_sigtimedwait
+    jmp     .ret
+.getrandom:
+    mov     rdi, [rbx + 8]
+    mov     rsi, [rbx + 16]
+    call    sys_getrandom
+    jmp     .ret
+.dup:
+    mov     edi, [rbx + 8]
+    call    sys_dup
+    jmp     .ret
+.dup2:
+    mov     edi, [rbx + 8]
+    mov     esi, [rbx + 16]
+    call    sys_dup2
     jmp     .ret
 .pread:
     mov     edi, [rbx + 8]
@@ -974,6 +1039,7 @@ sys_read_at:
     jnz     .eof
     test    r14, r14
     jns     .eof
+    call    cn_preflight                        ; LA100: the preflight stops at the first wait for a line
     test    dword [r15 + PB_FLAGS], OWN_F_NET   ; LA103: or a line from the network console (also hosted)
     jz      .kbd
     mov     rsi, r12
@@ -982,7 +1048,15 @@ sys_read_at:
     jmp     .ret
 .kbd:
     cmp     byte [rel g_hosted], 0
-    jne     .eof
+    je      .kbd1
+    mov     rax, [r15 + PB_HCB]                 ; LA100: hosted, a line from the loader's TCP port
+    cmp     qword [rax + HCB_CON], 0
+    je      .eof
+    mov     rsi, r12
+    mov     rdx, r13
+    call    cn_hread
+    jmp     .ret
+.kbd1:
     mov     rsi, r12
     mov     rdx, r13
     call    kbd_read
@@ -1042,6 +1116,15 @@ file_read:
     call    disk_file_read
     jmp     .r
 .rows2:
+    cmp     dword [rbx + FR_KIND], FK_HOST      ; LA100, hosted: read through Linux (the table's file)
+    jne     .rows3
+    mov     rsi, rbx
+    mov     rdi, r12
+    mov     rdx, r13
+    mov     rcx, r14
+    call    host_pread
+    jmp     .r
+.rows3:
     cmp     dword [rbx + FR_KIND], FK_ROWS
     jne     .eio
     mov     ecx, [rbx + FR_NRANGE]
@@ -1140,16 +1223,28 @@ sys_write:
     je      .ebadf
     test    dword [r15 + PB_FLAGS], OWN_F_PREFLIGHT
     jz      .show
+    cmp     r13, 19                             ; LA100: the chat's "gp10x_chat: resumed": its resume and its
+    jb      .pf_pass                            ; vocabulary done; next it starts every card's keep-alive block
+    mov     rax, 'gp10x_ch'
+    cmp     [r12], rax
+    jne     .pf_pass
+    mov     rax, 'at: resu'
+    cmp     [r12 + 8], rax
+    jne     .pf_pass
+    cmp     word [r12 + 16], 'me'
+    je      .pf_stop
+.pf_pass:
     cmp     r13, 5                              ; the preflight: the program's first "pass " is its first step on the
     jb      .show                               ; cards; its resume is done, nothing has been sent: stop here
     cmp     dword [r12], 'pass'
     jne     .show
     cmp     byte [r12 + 4], ' '
     jne     .show
+.pf_stop:
     mov     byte [rel preflight_stop], 1
     COLOR   C_OK
-    PS      "layer: preflight: the program's resume is done and its first pass is next: stopped here, nothing sent to "
-    PS      "the cards"
+    PS      "layer: preflight: the program's resume is done and its first step on the cards is next: stopped here, "
+    PS      "nothing sent to the cards"
     NL
     COLOR   C_TEXT
     xor     edi, edi
@@ -1159,10 +1254,21 @@ sys_write:
     mov     rcx, r13
     call    con_out
     test    dword [r15 + PB_FLAGS], OWN_F_NET   ; LA103: and to the network console
-    jz      .shown
+    jz      .hcon
     mov     rsi, r12
     mov     rcx, r13
     call    netc_write
+    jmp     .shown
+.hcon:
+    cmp     byte [rel g_hosted], 0              ; LA100: hosted, to the loader's TCP port
+    je      .shown
+    mov     rax, [r15 + PB_HCB]
+    cmp     qword [rax + HCB_CON], 0
+    je      .shown
+    mov     edi, HCON_WRITE
+    mov     rsi, r12
+    mov     rdx, r13
+    call    hc_call
 .shown:
     mov     rax, r13
     jmp     .ret
@@ -1389,6 +1495,8 @@ sys_mmap:
     mov     rbx, [rbx + FD_FILE]
     cmp     dword [rbx + FR_KIND], FK_DISK      ; LA91: read from the disk by pread: absent too
     je      .absent
+    cmp     dword [rbx + FR_KIND], FK_HOST      ; LA100: read through Linux by pread: absent too
+    je      .absent
     cmp     dword [rbx + FR_KIND], FK_ROWS
     jne     .data
 .absent:
@@ -1408,6 +1516,9 @@ sys_mmap:
     PS      " MiB): the program reads its rows by pread"
     NL
     COLOR   C_TEXT
+    call    chat_map_head                       ; LA100: the header handed over (the first shard's) copied there
+    test    rax, rax
+    jnz     .enomem
     mov     rax, r12
     jmp     .ret
 .data:
@@ -1977,10 +2088,19 @@ reply_finish:
 .noclear:
     COLOR   C_HEAD
     NL
+    cmp     byte [rel cn_used], 0               ; LA100: the chat
+    je      .hd_reply
+    PS      "llm.asm P106: the chat in our own program (QUEUES LA100). No Linux, no NVIDIA driver."
+    NL
+    COLOR   C_DIM
+    PS      "The program resumed from its holder's state, handed over in memory; it exited with code "
+    jmp     .hd_done
+.hd_reply:
     PS      "llm.asm P106: Miner Llama's reply in our own program (QUEUES LA90 step 2). No Linux, no NVIDIA driver."
     NL
     COLOR   C_DIM
     PS      "The reply test resumed from its holder's state, handed over in memory; it exited with code "
+.hd_done:
     PDECD   [rel exit_code]
     PS      " after "
     mov     rax, [rel t_ran]
@@ -2026,6 +2146,9 @@ reply_finish:
     call    show_lines
     call    kbd_end_screen                      ; LA93: -1, or the verdict of a program that read the keyboard (its exit
     test    eax, eax                            ; code and its typed lines), which then has no reply to compare
+    jns     .kv
+    call    chat_end_screen                     ; LA100: the chat's console (hosted: the loader's TCP port)
+    test    eax, eax
     jns     .kv
     call    netc_end_screen                     ; LA103: the same for a program that read the network console
 .kv:
@@ -2510,4 +2633,5 @@ s_rport_pre:    db "reply, the port's tokens:", 0
 s_rml_pre:      db "reply, Miner Llama's:", 0
 keep_prefixes:  db "resume: mappings", 0, "resume: failed", 0, "resume: card 8", 0, "resume: mapping ", 0, "reply,", 0, "reply:", 0
                 db "the reply", 0, "pass replay failed", 0, "dma_any", 0, "layer:", 0, "prompt:", 0, "start state", 0
-                db "hold:", 0, 0
+                db "hold:", 0, "gp10x_chat: turn", 0, "gp10x_chat: stopped", 0, "gp10x_chat: the chat", 0
+                db "gp10x_chat: resumed", 0, 0
