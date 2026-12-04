@@ -257,7 +257,8 @@ lists, one pass long and then the rest; nothing else in any list moves with the 
   `range_mask_kernel` `n` = R, `nb1`, grid (⌈R/256⌉, n, 1); `k_argsort_f32_i32` block the power of two ≥ R (at least
   64), shared memory 4 × block, `ncols` = R, `ncols_pad`; `top_k_mask_kernel` `n_top`, `n_pick`, `sk1-3`, `ss1-3`;
   in 1-token passes `flash_attn_ext_sparse_pascal` grid (R/16, 2, 1) and `a.n_kv_max` = 4R+3, as
-  `flash_attn_mask_to_sparse_indices`' `n_kv_max`.
+  `flash_attn_mask_to_sparse_indices`' `n_kv_max`. (LA88: the grid is min(R/16, 20), already 20 at R = 384 in r18a,
+  and `n_kv_max` = 4·min(R, 512)+3; the next section.)
 - With V (the cache's side): the half fill's grid (V/256) and `k` = V; `top_k_mask_kernel` `n_kv` = V, `sm1-3`,
   `sd1-3`; in passes of 2 to 4 tokens `flash_attn_tile` `ne11` = V, `nb31-33`; in 1-token passes
   `flash_attn_mask_to_sparse_indices` `ne30`, `s31`, `s33` and `flash_attn_ext_sparse_pascal` `a.m_nb1`, `a.m_nb3`.
@@ -273,4 +274,68 @@ count, the positions and the cache's fill are not in the parameter blocks otherw
 
 **Not recorded:** a cache view of 3,840 cells and more, where the preset moves passes of up to 4 tokens to the sparse
 kernel too (`GGML_CUDA_FATTN_SPARSE_PASCAL_MIN_RATIO` 0.45); pool rows over 384 and views over 1,536 (expected to
-follow the same rules, not seen).
+follow the same rules, not seen). Recorded since by census r19 (LA88), the next section.
+
+## Past a cache view of 3,840 cells (2026-12-04, rig 1, LA88)
+
+**Why:** LA84's censuses reached position 1,318 (pool rows to 384, views to 1,536). From a cache view of 3,840 cells
+the preset (`GGML_CUDA_FATTN_SPARSE_PASCAL_MIN_RATIO` 0.45) moves 4-token passes to the sparse attention kernel, so a
+chat whose prompt or history passes about 3,600 tokens runs lists nobody had recorded.
+
+**How:** census r19 with r18a's settings exactly (no MTP draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0`, the
+request's seed 42, graphs off, every launch's parameter block, allocation and upload, no snapshot windows), a longer
+coding request (a log-structured key-value store: three files, its command-line tool and tests, eight reported
+problems) whose templated prompt is 4,211 = 4·1052+3 tokens (counted beforehand with `tok_oracle`, which gives r18a's
+999 ids exactly), 64 tokens generated. 1,118 passes (2 warm-up, 1,052×4 + 1×3 prompt, 63 reply), 2,865,826 launches;
+the request took 72.5 s with the logger (prompt 67.85 s, reply 4.69 s). The reply is the 64 tokens of reasoning the
+limit allowed, kept as checked token ids ([tables/census_r19_reply.json](tables/census_r19_reply.json): the count the
+server's, 48 of the 63 fed reply tokens with a row seen earlier, every row consistent). New tools:
+`census_upload_select.py` (which upload files a copy needs: card 0's positions and token rows of every pass, and every
+upload of the passes asked for and of those where the 4-token attention changes), `census_rule_check.py` (the rule
+below checked per card, the fields that change inside a list against r18's, the new kernels' parameters decoded) and
+`census_list_diff.py` (two passes' lists, kernel by kernel).
+
+**The switch:** pass 898, position 3,584, on every card: the pass where the cache view steps to 3,840 cells, so it is
+one of LA84's cache-view steps. `flash_attn_tile` (grid 1,5,6) and `flash_attn_combine_results` (grid 4,24,1) give way
+to `flash_attn_mask_to_sparse_indices` (grid n,1,1; `ne30` = `s31` = V, `s33` = nV, `n_queries` = n, `n_kv_max` 2,051)
+and `flash_attn_ext_sparse_pascal` (grid 5,2,4, block 32,3,1; `n_q` 4, `n_kv_max` 2,051, `m_nb1` = V, `m_nb3` = 4V);
+the launch count stays (card 0: 339). The engine's rule (`fasp_rule_takes`): a call of at most 8 query tokens takes the
+sparse kernel once V ≥ 0.45 · n · `n_kv_max`, where `n_kv_max` = 4·min(R, 512)+3 (the indexer keeps 512 pools of 4
+cells: 4R+3 seen to R = 384, 2,051 from R = 960 on). For n = 4 past R = 512 that is V ≥ 3,692, so the first view is
+3,840; a 1-token pass always qualifies. The 3-token last prompt pass at 4,208 (view 4,352) is sparse too (grid 7,2,3);
+2- and 3-token tails at other views follow the same inequality (not recorded). The kernel's splits are grid x =
+min(⌊`n_kv_max`/64⌋, ⌈40/2n⌉) (`fasp_pick_splits`, NSM 10, two KV heads): 5 for 4 tokens, 7 for 3, 20 for 1, so past
+R = 512 nothing in the sparse kernel moves with R, and the 1-token grid is R/16 only up to R = 320.
+
+**A new change at 1,024 pool rows:** at pass 1025 (position 4,092, the pool-row step from 1,024 to 1,088 rows) every
+QSA layer's top-k over the pools leaves the bitonic `k_argsort_f32_i32` (grid n, block 1,024, shared memory 4,096) for
+the radix top-k: `top_k_radix_init` (grid 1; `nrows` = n, `k` = 512), four rounds of `top_k_radix_histogram` (grid
+2n; `ncols` = R, `block_cols` 768, `blocks_per_row` 2, `shift` 24, 16, 8, 0) and `top_k_radix_select` (grid n), then
+`top_k_radix_gather` (grid 2n): 9 launches more per QSA layer (card 0: 339 → 348; cards 1, 3 and 6 hold two of the 12
+QSA layers: +18). The 1-token reply passes (R 1,088) take CUB's argsort instead (`init_indices` grid 5,
+`init_offsets`, `DeviceRadixSortSingleTileKernel`): 2 launches more per layer (card 0: 346 → 348). The engine's choice
+(`top_k_pick`): bitonic while R ≤ 1,024 for 2 to 5 rows (R ≤ 512 for 1 row); past that the radix top-k for 2 or more
+rows, and for 1 row CUB's argsort up to R = 4,096, the radix top-k beyond. The radix kernels' `blocks_per_row` =
+min(⌈R/1,024⌉, 64) and `block_cols` = ⌈R/(256·`blocks_per_row`)⌉·256 move only with R. Not recorded: 1-token passes
+at R 576 to 1,024 (CUB's argsort by the source), the radix top-k past R = 1,088, views past 4,352.
+
+**LA84's rule past 1,536 cells: it holds.** On every card the 4-token prompt list changes 32 times between positions 4
+and 4,204, every time at a pool-row step (the pass at 252 mod 256) or a cache-view step (the pass at 0 mod 256), never
+elsewhere. The switch and the radix top-k arrive on such steps (the switch on a view step, the radix on a row step),
+so a step can bring other kernels, not only other sizes. Inside a list nothing new changes: r19's fields that change
+within a list are among r18's (the rotating input copies, the hop's sequence number, `topk_moe_config`'s padding). r19's
+lists up to position 1,016 are r18a's, signature for signature; the four runs have 45 lists a card
+([tables/census_r19_lists.tsv](tables/census_r19_lists.tsv)). Card 0 past position 1,536 (card 8 in brackets):
+
+| list | launches | passes |
+|---|---|---|
+| a 4-token prompt pass, dense attention, two lists a 256-cell step to view 3,584 | 339 (101) | positions 1,532-3,580 |
+| a 4-token prompt pass, sparse attention, views 3,840 and 4,096 | 339 (101) | 3,584-4,088 (two lists a step) |
+| the same with the radix top-k (R 1,088): the pool step, then view 4,352 | 348 (110) | 4,092; 4,096-4,204 |
+| the 3-token last prompt pass, sparse attention, radix top-k | 354 (189) | 4,208 |
+| a 1-token reply pass, R 1,088, view 4,352, CUB's argsort | 348 (184) | 4,211-4,273 |
+
+**Copies:** the run is on rig 1, and all of it on the build host (sizes and md5 the same; the 73,473 upload files by
+count, total size and an md5 of every file's md5). `census_upload_select.py` picked the 8,401 needed first (card 0's
+positions and token rows of every pass, and every upload of 31 passes around positions 3,584, 3,840, 4,096, the
+prompt's end and the reply's ends); they took 11 s, so the rest followed (35 s).

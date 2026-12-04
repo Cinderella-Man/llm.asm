@@ -1393,3 +1393,25 @@ same hops, tokens, card 8 results and reply inputs. **PASS.**
 **Did not work first:** BAR1's reverse table was built for all cards before the mappings, so card 0's were looked up
 in card 8's (now card by card); four copies with a comment after the call escaped the generator's substitution and
 went to the copy engine, which then waited for ever (now all 15, and a stray `gpu_dma_copy` faults at once).
+
+## 2026-12-04 10:20–10:45: the lists past a cache view of 3,840 cells recorded (LA88)
+
+**What:** one census of Miner Llama on rig 1 with r18a's settings and a coding request of 4,211 templated tokens
+(4·1052+3), 64 tokens generated ([census.md](census.md), "Past a cache view of 3,840 cells"): 1,118 passes, 2,865,826
+launches, every parameter block, allocation and upload. New tools `census_upload_select.py` (the upload files a copy
+needs), `census_rule_check.py` (LA84's rule checked per card, the new kernels' parameters decoded) and
+`census_list_diff.py`.
+
+**Result:** 4-token passes move to the sparse attention at pass 898, position 3,584, the cache-view step to 3,840
+cells, as the engine's rule gives (V ≥ 0.45 · n · `n_kv_max`, `n_kv_max` = 4·min(R, 512)+3 = 2,051): the tile kernel
+and its combine give way to the mask-to-indices kernel and `flash_attn_ext_sparse_pascal` (grid 5,2,4), the launch
+count the same. A second change nobody had seen: past 1,024 pool rows (pass 1025, position 4,092) the pools' top-k
+leaves the bitonic argsort for the radix top-k (10 launches for 1, per QSA layer) in passes of 2 or more tokens, and for
+CUB's argsort (3 for 1) in 1-token passes. LA84's rule holds: on every card the 4-token list changes 32 times, each at
+a pool-row or cache-view step, and nothing new changes inside a list; the four runs have 45 lists a card
+([tables/census_r19_lists.tsv](tables/census_r19_lists.tsv)). The reply is kept as checked token ids
+([tables/census_r19_reply.json](tables/census_r19_reply.json)). A correction to LA84's table: the 1-token sparse
+kernel's grid is min(R/16, 20), already 20 at R = 384.
+
+**Not recorded:** 1-token passes between views 1,536 and 4,352, 3-token passes at other views, 2-token passes past
+view 256 (their switch points follow from the same rules), pool rows past 1,088, views past 4,352.
