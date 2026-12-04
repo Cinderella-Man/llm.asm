@@ -1722,5 +1722,10 @@ every row Linux read with the disk's, and serves those rows from RAM if the disk
   serial (IDENTIFY only, not one read, FAIL). QEMU's own trace of the drive: from own.bin only IDENTIFY and reads; the
   disk images unchanged. LA90's benches unchanged (NO CARD, the fault screen, the reply stand-in's 11 calls, PASS).
 
+- **On rig 1, read-only** (idle; the same hardware and disk layout as rig 2): `table_map.py --ple` on shard 3 in 1.3 s:
+  246 extents (FIEMAP = `filefrag -v`), one LVM segment, the key in the kernel's keyring (named, not read), the LUKS2
+  header as dm-crypt's table; every extent inside the LUKS payload; the n-gram layout from the GGUF headers exactly the
+  reply build's.
+
 **Not covered:** the driver on the rig's controller and the real key: the rig tests (a disk-only dry run under Linux,
 then the switch) need the owner's OK for the key and the owner at the console to type the passphrase.

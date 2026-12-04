@@ -176,12 +176,22 @@ program, the check's groups of up to 16 rows asked for together and read cold to
 during the 5 ms pause, and 0.064 ms (at most 0.38 ms) without the draft; hosted (the loader's `pread` of the image),
 0.001 ms.
 
-`check_all.sh` with the disk images (in the disk image, which has QEMU): every check passes (the results folder of the
-session has the log).
+**On a rig, read-only** (rig 1, idle, 2026-12-04 15:26: the same hardware and the same disk layout as rig 2):
+`table_map.py --ple` on shard 3 took 1.3 s: 246 extents by FIEMAP, the same by `filefrag -v`; one linear LVM segment
+(+2,048 sectors) on the dm-crypt device; `aes-xts-plain64`, a 64-byte key in the kernel's keyring (named, never read),
+IV offset 0, 512-byte sectors, the payload 32,768 sectors into partition 3 (start 6,397,952), as the LUKS2 header says;
+the drive on AHCI 00:17.0 port 1, 125,045,424 sectors. Every extent whole 4 KiB pages, together the whole file, every
+LBA inside the LUKS payload (sectors 6,711,296 to 124,921,856 of 6,430,720 to 125,042,688); the n-gram layout from the
+GGUF headers (`token_embd` at 461,159,264 with rows of 1,100 bytes, `per_layer_token_embd` at 192 with rows of 90 bytes,
+320,001,536 rows; 3-grams, 8 heads, the multipliers, offsets and head sizes) exactly the reply build's. The rig swaps to
+a swap file (on the encrypted root), which is why the loader locks its memory before it reads the key.
+
+`check_all.sh`: the three new checks (`own_xts`, `own_readonly`, and `own_disk` with `DISK_IMAGES`) pass on the final
+tree; the whole suite is run once by the main session after the batch lands.
 
 ## Next
 
-- **On rig 2, with the owner's OK for the key:** `disk_dry19.sh` (a disk-only dry run under Linux: the map, then the
+- **On rig 2 (or rig 1), with the owner's OK for the key:** `disk_dry19.sh` (a disk-only dry run under Linux: the map, then the
   stand-in hosted with `--no-cards`, the raw sectors read by Linux from the SSD, own.bin's decryption and cache, the
   368 table rows Linux read for the reply compared, the time a token); then the switch with `handover19.sh` (the reply
   after the switch, shard 3 read by own.bin's driver from the SSD, every row compared with Linux's). Both need the
