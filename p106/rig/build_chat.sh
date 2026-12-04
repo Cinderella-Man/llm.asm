@@ -71,6 +71,7 @@ for f in nvrm_gp10x gp10x_launch gp10x_module gp10x_split gguf_p106 gp10x_load g
     nasm -f elf64 -Werror $inc -o "$tmp/$f.o" "00-engine/kernels/sm61/$f.asm"
 done
 nasm -f elf64 -Werror $tinc -o "$tmp/chat_text.o" 00-engine/kernels/sm61/gp10x_chat_text.asm
+nasm -f elf64 -Werror $tinc -o "$tmp/chat_conv.o" 00-engine/kernels/sm61/gp10x_chat_conv.asm
 nasm -f elf64 -Werror $tinc -o "$tmp/tokenizer.o" shared/tokenizer.asm
 python3 -I p106/tools/launch_census/gen_prompt_test.py > /dev/null
 python3 -I p106/tools/launch_census/gen_reply_test.py > /dev/null
@@ -80,7 +81,7 @@ nasm -f elf64 -Werror $inc -o "$tmp/chat.o" p106/chat/gp10x_chat.asm
 ld -static -nostdlib -o "$out/gp10x_chat" "$tmp/gp10x_state_lo.o" "$tmp/chat.o" $objs "$tmp/gp10x_module.o" \
     "$tmp/nvrm_gp10x.o" "$tmp/gp10x_launch.o" "$tmp/gp10x_split.o" "$tmp/gguf_p106.o" "$tmp/gp10x_load.o" \
     "$tmp/gp10x_inputs.o" "$tmp/gp10x_ple.o" "$tmp/gp10x_rng.o" "$tmp/gp10x_lists.o" "$tmp/gp10x_fresh.o" \
-    "$tmp/chat_text.o" "$tmp/tokenizer.o" "$tmp/gp10x_state_hi.o" "$tmp/gp10x_resume.o"
+    "$tmp/chat_text.o" "$tmp/chat_conv.o" "$tmp/tokenizer.o" "$tmp/gp10x_state_hi.o" "$tmp/gp10x_resume.o"
 python3 -I scripts/check_isa.py --profile kbl "$out/gp10x_chat"
 md5sum "$out/gp10x_chat"
 rm -rf "$tmp"

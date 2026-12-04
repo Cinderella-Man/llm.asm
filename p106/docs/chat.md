@@ -45,7 +45,15 @@ Desk modes, which need only the first shard's header (a vocabulary-only copy wil
 `p106/chat/chat_desk` is the text side alone (the first four modes). `--` ends the options, for a message that
 starts with `--`.
 
-For the chat after the switch, `--hold` and `--resume` split a run in two (see "The hold and the resume" below):
+**A chat** (LA97, "The chat loop" below): the model loaded once, then messages typed one after another, multi-turn,
+each reply streamed:
+
+```
+gp10x_chat --chat <first GGUF shard> [--seed N] [--max-tokens N]
+```
+
+For the chat after the switch, `--hold` and `--resume` split a run in two (see "The hold and the resume" below; a
+resumed run takes `--chat` in place of the message: "The chat loop"):
 
 ```
 gp10x_chat --hold <state file> <first GGUF shard> <start state>
@@ -368,6 +376,140 @@ So the message can now be chosen after the restart. The switch run on rig 2 (the
 passphrase) is the same as LA79's ([resume.md](resume.md), "After the switch") with this program: `--hold` before the
 kexec, `--resume` with the typed message after it.
 
+## The chat loop (LA97)
+
+`gp10x_chat --chat` loads the model once (or resumes the held cards once, LA94), then takes messages typed in the
+terminal one after another, each reply streamed as it is drawn:
+
+```
+gp10x_chat --chat <first GGUF shard> [--seed N] [--max-tokens N]
+gp10x_chat --resume <state file> <first GGUF shard> --chat [--seed N] [--max-tokens N]
+```
+
+(A start state argument after the shard is still taken and not read, as in the single message's form.)
+
+- **Typing:** each line is a message (Enter sends it; a message cannot hold a newline). `/reset` starts a new conversation, `/quit`, `/exit` or Ctrl-D
+  end the chat, an empty line is ignored. **Ctrl-C** ends the reply after the pass that is running and comes back to
+  the prompt (at the prompt it drops the line). A message that cannot run (not UTF-8, a conversation past the lists'
+  reach) is refused before any card is touched and is not kept.
+- **Out:** the reply on stdout as it is drawn: on a terminal the reasoning dimmed, then a blank line and the answer;
+  piped, the text exactly as the server streams it (`</think>` included). On stderr: each turn's plan (the prompt's
+  tokens, how many the cards keep, how many are fed in how many passes, the seed), then the reply's ids, why it stopped
+  and the times.
+- **Seeds:** `--seed N` seeds every turn's sampler with N (as a request with that seed); without it each turn draws a
+  fresh seed (as Miner Llama does for a request without one) and says which, so a turn can be repeated.
+  `--max-tokens` holds for each reply.
+
+### What a turn does, and why it is Miner Llama's
+
+**The prompt is the whole conversation, rendered as the server renders the request a chat client sends**
+(`00-engine/kernels/sm61/gp10x_chat_conv.asm`). The client sends every earlier reply back with its reasoning, as the
+agent check does (`reasoning_content`, `content`). Flash-Next's template keeps that reasoning in every later prompt:
+its `preserve_thinking`, unset, counts as true. So a turn's prompt is
+
+```
+<|im_start|>system\n{xhigh reasoning instructions}<|im_end|>\n
+<|im_start|>user\n{trim(message)}<|im_end|>\n
+<|im_start|>assistant\n<think>\n{trim(reasoning)}\n</think>\n\n{trim(content)}<|im_end|>\n      (each earlier turn)
+...
+<|im_start|>assistant\n<think>\n
+```
+
+A reply's reasoning and content are the server's split of its text (`render_prompt --parse`): the reasoning is the
+text before its first `</think>` or its first `<tool_call>`, whichever comes first (all of it when it has neither, as
+when the reply stops at the token limit while thinking); the content is the text after the `</think>`, or from the
+`<tool_call>` on. The parser trims some white space and the template trims the rest (C `isspace`), so the port trims
+both ends of each.
+
+**Which tokens the cards keep is the server's decision** (`tools/server/server-context.cpp`, with the v5 preset's
+`LLAMA_SERVER_TEXT_REUSE=1`, `-np 1`, `--cache-ram 0` and the reference's `--ctx-checkpoints 0`):
+1. **Text reuse:** after the first id where the cached ids and the new prompt's differ, the longest stretch over which
+   both spell the same bytes (pieces with special tokens on), cut where a token ends in both, takes the cached ids. A
+   model sampling at temperature 1 sometimes writes a word in other ids than the tokenizer would; this keeps them.
+2. **The ids shared from the start** (`n_past`).
+3. **The hybrid memory's rule:** Flash-Next's recurrent states hold only their last position, so the server keeps the
+   cache only when the prompt extends all of it (the recurrent state's position is below the first token to
+   evaluate). Otherwise, with no checkpoint to go back to, it processes the whole prompt again from position 0.
+4. At least one token is evaluated (unreachable after 3).
+
+After a reply the cards hold the prompt and every drawn token but the last (the server never feeds the token that
+stopped the reply). In a chat whose replies are sent back unchanged the prompt extends that exactly: the reply's text,
+then `<|im_end|>` (the end-of-turn token the model drew), the next message and the generation prompt. So turns after the
+first feed only the new tokens, from the position after the cache.
+
+**When the prompt does not extend the cache** (`/reset`, a reply cut by Ctrl-C mid-word, a reply whose white space the
+trim changes), the server's `seq_rm` empties the sequence without clearing anything: the cards' buffers keep the old
+turn's values and its host copy of the pool tables stays as it was. The port does the same: no start state is made
+again; the next prompt runs from position 0 with the prompt's first-pass list (its fills zero the recurrent states),
+the cards as they are, and `gp10x_pass_small`'s host copy carried on, so its table updates are the server's (rows that
+differ from what the cards hold).
+
+**The passes continue the server's walk:** the server's pass number and its rotating input copy carry over from turn
+to turn. The lists' walk (`gp10x_lists`) is started once after the warm-up and saved and restored around each turn's
+plan (`pass_walk_begin`, `pass_walk_end` in the seams), never reset at position 0.
+
+### Checks (`p106/tests/chat/check_chat_loop.sh`, in `check_all.sh` as `chat_loop`)
+
+No card: `p106/chat/conv_desk` runs the conversation module with the text side.
+
+| Test | Reference | Result |
+|---|---|---|
+| every token's text with special tokens on (what the server's text reuse compares) | `piece_oracle --special` (libllama's `token_to_piece(special = true)`) | 248,320 of 248,320 byte for byte |
+| 300 chats of 1 to 4 messages with replies between them: hand-written messages and replies (white space at the ends, Unicode spaces, `</think>` twice, `<tool_call>` before `</think>`, nested `<think>`, no `</think>`, an empty reply), recorded agent-check user texts and replies, census r18's replies, generated ones | the prompt oracle on the request a client sends (each reply as the server returned it, `render_prompt --parse`, sent back with its reasoning), `tok_oracle` | 299 rendered byte for byte and tokenized id for id (161,157 tokens); 1 refused by both (only tool responses) |
+| the cache decision on 615 cases: each chat's turns as the server would run them (the cards' ids: its prompt and its drawn ids but the last; the drawn ids Miner Llama's tokenization of the reply's text, for half of the replies 15 % of them split in two ids that spell the same text), hand-made edges, random ids | the server's code transcribed (`server_reuse_cached_ids`, `get_common_prefix`, `get_reuse` with a hybrid memory and no checkpoint) | 615 of 615 (205 keep the cache, 410 the whole prompt again, 197 take cached ids by text) |
+| line reading | LF, CRLF, an empty line, a line over 131,072 bytes, one longer than a read, the last with no newline, the end | as written |
+| the chat with no card: typed lines (messages, `/reset`, empty and blank lines, `/quit` with a line after it) and the replies' ids from a file | the same chat simulated with the oracles and the transcribed decision | each turn's ids and kept count the same (kept 0, 74, 0 after `/reset`, 72) |
+| the recorded chat on rig 1 (below; `p106/docs/tables/chat_rig1_3turn.json`) | the server's own prompts (`__verbose.prompt`), the tokens it kept and fed (`cache_n`, `prompt_n`) | 3 prompts byte for byte; kept 0, 120, 191 and fed 62, 19, 26 as the server |
+| Ctrl-C while the chat waits for a line (SIGINT to `conv_desk --lines-int`) | | the wait ends, the next line is read |
+| the reply on a terminal (`conv_desk --show`, the style forced on) | the text split at its first `</think>` | the reasoning dimmed, a partial `</thi` held back, then a blank line and the answer with its leading white space skipped |
+| controls: control tokens without their text; the reasoning not trimmed; no text reuse; the cache kept on any shared prefix | | each caught |
+
+`check_all.sh` with it: 37 of 37 pass (this code over LA87's commit, the build image; LA91's and LA93's checks, which
+touch no chat file, landed after).
+
+### The three-turn chat on rig 1
+
+**The reference** (`results/2026-12-04_chat_loop/ref3.sh` in the private repo): Miner Llama's server as the censuses
+run it (the v5 preset without the draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0`, CUDA graphs off) but without
+the launch logger, three requests to `/v1/chat/completions`, each the whole conversation with the earlier replies sent
+back with their reasoning, seed 42, `max_tokens` 200, `return_tokens` and `verbose` (the drawn ids, the raw text, the
+server's prompt): "Write a short Python function that adds two numbers.", "Now make it add three numbers.", "What
+does it return for 1, 2 and 3?". Replies of 59, 53 and 67 tokens, each ending at `<|im_end|>`; `cache_n` 0, 120, 191
+and `prompt_n` 62, 19, 26: from the second turn on the server kept every token on its cards and fed only the new ones.
+
+**The port** (`gp10x_chat --chat <first shard> --seed 42 --max-tokens 200`, the three messages and `/quit` piped on
+stdin): the model on the nine cards in 268,713 ms, then
+
+| Turn | Prompt | Kept on the cards | Fed | Reply | Miner Llama's |
+|---|---|---|---|---|---|
+| 1 | 62 tokens | 0 | 62 in 16 passes | 59 tokens, end of turn | 59 of 59 the same |
+| 2 | 139 | 120 | 19 in 5 passes | 53 tokens, end of turn | 53 of 53 the same |
+| 3 | 217 | 191 | 26 in 7 passes | 67 tokens, end of turn | 67 of 67 the same |
+
+**Every reply token for token Miner Llama's server's**, its text on stdout the server's reasoning and content; exit 0.
+First token 5,894, 2,028 and 2,422 ms after the turn's plan, then 322, 316 and 317 ms a token (one run, every copy by
+the CPU; not a speed measurement).
+
+**A prompt that does not extend the cache** (`ref5.sh` and `run5.sh`: the same three messages, then a new conversation,
+`/reset` in the port, with the first message again and "Now make it subtract instead."): the server kept 0 tokens
+for turn 4 and processed its 62 again from position 0, then kept 120 and fed 18 for turn 5; the port kept and fed the
+same, its cards as the third turn left them (no start state made again), and **all five replies were Miner Llama's**
+(59, 53, 67, 59 and 41 tokens; turn 4's the same as turn 1's on both).
+
+**After a resume** (`research/tools/dry_chat.sh` in the private repo, under the driver, no switch): a holder held the
+cards (`--hold`, the state file 39,032,176 bytes of `.data`/`.bss`, 3,642 card-memory mappings), a second process
+resumed with `--resume <state> <shard> --chat` and the three messages: the same three replies, Miner Llama's.
+
+**The builds.** The runs above used the build of this code on LA87's commit before it was pushed (md5
+`c8407e07ad5844169f0205d1130c6c34`, 12,422 instructions); the generated program and the chat's code are byte for byte
+the committed ones. The committed tree (with LA95's lists module and LA87's final seams; `rig/build_chat.sh`, 12,475
+instructions, none outside the Celeron's, md5 `f7a95c6349682056b51d2a95d497bb63`) ran the five-turn chat again on rig 1
+(2026-12-04 15:06–15:12): the same counts kept and fed, **the same five replies, Miner Llama's**.
+
+**Ctrl-C** (`run_int.sh`): SIGINT 4 s into turn 2 stopped it after 8 tokens ("stopped by Ctrl-C"); turn 3 went on with
+the cut reply in the conversation (as a client sends back what it got: 146 tokens kept, 139 + 8 − 1, then 30 fed) and
+exit 0 after `/quit`. No reference for a cut turn (the server would see a closed connection).
+
 ## Files
 
 | File | What |
@@ -378,5 +520,8 @@ kexec, `--resume` with the typed message after it.
 | `p106/tools/launch_census/lists_kinds.py`, `p106/lists/lists_kinds.inc` | every template's input kinds, checked on every census pass within reach |
 | `p106/chat/chat_desk.asm` | the text side alone, for the checks |
 | `p106/tools/launch_census/chat_inputs.py` | census r15's lists' input kinds (`chat_inputs.inc`), which `lists_kinds.py` takes |
+| `00-engine/kernels/sm61/gp10x_chat_conv.asm` | the chat's conversation (LA97): the messages and replies, the multi-turn render, the server's split of a reply, its cache decision (text reuse, the hybrid memory's rule), the line reading and Ctrl-C, the streamed display |
+| `p106/chat/gp10x_chat_loop.inc` | the chat's loop in the program (LA97): `--chat`, a turn's plan, seed and passes from the first position not kept, the reply's end |
+| `p106/chat/conv_desk.asm` | the conversation alone, for the checks (LA97) |
 | `p106/rig/build_chat.sh` | the build |
-| `p106/tests/chat/` | `check_chat_text.sh`, `chat_text_test.py`, `piece_oracle.cpp`; `check_chat_inputs.sh`, `fake_shards.py`, `chat_tails.py`; `check_chat_resume.sh`, `resume_state.py` (LA94) |
+| `p106/tests/chat/` | `check_chat_text.sh`, `chat_text_test.py`, `piece_oracle.cpp`; `check_chat_inputs.sh`, `fake_shards.py`, `chat_tails.py`; `check_chat_resume.sh`, `resume_state.py` (LA94); `check_chat_loop.sh`, `chat_loop_test.py` (LA97) |

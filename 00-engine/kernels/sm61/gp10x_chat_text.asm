@@ -1380,3 +1380,45 @@ chat_cli:
     xor     edi, edi
     mov     eax, 60
     syscall
+
+; ---- LA97: pieces with special tokens on (the server's text reuse)
+; chat_piece_sp(edi = id) -> rsi = bytes, rdx = length: llama.cpp's token_to_piece with special tokens on, as the
+; server's text reuse (LLAMA_SERVER_TEXT_REUSE) reads the cached and the prompt's ids: a control, unknown or
+; user-defined token's text as it is (the end-of-generation ids count as control), a normal token's as chat_piece
+; gives it, an unused or byte token nothing
+global chat_piece_sp, chat_nvocab
+; chat_nvocab() -> rax = the vocabulary's tokens
+chat_nvocab:
+    mov     rax, [vsize]
+    ret
+
+chat_piece_sp:
+    mov     edi, edi
+    cmp     rdi, [vsize]
+    jae     .none
+    push    rbx
+    mov     ebx, edi
+    call    chat_is_eog
+    test    eax, eax
+    jnz     .raw
+    mov     rax, [token_types]
+    mov     eax, [rax + rbx * 4]
+    cmp     eax, 2                              ; unknown
+    je      .raw
+    cmp     eax, 3                              ; control
+    je      .raw
+    cmp     eax, 4                              ; user-defined
+    je      .raw
+    mov     edi, ebx
+    pop     rbx
+    jmp     chat_piece
+.raw:
+    mov     rax, [vstrings + rbx * 8]
+    lea     rsi, [rax + 8]
+    mov     rdx, [rax]
+    pop     rbx
+    ret
+.none:
+    lea     rsi, [ct_piece]
+    xor     edx, edx
+    ret

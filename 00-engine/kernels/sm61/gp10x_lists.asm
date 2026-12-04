@@ -44,6 +44,7 @@
 ;   gp10x_lists_card(edi = card) -> rax = the card's record for the pass gp10x_lists_pass took last, patched in place
 ;       (rdx = 0: no input-copy shift is needed, the record's pointers and input places are the pass's own copy);
 ;       rax = 0 when there is no pass or no template. Call it for each card before running the card's pass.
+;   gp10x_lists_save(), gp10x_lists_restore(): the walk copied aside and put back (LA97: a plan ahead of the run).
 ;   gp10x_lists_state() -> rax = the state: dq k of the next pass, the last pass's copy, n, R, V, kind, then the
 ;       quantities (11 qwords, by number).
 ; No libc, no SIMD.
@@ -57,6 +58,7 @@ default rel
 %define LT_NPATCH   184
 
 global gp10x_lists_reset, gp10x_lists_pass, gp10x_lists_card, gp10x_lists_state, lt_recs
+global gp10x_lists_save, gp10x_lists_restore
 
 %include "gp10x_lists_tpl.inc"
 
@@ -70,6 +72,8 @@ lt_r:       resq 1
 lt_v:       resq 1
 lt_kind:    resq 1                              ; the last pass's kind, -1 none
 lt_q:       resq 11                             ; the quantities of the last pass, by number
+lt_state_end:
+lt_saved:   resb lt_state_end - lt_state        ; LA97: gp10x_lists_save's copy of the walk
 
 section .rodata
 lt_splits:  db 0, 20, 10, 7, 5                  ; ceil(4 * 10 SMs / (2 KV heads * n)) by tokens n
@@ -89,6 +93,24 @@ gp10x_lists_reset:
     mov     qword [lt_k], 0                     ; before it: the first pass builds and takes copy 3
     mov     qword [lt_copy], 2
 .done:
+    ret
+
+; LA97: gp10x_lists_save() copies the walk (the server's next pass number, the input copy, the last pass and its
+; quantities) aside, gp10x_lists_restore() puts it back: a plan walks ahead of the run (each pass taken once) and the run
+; walks the same passes again from the same walk, so each turn of a chat continues the server's pass numbers and input
+; copies instead of starting again from the warm-up's end
+gp10x_lists_save:
+    lea     rsi, [lt_state]
+    lea     rdi, [lt_saved]
+    mov     ecx, lt_state_end - lt_state
+    rep     movsb
+    ret
+
+gp10x_lists_restore:
+    lea     rsi, [lt_saved]
+    lea     rdi, [lt_state]
+    mov     ecx, lt_state_end - lt_state
+    rep     movsb
     ret
 
 gp10x_lists_state:

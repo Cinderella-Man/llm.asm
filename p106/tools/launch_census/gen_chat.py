@@ -1339,5 +1339,125 @@ sub(""".usage:
     jmp     .exit
 .fail:
 """)
+# LA97: the chat loop (gp10x_chat --chat; p106/chat/gp10x_chat_loop.inc, gp10x_chat_conv.asm): the model loaded (or the
+# cards resumed) once, then a message read from the terminal each turn, the conversation rendered, the server's cache
+# decision, the prompt fed from the first position the cards do not keep, the reply streamed; then the next line
+sub("""_start:
+    mov     rdi, [rsp]
+    lea     rsi, [rsp + 8]
+""", """_start:
+    mov     rdi, [rsp]
+    lea     rsi, [rsp + 8]
+    cmp     rdi, 2                              ; LA97: --chat <first GGUF shard> [<start state>] [options]
+    jb      .not_chat
+    push    rdi
+    push    rsi
+    mov     rdi, [rsi + 8]
+    lea     rsi, [o_lchat]
+    call    loop_eq
+    pop     rsi
+    pop     rdi
+    jne     .not_chat
+    and     rsp, -16
+    call    loop_cli
+    jmp     .args
+.not_chat:
+""")
+sub("""    call    chat_plan                           ; every prompt pass has a list, else it ends here
+""", """    call    loop_plan_first                     ; every prompt pass has a list, else it ends here (a chat plans
+                                                ; each turn)
+""")
+sub("""    lea     rsi, [s_cms]
+    call    chat_str
+    mov     qword [pass_k], 0
+.pass:
+""", """    lea     rsi, [s_cms]
+    call    chat_str
+    mov     qword [pass_k], 0
+    cmp     qword [loop_on], 0                  ; LA97: a chat's first turn
+    je      .pass
+    call    loop_turn
+    test    rax, rax
+    jz      .loop_end
+.pass:
+""")
+sub(""".pass_next:
+    inc     qword [pass_k]
+    call    chat_next                           ; another pass?""", """.pass_next:
+    call    loop_pass_done                      ; LA97: the cards' tokens; a Ctrl-C ends the reply here
+    inc     qword [pass_k]
+    call    chat_next                           ; another pass?""")
+sub(""".all_done:
+    call    chat_summary
+    xor     edi, edi
+    jmp     .exit
+""", """.all_done:
+    cmp     qword [loop_on], 0
+    je      .one_done
+    call    loop_reply_end                      ; LA97: the turn kept, then the next line
+    call    loop_turn
+    test    rax, rax
+    jnz     .pass
+.loop_end:
+    xor     edi, edi
+    jmp     .exit
+.one_done:
+    call    chat_summary
+    xor     edi, edi
+    jmp     .exit
+""")
+sub("""    mov     rdx, '--inputs'
+    cmp     [rax], rdx
+    jne     .rscan_n
+""", """    cmp     dword [rax], '--ch'                 ; LA97: --chat after the resume
+    jne     .rnot_chat
+    cmp     dword [rax + 3], 'hat'
+    je      .rchat
+.rnot_chat:
+    mov     rdx, '--inputs'
+    cmp     [rax], rdx
+    jne     .rscan_n
+""")
+sub(""".rinputs:
+""", """.rchat:
+    lea     rdi, [rbx - 2]                      ; argv + 2: (the state file,) the first shard, the options
+    lea     rsi, [rbp + 16]
+    call    loop_cli
+    jmp     .args
+.rinputs:
+""")
+sub("""    call    chat_piece
+    mov     edi, 1
+    call    chat_out
+""", """    call    chat_piece
+    call    loop_text                           ; LA97: a chat keeps and shows it
+""")
+sub("""    lea     esi, [rax * 4]
+    mov     edi, 4
+""", """    lea     esi, [rax * 4]
+    add     esi, [loop_s0]                      ; LA97: the turn's first position fed (0 for one message)
+    mov     edi, 4
+""")
+src = src.rstrip("\n") + "\n%include \"gp10x_chat_loop.inc\"\n"
+# the single message's plan walks ahead of the run from the same place (the seams' pass_walk_begin/pass_walk_end)
+sub("""    mov     [n_seq], rax
+    mov     qword [pass_k], 0
+.p:
+""", """    mov     [n_seq], rax
+    call    pass_walk_begin                     ; LA97: the walk kept: the run walks the same passes again
+    mov     qword [pass_k], 0
+.p:
+""")
+sub(""".ok:
+    mov     qword [pass_k], 0
+    mov     edi, 2
+    lea     rsi, [s_cplan1]
+""", """.ok:
+    call    pass_walk_end
+    mov     qword [pass_k], 0
+    mov     edi, 2
+    lea     rsi, [s_cplan1]
+""")
+
 open("p106/chat/gp10x_chat.asm", "w", encoding="utf-8").write(src)
 print("p106/chat/gp10x_chat.asm written")

@@ -1759,3 +1759,46 @@ disk driver merged in, `own_build`, `own_keyboard`, LA91's three checks and LA90
 scratchpad pages, USB 2 ports 1..12, USB 3 ports 13..16 with the sticks) and its keyboard (HP 03f0:6941, low speed,
 on root port 4, a boot interface with 8-byte reports every 10 ms) are within what the driver handles. The switch with
 the owner typing at the rig is next.
+
+## 2026-12-04 13:00–15:15: the chat loop, every reply of a chat token for token Miner Llama's (LA97)
+
+**What:** `gp10x_chat --chat`: the model loaded once (or the cards resumed once: `--resume <state> <shard> --chat`),
+then messages typed one after another, each reply streamed as it is drawn, multi-turn. Each turn's prompt is the whole
+conversation rendered as Miner Llama's server renders the request a chat client sends, the earlier replies sent back
+with their reasoning, which Flash-Next's template keeps (`preserve_thinking` unset counts as true). The cards keep the
+tokens the server keeps: its text reuse (`LLAMA_SERVER_TEXT_REUSE=1`), then the hybrid memory's rule (only a prompt
+that extends all of them keeps them; else the whole prompt from position 0 with the cards and the pool tables' host
+copy as they are, as its `seq_rm` leaves them: no start state made again). The passes continue the server's pass
+numbers and input copies (the lists' walk saved and restored around each plan, `gp10x_lists_save`/`_restore`; the seam
+no longer resets it at position 0). Ctrl-C ends a reply, `/reset`, `/quit`, Ctrl-D; `--seed` for every turn or a fresh
+seed each turn. New `gp10x_chat_conv.asm` (the conversation, the split, the decision, the terminal),
+`p106/chat/gp10x_chat_loop.inc`, one block in `gen_chat.py`; `chat_piece_sp` in the text side. Write-up:
+[chat.md](chat.md), "The chat loop".
+
+**Test, the desk** (the build image, `check_chat_loop.sh`, in `check_all.sh` as `chat_loop`): every token's text with
+special tokens on as libllama's (248,320 of 248,320); 300 generated chats rendered byte for byte as the prompt oracle
+renders the client's request and tokenized id for id as Miner Llama (299, 161,157 tokens; 1 refused by both); the
+cache decision on 615 cases as the server's code transcribed (205 keep, 410 run again, 197 take cached ids by text);
+line reading; Ctrl-C at the prompt; the reply on a terminal; the chat with no card; the recorded rig 1 chat's three prompts byte for byte the server's and its kept
+and fed counts; 4 controls caught. `check_all.sh` on this code over LA87's commit: 37 of 37 pass (LA91's and LA93's
+checks, which touch no chat file, landed after). **PASS.**
+
+**Test, rig 1** (seed 42 each turn, at most 200 tokens a reply, the messages piped): Miner Llama's server (the preset
+without the draft, `-ub 4 --ubatch-taper off --ctx-checkpoints 0`, no logger) on "Write a short Python function that
+adds two numbers.", "Now make it add three numbers.", "What does it return for 1, 2 and 3?": replies of 59, 53 and 67
+tokens; it kept 0, 120 and 191 tokens and fed 62, 19 and 26. The port: the same counts kept and fed, **59 of 59, 53 of
+53 and 67 of 67 tokens Miner Llama's**; the same after a hold and a `--resume ... --chat` under the driver; and with a new conversation (`/reset`) before
+turn 4 the server and the port both processed it again from position 0 (the port's cards as they were) and all five
+replies were Miner Llama's (59, 53, 67, 59, 41); the committed tree's build (on LA87's and LA95's pushes) ran the
+five turns again: the same.
+Ctrl-C 4 s into turn 2 stopped it after 8 tokens and turn 3 went on (146 kept: the cut reply kept as sent back).
+Model 268.7 s; reply 316–325 ms a token, CPU copies (not a speed measurement).
+
+**What did not work at first:** the server's parser also ends the reasoning at a `<tool_call>` that comes before any
+`</think>` (7 of 60 generated chats rendered otherwise); a line over 131,072 bytes was taken when its newline came in
+the same read; the check script's `set --` overwrote its chat count; `render_prompt` loses what it had not flushed
+when it refuses a request in a batch, so the check takes only complete records and asks for the next one alone.
+
+**Not covered:** positions from 2,048 on (LA95: the chat stops cleanly where the lists end); a reply cut inside a
+UTF-8 character (the server would send U+FFFD back); a real terminal on the rig (the rig runs piped their messages; the
+terminal's display and Ctrl-C at the prompt are desk checks).

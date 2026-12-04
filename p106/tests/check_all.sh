@@ -8,7 +8,7 @@
 #       [FLASHNEXT_VOCAB=... FLASHNEXT_PROMPTS=... FLASHNEXT_IDS=... (Flash-Next's own vocabulary, check_flashnext_tok.sh)] \
 #       [MASK_ORACLE_DIR=... AGENT_BODIES=... (with FLASHNEXT_VOCAB: the grammar mask against Miner Llama's, check_mask.sh)] \
 #       [CHAT_ORACLE=<render_prompt> CHAT_R15=<census r15's files> (with FLASHNEXT_VOCAB, CHAT_TEMPLATE, MASK_ORACLE_DIR and
-#        LLAMA_TREE: gp10x_chat's text side, check_chat_text.sh)] \
+#        LLAMA_TREE: gp10x_chat's text side, check_chat_text.sh; its conversation, check_chat_loop.sh)] \
 #       [CHAT_CUBINS=<Miner Llama's cubins and llmasm_router.sm_61.cubin> KTABLE=<kernel_named.tsv> CHAT_R15=... (gp10x_chat
 #        built and its inputs made for r15's message, check_chat_inputs.sh; its hold and resume, check_chat_resume.sh)] \
 #       [R15W1=<census r15: launches.tsv, allocs.tsv, snap/ with window 1's "before" dumps> KTABLE=<kernel_named.tsv>
@@ -83,6 +83,7 @@ check first_light_kit  "OGKM CUBINS GGUFPY"  p106/rig/check_first_light.sh
 check hazards          "LISTINGS"            hazards
 check dual             "LISTINGS"            p106/tests/check_dual.sh
 check chat_text        "FLASHNEXT_VOCAB CHAT_TEMPLATE CHAT_ORACLE MASK_ORACLE_DIR LLAMA_TREE" p106/tests/chat/check_chat_text.sh
+check chat_loop        "FLASHNEXT_VOCAB CHAT_TEMPLATE CHAT_ORACLE MASK_ORACLE_DIR LLAMA_TREE" p106/tests/chat/check_chat_loop.sh
 check chat_inputs      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_inputs.sh
 check chat_resume      "CHAT_CUBINS KTABLE CHAT_R15" env CUBINS="${CHAT_CUBINS:-}" p106/tests/chat/check_chat_resume.sh
 check own_xts          ""                    p106/tests/disk/check_xts.sh

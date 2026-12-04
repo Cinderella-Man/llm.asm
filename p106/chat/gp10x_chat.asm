@@ -303,6 +303,20 @@ global _start
 _start:
     mov     rdi, [rsp]
     lea     rsi, [rsp + 8]
+    cmp     rdi, 2                              ; LA97: --chat <first GGUF shard> [<start state>] [options]
+    jb      .not_chat
+    push    rdi
+    push    rsi
+    mov     rdi, [rsi + 8]
+    lea     rsi, [o_lchat]
+    call    loop_eq
+    pop     rsi
+    pop     rdi
+    jne     .not_chat
+    and     rsp, -16
+    call    loop_cli
+    jmp     .args
+.not_chat:
     cmp     rdi, 2                              ; LA94: --hold <state file> ..., --resume <state file> ...
     jb      .chat_args
     mov     rcx, [rsi + 8]
@@ -329,7 +343,8 @@ _start:
     mov     [argv2], rax
     lea     rax, [chat_shard3]
     mov     [argv3], rax
-    call    chat_plan                           ; every prompt pass has a list, else it ends here
+    call    loop_plan_first                     ; every prompt pass has a list, else it ends here (a chat plans
+                                                ; each turn)
     cmp     qword [chat_mode], CHAT_INPUTS
     je      chat_inputs_only
     cmp     dword [g_resumed], 0                ; LA94: a resumed run goes on from the holder's setup
@@ -570,6 +585,11 @@ _start:
     lea     rsi, [s_cms]
     call    chat_str
     mov     qword [pass_k], 0
+    cmp     qword [loop_on], 0                  ; LA97: a chat's first turn
+    je      .pass
+    call    loop_turn
+    test    rax, rax
+    jz      .loop_end
 .pass:
     mov     qword [cur_k], 0
     mov     qword [hop_have], 0
@@ -1187,11 +1207,22 @@ _start:
     cmp     qword [cur_k], N_CARDS
     jb      .pcard
 .pass_next:
+    call    loop_pass_done                      ; LA97: the cards' tokens; a Ctrl-C ends the reply here
     inc     qword [pass_k]
     call    chat_next                           ; another pass? (the stop, the list for it)
     test    rax, rax
     jnz     .pass
 .all_done:
+    cmp     qword [loop_on], 0
+    je      .one_done
+    call    loop_reply_end                      ; LA97: the turn kept, then the next line
+    call    loop_turn
+    test    rax, rax
+    jnz     .pass
+.loop_end:
+    xor     edi, edi
+    jmp     .exit
+.one_done:
     call    chat_summary
     xor     edi, edi
     jmp     .exit
@@ -1252,6 +1283,11 @@ _start:
     jne     .rscan_n
     cmp     byte [rax + 2], 0
     je      .rrun                               ; "--": the rest is the message
+    cmp     dword [rax], '--ch'                 ; LA97: --chat after the resume
+    jne     .rnot_chat
+    cmp     dword [rax + 3], 'hat'
+    je      .rchat
+.rnot_chat:
     mov     rdx, '--inputs'
     cmp     [rax], rdx
     jne     .rscan_n
@@ -1268,6 +1304,11 @@ _start:
     lea     rdi, [rbx - 1]
     lea     rsi, [rbp + 8]
     jmp     .rtext
+.rchat:
+    lea     rdi, [rbx - 2]                      ; argv + 2: (the state file,) the first shard, the options
+    lea     rsi, [rbp + 16]
+    call    loop_cli
+    jmp     .args
 .rinputs:
     lea     rdi, [rbx - 2]                      ; argv + 2: the first shard, then the options
     lea     rsi, [rbp + 16]
@@ -1349,6 +1390,7 @@ chat_plan:
     rep     movsd
     mov     rax, [chat_n_ids]
     mov     [n_seq], rax
+    call    pass_walk_begin                     ; LA97: the walk kept: the run walks the same passes again
     mov     qword [pass_k], 0
 .p:
     mov     rax, [pass_k]
@@ -1368,6 +1410,7 @@ chat_plan:
     inc     qword [pass_k]
     jmp     .p
 .ok:
+    call    pass_walk_end
     mov     qword [pass_k], 0
     mov     edi, 2
     lea     rsi, [s_cplan1]
@@ -1489,6 +1532,7 @@ chat_shape:
     cmp     rax, [n_pass_prompt]
     jae     .reply
     lea     esi, [rax * 4]
+    add     esi, [loop_s0]                      ; LA97: the turn's first position fed (0 for one message)
     mov     edi, 4
     xor     edx, edx
     inc     rax
@@ -1711,8 +1755,7 @@ chat_token:
 .text:
     mov     edi, ebx
     call    chat_piece
-    mov     edi, 1
-    call    chat_out
+    call    loop_text                           ; LA97: a chat keeps and shows it
     mov     rax, [chat_max]
     test    rax, rax
     jz      .ret
@@ -2545,3 +2588,4 @@ dws:        resq 3 * MAX_DW                     ; offset, the card's word, Miner
 
 section .text
 %include "gp10x_chat_seams.inc"
+%include "gp10x_chat_loop.inc"

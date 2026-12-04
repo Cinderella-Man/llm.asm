@@ -28,15 +28,16 @@
 ;           record's pointers and input places are the pass's own input copy: no shift table)
 ;     On card 0 the pass is taken (gp10x_lists_pass: the kind, R, V, the server's pass number and input copy): a
 ;     prompt pass when it has more than one token or is the prompt's last, the prompt's first when it is a prompt pass
-;     at position 0 (which starts a walk: gp10x_lists_reset(0) first, so a plan made ahead and the run each walk from
-;     the warm-up's end); the same pass again (the same first position and tokens) is not taken twice. On every card
+;     at position 0 (the walk goes on from pass to pass and from turn to turn, as the server's: a plan walks ahead
+;     between pass_walk_begin and pass_walk_end, LA97, below); the same pass again (the same first position and
+;     tokens) is not taken twice. On every card
 ;     the card's template is patched for the pass (gp10x_lists_card). -1 where the rules stop (a shape no kind covers,
 ;     docs/list_rules.md) and past position 2,047 (s + n >= 2,048), whatever the kind: there LA95's lists take other
 ;     kinds (8 to 14) that are not among the program's 54 records, and the input kinds were checked to 2,047 only; so
 ;     the chat runs to position 2,047.
 ; ============================================================================
 
-extern gp10x_lists_reset, gp10x_lists_pass, gp10x_lists_card, lt_recs
+extern gp10x_lists_reset, gp10x_lists_pass, gp10x_lists_card, gp10x_lists_save, gp10x_lists_restore, lt_recs
 extern gp10x_fresh_tables, gp10x_fresh_fill
 
 %define LK_FIRST    (2 * N_CARDS)               ; lt_recs's index of the program's record 0 (kind 2, card 0)
@@ -50,6 +51,7 @@ alignb 8
 pl_s:       resq 1                              ; the pass last taken: first position, tokens, kind (-1 none)
 pl_n:       resq 1
 pl_kind:    resq 1
+pl_walk:    resq 1                              ; LA97: 1 once the walk has started
 ss_ready:   resq 1                              ; 1: ss_ps holds the warm-up's tables
 ss_nbuf:    resq 1                              ; buffers start_state made, and pool tables buffers among them
 ss_ntab:    resq 1
@@ -196,17 +198,7 @@ pass_list:
     jz      .again
     test    esi, esi
     jnz     .again
-    or      r8d, 2                              ; the prompt's first pass: a new walk from the warm-up's end
-    push    rdi
-    push    rsi
-    push    r8
-    push    r8
-    xor     edi, edi
-    call    gp10x_lists_reset
-    pop     r8
-    pop     r8
-    pop     rsi
-    pop     rdi
+    or      r8d, 2                              ; the prompt's first pass (the walk goes on: pass_walk_begin)
     jmp     .take
 .again:
     cmp     esi, [pl_s]                         ; the pass already taken: not again
@@ -241,4 +233,25 @@ pass_list:
     xor     edx, edx
     pop     r12
     pop     rbx
+    ret
+
+; pass_walk_begin(): before a plan (LA97): the walk started once, from the server's warm-up's end (gp10x_lists_reset(0)),
+; then copied aside (gp10x_lists_save); pass_walk_end(): put back (gp10x_lists_restore), so the run walks the passes the
+; plan took from the same place. Neither resets the walk later: a chat's turns continue the server's pass numbers and
+; input copies, as its server does from request to request.
+pass_walk_begin:
+    cmp     qword [pl_walk], 0
+    jne     .save
+    mov     qword [pl_walk], 1
+    xor     edi, edi
+    call    gp10x_lists_reset
+.save:
+    call    gp10x_lists_save
+    mov     qword [pl_s], -1
+    ret
+
+pass_walk_end:
+    call    gp10x_lists_restore
+    mov     qword [pl_s], -1                    ; the run takes its first pass again
+    mov     qword [pl_n], -1
     ret
