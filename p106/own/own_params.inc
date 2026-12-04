@@ -7,12 +7,13 @@
 ; whatever RAM address the loader chose.
 ; ============================================================================
 
-%define OWN_VERSION     1
+%define OWN_VERSION     2                       ; 2: the reply mode (LA90 step 2)
 %define OWN_MAXCARD     16
 %define OWN_MAXRAM      32
 %define OWN_MAXDMAR     8
 %define OWN_MAXBRIDGE   8
 %define OWN_NCLK        320                     ; 0x137000..0x1373fc (256 words), 0x132000..0x1320fc (64 words)
+%define OWN_MAXFREE     16
 
 ; ---- the image header (offset 0 of own.bin)
 %define IH_JMP          0x00                    ; jmp near start
@@ -28,6 +29,7 @@
 %define IH_HTEXT        0x38                    ; u32: offset of the hosted run's text buffer,
 %define IH_HLEN         0x3c                    ; u32:   of its length (u32),
 %define IH_HTEXT_SIZE   0x40                    ; u32:   and the buffer's size
+%define IH_LAYER        0x44                    ; u32: offset of layer_hosted (the hosted reply's system calls; LA90 step 2)
 %define IH_SIZE         0x100
 %define HTEXT_SIZE      0x40000
 
@@ -60,12 +62,34 @@
 %define PB_NOTE         0x2a0                   ; 96 bytes of text (the loader's: when, where from)
 %define PB_CARD         0x300                   ; OWN_MAXCARD x PC_SIZE
 %define PC_SIZE         0x600
-%define PB_SIZE         (PB_CARD + OWN_MAXCARD * PC_SIZE)
+; ---- after the cards (version 2: the reply mode, LA90 step 2)
+%define PB_HCB          0x6300                  ; u64: hosted only: the loader's callbacks (HCB_*), else 0
+%define PB_ELF_LO       0x6308                  ; u64: the reply program's image: first address (its link address),
+%define PB_ELF_HI       0x6310                  ; u64:   end (page-rounded),
+%define PB_ELF_ENTRY    0x6318                  ; u64:   entry
+%define PB_BLOB         0x6320                  ; u64: the files handed over (own_blob.inc; physical = its address after
+%define PB_BLOB_SIZE    0x6328                  ; u64:   the switch, the loader's copy when hosted)
+%define PB_N_FREE       0x6330                  ; u32: RAM the program may use (2 MiB-aligned ranges, after the switch)
+%define PB_TEMP_STOP    0x6334                  ; u32: a card at this many degrees stops the run (the kit's 70)
+%define PB_FREE         0x6338                  ; OWN_MAXFREE x (u64 start, u64 end)
+%define PB_SIZE         0x6500
 
 %define OWN_F_FAULT     1                       ; exception self-test: a page fault once the screen is up
 %define OWN_F_HOSTED    2                       ; called by a Linux process (own_load --hosted): no CPU or PCI setup,
                                                 ; no flush page, text into a buffer; BAR fields are virtual addresses
 %define OWN_F_NOLAUNCH  4                       ; everything but ringing the doorbell
+%define OWN_F_REPLY     8                       ; the reply mode (LA90 step 2): the cards set up, then the reply program
+                                                ; run from its holder's state with the layer (own_layer.asm)
+%define OWN_F_PREFLIGHT 16                      ; the reply mode, hosted: stop at the program's first pass (its resume
+                                                ; done, nothing sent to the cards), so the hold stays usable
+
+; ---- the hosted callbacks (PB_HCB; System V functions of the loader)
+%define HCB_WRITE       0x00                    ; (text, bytes): the program's console
+%define HCB_MAP_PHYS    0x08                    ; (va, pa, bytes, cache 1 WC / 3 UC) -> 0, or -errno: a card's BAR
+%define HCB_MAP_ANON    0x10                    ; (va, bytes) -> 0, or -errno: zeroed memory at va
+%define HCB_EXIT        0x18                    ; (code): does not return
+%define HCB_SELECTOR    0x20                    ; u64: the address of the system call dispatch selector byte
+%define HCB_FILE_OUT    0x28                    ; (path, data, bytes): a file the program wrote (may be 0)
 
 ; ---- one card's record (at PB_CARD + k * PC_SIZE)
 %define PC_BDF          0x000                   ; u32 bus << 8 | dev << 3 | fn
@@ -97,8 +121,29 @@
 %define PC_BRIDGE       0x090                   ; OWN_MAXBRIDGE x u32 BDF
 %define PC_RMARK        0x0b0                   ; 4 x u32: the ring's marker,
 %define PC_RMARK_OFF    0x0c0                   ; u32 at this offset from the ring
+%define PC_BAR0_PA      0x0c8                   ; u64 BAR0, physical (also when hosted; version 2)
+%define PC_BAR1_PA      0x0d0                   ; u64 BAR1, physical
 %define PC_CLK          0x100                   ; OWN_NCLK x u32: the clock words before the switch
 
 %define PCF_PRESENT     1
 %define PCF_HOLDER      2                       ; the holder's fields are filled
 %define PCF_CLK         4                       ; PC_CLK and PC_BOOT0.. read before the switch
+
+; ---- the files handed over (PB_BLOB; the loader writes it, the layer serves it as files; LA90 step 2)
+%define BL_MAGIC        0x00                    ; 'LA90BLOB'
+%define BL_VERSION      0x08                    ; u32 1
+%define BL_NFILE        0x0c                    ; u32
+%define BL_FILES        0x10                    ; u64: offset of the file records
+%define BL_ARGC         0x18                    ; u32: the program's arguments,
+%define BL_ARGV         0x20                    ; u64:   their offset (argc strings, each ending in 0)
+%define BL_SIZE         0x40
+%define FR_PATH         0x000                   ; 256 bytes: the path the program opens (absolute, normalized)
+%define FR_KIND         0x100                   ; u32: FK_*
+%define FR_NRANGE       0x104                   ; u32: FK_ROWS: the ranges handed over
+%define FR_FSIZE        0x108                   ; u64: the file's size (what fstat says)
+%define FR_DATA         0x110                   ; u64: FK_DATA: offset of its bytes; FK_ROWS: of its ranges
+%define FR_SIZE         0x140
+%define FK_DATA         1                       ; the whole file
+%define FK_ROWS         2                       ; parts of it: ranges (u64 file offset, u64 bytes, u64 offset in the blob)
+%define RG_SIZE         24
+%define BLOB_VOCAB      "/own/vocab"            ; the model's token texts (u32 n, u32 ends[n], bytes), for the screen

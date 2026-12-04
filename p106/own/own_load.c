@@ -8,6 +8,16 @@
 //   own_load [options] <own.bin> --hosted     no kexec: the program's card code called here (BAR0 and BAR1 mapped
 //                                             through sysfs), its report printed; no PCI writes, no flush page
 //   own_load --unload                         unload a loaded image
+//   own_load [options] <own.bin> [--exec | --hosted] --reply <program> --state <state file> [--tree <dir>]...
+//            [--file <path>]... [--rows <manifest>] [--vocab <gguf>] -- <the program's arguments>
+//                                             LA90 step 2, the reply mode: after setting the cards up, own.bin runs
+//                                             <program> (the reply test, the holder's binary) from its holder's state
+//                                             through its layer (own_layer.asm): the program's image goes at its link
+//                                             address and a blob of files (the program itself as /proc/self/exe, the
+//                                             state file, every file of each --tree, each --file, the ranges of the
+//                                             --rows manifest, the token texts of --vocab) beside own.bin, as kexec
+//                                             segments; --hosted runs the program here, its system calls caught by
+//                                             Linux's system call user dispatch and served by the same layer
 // options:
 //   --keep <dir>      the holder's reports <dir>/keep90_<k>.out for card k (k: the NVIDIA 3D controllers in PCI order;
 //                     the holder is kern_keep, LA73 step 4a's: Miner Llama's mul_mat_vec_bf16_pascal prepared in card
@@ -18,6 +28,12 @@
 //   --dest <hex>      the image's physical address (default 0x1000000), inside System RAM
 //   --vram-mb <n>     each card's memory (default 6144)
 //   --save <file>     write the filled image
+//   --temp-stop <C>   the reply mode: a card at this temperature stops the run (default 70, the kit's watchdog)
+//   --out-dir <dir>   the hosted reply: the files the program writes (the reply's inputs) saved here by name
+//   --preflight       the hosted reply stops at the program's first pass: its resume done (every mapping made again
+//                     and checked, the channels idle), nothing sent to the cards, so the hold stays usable for a switch
+//   --qemu <MiB>      the reply mode for the QEMU bench: no framebuffer, PCI or IOMMU read here, System RAM taken as
+//                     [1 MiB, <MiB> MiB), no kexec; with --save-segs <file> the segments written for qemu_entry
 //
 // What it reads: the firmware framebuffer from /sys/kernel/boot_params (the kernel's screen_info: it must be the EFI
 // or VESA linear framebuffer, and the display device it lives in must have no driver bound, since i915 switches the
@@ -26,7 +42,8 @@
 // word, the thermal sensor and the clock words clk_regs.c reads (0x137000-0x1373fc, 0x132000-0x1320fc); the TSC's rate
 // against CLOCK_MONOTONIC_RAW.
 //
-// Build (static): gcc -O2 -static -Wall -o own_load own_load.c
+// Build (static, away from the reply program's link address 0x400000):
+//   gcc -O2 -static -Wl,-Ttext-segment=0x10000000 -Wall -o own_load own_load.c
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -37,7 +54,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <ucontext.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -139,20 +159,483 @@ static uint64_t tsc_rate(void) {
     return (uint64_t) ((t1 - t0) / s);
 }
 
+// ============================================================================
+// the reply mode (LA90 step 2): the program's image, the blob of files, the hosted run
+// ============================================================================
+#define UNFIXED_VA 0x700000000000ull         // own_layer.asm: where the layer places mappings the program lets it place
+#define MAXBLOBFILE 4096
+
+struct bfile { char path[256]; uint32_t kind; uint64_t fsize; uint8_t * data; size_t dlen; struct own_range * rg; uint32_t nrg; };
+static struct bfile bfiles[MAXBLOBFILE];
+static int nbfile;
+
+static void norm_path(const char * in, char * out, size_t n) {     // as own_layer.asm's path_norm: by name only
+    char tmp[1024];
+    size_t o = 0;
+    tmp[o++] = '/';
+    const char * p = in;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char * q = p;
+        while (*q && *q != '/') q++;
+        size_t l = (size_t) (q - p);
+        if (l == 1 && p[0] == '.') {
+        } else if (l == 2 && p[0] == '.' && p[1] == '.') {
+            if (o > 1) {
+                o--;
+                while (o > 1 && tmp[o - 1] != '/') o--;
+            }
+        } else if (o + l + 2 < sizeof(tmp)) {
+            memcpy(tmp + o, p, l);
+            o += l;
+            tmp[o++] = '/';
+        }
+        p = q;
+    }
+    if (o > 1) o--;
+    tmp[o] = 0;
+    snprintf(out, n, "%s", tmp);
+}
+
+static struct bfile * bfile_find(const char * path) {
+    for (int i = 0; i < nbfile; i++)
+        if (!strcmp(bfiles[i].path, path)) return &bfiles[i];
+    return NULL;
+}
+
+static struct bfile * bfile_new(const char * path_in) {
+    char np[1024];
+    norm_path(path_in, np, sizeof(np));
+    if (strlen(np) >= 256) {
+        fprintf(stderr, "blob: path too long: %s\n", np);
+        exit(1);
+    }
+    struct bfile * f = bfile_find(np);
+    if (f) return f;
+    if (nbfile >= MAXBLOBFILE) {
+        fprintf(stderr, "blob: more than %d files\n", MAXBLOBFILE);
+        exit(1);
+    }
+    f = &bfiles[nbfile++];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->path, sizeof(f->path), "%s", np);
+    return f;
+}
+
+static void blob_add_data(const char * as_path, const char * from) {
+    uint8_t * d;
+    size_t n;
+    if (!read_all(from, &d, &n)) {
+        perror(from);
+        exit(1);
+    }
+    struct bfile * f = bfile_new(as_path);
+    f->kind = FK_DATA;
+    f->data = d;
+    f->dlen = n;
+    f->fsize = n;
+}
+
+static void blob_add_tree(const char * dir) {
+    DIR * dd = opendir(dir);
+    if (!dd) {
+        perror(dir);
+        exit(1);
+    }
+    struct dirent * e;
+    int n = 0;
+    while ((e = readdir(dd))) {
+        char p[PATH_MAX];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+        if (e->d_name[0] == '.' || stat(p, &st) || !S_ISREG(st.st_mode)) continue;
+        blob_add_data(p, p);
+        n++;
+    }
+    closedir(dd);
+    printf("blob: %d files from %s\n", n, dir);
+}
+
+// --rows: lines "<path> <offset> <bytes>" ("#" starts a comment): those ranges of each file, read now
+static void blob_add_rows(const char * manifest) {
+    FILE * m = fopen(manifest, "r");
+    if (!m) {
+        perror(manifest);
+        exit(1);
+    }
+    char line[2048];
+    int nr = 0;
+    uint64_t bytes = 0;
+    while (fgets(line, sizeof(line), m)) {
+        char * h = strchr(line, '#');
+        if (h) *h = 0;
+        char path[1024];
+        unsigned long long off, len;
+        if (sscanf(line, "%1023s %llu %llu", path, &off, &len) != 3) continue;
+        struct bfile * f = bfile_new(path);
+        if (f->kind == FK_DATA) continue;
+        int dup = 0;
+        for (uint32_t i = 0; i < f->nrg; i++)
+            if (f->rg[i].off == off && f->rg[i].len == len) dup = 1;
+        if (dup) continue;
+        if (!f->kind) {
+            struct stat st;
+            if (stat(path, &st)) {
+                perror(path);
+                exit(1);
+            }
+            f->kind = FK_ROWS;
+            f->fsize = (uint64_t) st.st_size;
+        }
+        if (off + len > f->fsize) {
+            fprintf(stderr, "%s: range %llu+%llu past the file's end %llu\n", path, off, len, (unsigned long long) f->fsize);
+            exit(1);
+        }
+        f->rg = realloc(f->rg, (f->nrg + 1) * sizeof(*f->rg));
+        f->rg[f->nrg].off = off;
+        f->rg[f->nrg].len = len;
+        f->rg[f->nrg].at = f->dlen;                  // relative to the file's data until the blob is laid out
+        f->data = realloc(f->data, f->dlen + len);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0 || pread(fd, f->data + f->dlen, len, (off_t) off) != (ssize_t) len) {
+            perror(path);
+            exit(1);
+        }
+        close(fd);
+        f->dlen += len;
+        f->nrg++;
+        nr++;
+        bytes += len;
+    }
+    fclose(m);
+    printf("blob: %d ranges, %llu bytes, from %s\n", nr, (unsigned long long) bytes, manifest);
+}
+
+// --vocab: tokenizer.ggml.tokens from a GGUF's metadata, each token's text back to its bytes (byte-level BPE)
+static uint64_t g_u(FILE * f, int n) {
+    uint64_t v = 0;
+    if (fread(&v, 1, (size_t) n, f) != (size_t) n) {
+        fprintf(stderr, "vocab: short GGUF\n");
+        exit(1);
+    }
+    return v;
+}
+static void g_skip(FILE * f, uint32_t t);
+static void g_skip_n(FILE * f, uint32_t t, uint64_t n) {
+    static const int sz[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
+    if (t < 13 && sz[t]) {
+        fseeko(f, (off_t) (sz[t] * n), SEEK_CUR);
+        return;
+    }
+    for (uint64_t i = 0; i < n; i++) g_skip(f, t);
+}
+static void g_skip(FILE * f, uint32_t t) {
+    if (t == 8) {
+        uint64_t l = g_u(f, 8);
+        fseeko(f, (off_t) l, SEEK_CUR);
+    } else if (t == 9) {
+        uint32_t et = (uint32_t) g_u(f, 4);
+        uint64_t n = g_u(f, 8);
+        g_skip_n(f, et, n);
+    } else g_skip_n(f, t, 1);
+}
+
+static void blob_add_vocab(const char * gguf) {
+    FILE * f = fopen(gguf, "rb");
+    if (!f) {
+        perror(gguf);
+        exit(1);
+    }
+    if (g_u(f, 4) != 0x46554747u) {
+        fprintf(stderr, "%s: not a GGUF\n", gguf);
+        exit(1);
+    }
+    g_u(f, 4);
+    g_u(f, 8);
+    uint64_t nkv = g_u(f, 8);
+    int u2b[512];
+    for (int i = 0; i < 512; i++) u2b[i] = -1;
+    for (int b = 0, k = 0; b < 256; b++) {
+        int self = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174);
+        u2b[self ? b : 256 + k++] = b;
+    }
+    for (uint64_t i = 0; i < nkv; i++) {
+        uint64_t kl = g_u(f, 8);
+        char key[256] = "";
+        if (kl < sizeof(key)) {
+            if (fread(key, 1, kl, f) != kl) exit(1);
+            key[kl] = 0;
+        } else fseeko(f, (off_t) kl, SEEK_CUR);
+        uint32_t t = (uint32_t) g_u(f, 4);
+        if (strcmp(key, "tokenizer.ggml.tokens") || t != 9) {
+            g_skip(f, t);
+            continue;
+        }
+        uint32_t et = (uint32_t) g_u(f, 4);
+        uint64_t n = g_u(f, 8);
+        if (et != 8 || n > 10000000) break;
+        size_t cap = n * 8 + 4096, len = 4 + 4 * n;
+        uint8_t * out = calloc(1, cap);
+        *(uint32_t *) out = (uint32_t) n;
+        for (uint64_t k = 0; k < n; k++) {
+            uint64_t l = g_u(f, 8);
+            uint8_t s[4096];
+            size_t rl = l < sizeof(s) ? l : sizeof(s);
+            if (fread(s, 1, rl, f) != rl) exit(1);
+            if (l > rl) fseeko(f, (off_t) (l - rl), SEEK_CUR);
+            for (size_t j = 0; j < rl;) {
+                uint32_t cp = s[j];
+                int w = cp < 0x80 ? 1 : cp < 0xe0 ? 2 : cp < 0xf0 ? 3 : 4;
+                if (w > 1) {
+                    cp &= 0xff >> (w + 1);
+                    for (int q = 1; q < w && j + (size_t) q < rl; q++) cp = cp << 6 | (s[j + q] & 0x3f);
+                }
+                if (len + 4 >= cap) out = realloc(out, cap *= 2);
+                if (cp < 512 && u2b[cp] >= 0) out[len++] = (uint8_t) u2b[cp];
+                else for (int q = 0; q < w && j + (size_t) q < rl; q++) out[len++] = s[j + q];
+                j += (size_t) w;
+            }
+            ((uint32_t *) (out + 4))[k] = (uint32_t) (len - 4 - 4 * n);
+        }
+        fclose(f);
+        struct bfile * b = bfile_new("/own/vocab");
+        b->kind = FK_DATA;
+        b->data = out;
+        b->dlen = b->fsize = len;
+        printf("blob: %llu token texts from %s (%zu bytes)\n", (unsigned long long) n, gguf, len);
+        return;
+    }
+    fclose(f);
+    fprintf(stderr, "%s: no tokenizer.ggml.tokens\n", gguf);
+    exit(1);
+}
+
+// the blob, laid out: header, records, the program's arguments, then the data (8-aligned)
+static uint8_t * blob_make(int argc, char ** argv, size_t * outn) {
+    size_t off = sizeof(struct own_blob) + (size_t) nbfile * sizeof(struct own_file);
+    size_t argv_off = off;
+    for (int i = 0; i < argc; i++) off += strlen(argv[i]) + 1;
+    off = (off + 4095) & ~(size_t) 4095;
+    size_t total = off;
+    for (int i = 0; i < nbfile; i++) total += ((bfiles[i].dlen + 7) & ~(size_t) 7) + bfiles[i].nrg * sizeof(struct own_range);
+    total = (total + 4095) & ~(size_t) 4095;
+    uint8_t * b = calloc(1, total);
+    struct own_blob * h = (struct own_blob *) b;
+    memcpy(h->magic, "LA90BLOB", 8);
+    h->version = 1;
+    h->n_file = (uint32_t) nbfile;
+    h->files = sizeof(struct own_blob);
+    h->argc = (uint32_t) argc;
+    h->argv = argv_off;
+    char * a = (char *) b + argv_off;
+    for (int i = 0; i < argc; i++) {
+        strcpy(a, argv[i]);
+        a += strlen(argv[i]) + 1;
+    }
+    for (int i = 0; i < nbfile; i++) {
+        struct bfile * f = &bfiles[i];
+        struct own_file * r = (struct own_file *) (b + h->files) + i;
+        memcpy(r->path, f->path, sizeof(r->path));
+        r->kind = f->kind ? f->kind : FK_ROWS;
+        r->fsize = f->fsize;
+        size_t data_at = off;
+        memcpy(b + off, f->data, f->dlen);
+        off += (f->dlen + 7) & ~(size_t) 7;
+        if (r->kind == FK_ROWS) {
+            r->n_range = f->nrg;
+            r->data = off;
+            for (uint32_t k = 0; k < f->nrg; k++) {
+                struct own_range g = f->rg[k];
+                g.at += data_at;
+                memcpy(b + off, &g, sizeof(g));
+                off += sizeof(g);
+            }
+        } else r->data = data_at;
+    }
+    *outn = total;
+    return b;
+}
+
+// the program's image: its PT_LOAD segments laid out from the lowest address (page-aligned)
+struct elf_img { uint8_t * img; uint64_t lo, hi, entry, filesz; };
+static int elf_load(const uint8_t * f, size_t n, struct elf_img * e) {
+    if (n < 64 || memcmp(f, "\177ELF\2\1", 6) || *(uint16_t *) (f + 16) != 2 || *(uint16_t *) (f + 18) != 62) return 0;
+    uint64_t phoff = *(uint64_t *) (f + 32);
+    uint16_t phes = *(uint16_t *) (f + 54), phn = *(uint16_t *) (f + 56);
+    e->entry = *(uint64_t *) (f + 24);
+    e->lo = ~0ull;
+    e->hi = 0;
+    e->filesz = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < phn; i++) {
+            const uint8_t * ph = f + phoff + (size_t) i * phes;
+            if (phoff + (size_t) (i + 1) * phes > n || *(uint32_t *) ph != 1) continue;
+            uint64_t off = *(uint64_t *) (ph + 8), va = *(uint64_t *) (ph + 16), fsz = *(uint64_t *) (ph + 32),
+                     msz = *(uint64_t *) (ph + 40);
+            if (off + fsz > n || fsz > msz) return 0;
+            if (pass == 0) {
+                if ((va & ~0xfffull) < e->lo) e->lo = va & ~0xfffull;
+                if (va + msz > e->hi) e->hi = va + msz;
+            } else {
+                memcpy(e->img + (va - e->lo), f + off, fsz);
+                if (va + fsz - e->lo > e->filesz) e->filesz = va + fsz - e->lo;
+            }
+        }
+        if (pass == 0) {
+            if (e->lo == ~0ull) return 0;
+            e->hi = (e->hi + 0xfff) & ~0xfffull;
+            e->img = calloc(1, e->hi - e->lo);
+        }
+    }
+    e->filesz = (e->filesz + 0xfff) & ~0xfffull;
+    return 1;
+}
+
+static uint64_t fnv1a(const uint8_t * p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+
+static int overlaps(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a < d && c < b; }
+
+// ---- the hosted reply: the loader's callbacks for own.bin's layer, and the system call user dispatch
+#ifndef PR_SET_SYSCALL_USER_DISPATCH
+#define PR_SET_SYSCALL_USER_DISPATCH 59
+#endif
+#define SUD_ON 1
+#define SUD_ALLOW 0
+#define SUD_BLOCK 1
+extern char __executable_start[], etext[];
+static volatile char sud_selector = SUD_ALLOW;
+static int64_t (*layer_fn)(int64_t *);
+static struct own_params * h_pb;
+static char ** h_cards;
+static int h_res_fd[OWN_MAXCARD][3];
+static const char * h_out_dir;
+static uint64_t h_t0;
+
+static void hc_write(const char * b, uint64_t n) {
+    while (n) {
+        ssize_t w = write(1, b, n);
+        if (w <= 0) return;
+        b += w;
+        n -= (uint64_t) w;
+    }
+}
+
+static int64_t hc_map_phys(uint64_t va, uint64_t pa, uint64_t len, uint64_t cache) {
+    for (unsigned k = 0; k < h_pb->n_card; k++) {
+        struct own_card * c = &h_pb->card[k];
+        int which = -1;
+        uint64_t off = 0;
+        if (pa >= c->bar0_pa && pa + len <= c->bar0_pa + c->bar0_size) which = 0, off = pa - c->bar0_pa;
+        else if (pa >= c->bar1_pa && pa + len <= c->bar1_pa + c->bar1_size) which = cache == 1 ? 2 : 1, off = pa - c->bar1_pa;
+        if (which < 0) continue;
+        if (!h_res_fd[k][which]) {
+            static const char * leaf[3] = {"resource0", "resource1", "resource1_wc"};
+            char p[PATH_MAX];
+            snprintf(p, sizeof(p), "/sys/bus/pci/devices/%s/%s", h_cards[k], leaf[which]);
+            int fd = open(p, O_RDWR | (which == 2 ? 0 : O_SYNC));
+            if (fd < 0 && which == 2) {
+                snprintf(p, sizeof(p), "/sys/bus/pci/devices/%s/resource1", h_cards[k]);
+                fd = open(p, O_RDWR | O_SYNC);
+            }
+            if (fd < 0) return -errno;
+            h_res_fd[k][which] = fd + 1;
+        }
+        void * m = mmap((void *) va, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, h_res_fd[k][which] - 1, (off_t) off);
+        if (m == MAP_FAILED) return -errno;
+        if ((uint64_t) (uintptr_t) m != va) return -EEXIST;
+        return 0;
+    }
+    return -ENODEV;
+}
+
+static int64_t hc_map_anon(uint64_t va, uint64_t len) {
+    void * m = mmap((void *) va, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (m == MAP_FAILED) return -errno;
+    return (uint64_t) (uintptr_t) m == va ? 0 : -EEXIST;
+}
+
+static void hc_exit(uint64_t code) {
+    char b[160];
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    int n = snprintf(b, sizeof(b), "\n---- hosted reply: the program exited with code %llu, %.3f s after the hosted run began\n",
+                     (unsigned long long) code, ((uint64_t) t.tv_sec * 1000000000ull + (uint64_t) t.tv_nsec - h_t0) / 1e9);
+    hc_write(b, (uint64_t) n);
+    _exit((int) code);
+}
+
+static void hc_file_out(const char * path, const void * d, uint64_t n) {
+    if (!h_out_dir) return;
+    const char * base = strrchr(path, '/');
+    char p[PATH_MAX];
+    snprintf(p, sizeof(p), "%s/%s", h_out_dir, base ? base + 1 : path);
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    if (write(fd, d, n) != (ssize_t) n) perror(p);
+    close(fd);
+}
+
+static void on_sigsys(int sig, siginfo_t * si, void * ctx) {
+    (void) sig;
+    sud_selector = SUD_ALLOW;
+    greg_t * g = ((ucontext_t *) ctx)->uc_mcontext.gregs;
+    int64_t a[7] = {si->si_syscall, g[REG_RDI], g[REG_RSI], g[REG_RDX], g[REG_R10], g[REG_R8], g[REG_R9]};
+    g[REG_RAX] = layer_fn(a);
+    sud_selector = SUD_BLOCK;
+}
+
+static void on_fault(int sig, siginfo_t * si, void * ctx) {
+    sud_selector = SUD_ALLOW;
+    greg_t * g = ((ucontext_t *) ctx)->uc_mcontext.gregs;
+    char b[256];
+    int n = snprintf(b, sizeof(b), "\n---- hosted reply: signal %d at RIP %#llx, address %#llx (RSP %#llx): stopped\n", sig,
+                     (unsigned long long) g[REG_RIP], (unsigned long long) (uintptr_t) si->si_addr, (unsigned long long) g[REG_RSP]);
+    hc_write(b, (uint64_t) n);
+    _exit(128 + sig);
+}
+
 static void usage(void) {
     fprintf(stderr, "usage: own_load [--keep <dir>] [--allow-i915] [--fault] [--no-launch] [--dest <hex>] [--vram-mb <n>]\n"
                     "                [--save <file>] <own.bin> [--exec | --hosted]\n"
+                    "       own_load [options] <own.bin> [--exec | --hosted] --reply <program> --state <file> [--tree <dir>]...\n"
+                    "                [--file <path>]... [--rows <manifest>] [--vocab <gguf>] [--temp-stop <C>] [--out-dir <dir>]\n"
+                    "                [--qemu <MiB> --save-segs <file>] -- <the program's arguments>\n"
                     "       own_load --unload\n");
 }
 
 int main(int argc, char ** argv) {
     const char * img_path = NULL, * keep_dir = NULL, * save_path = NULL;
-    int exec = 0, hosted = 0, allow_i915 = 0, fault = 0, nolaunch = 0;
+    const char * reply_path = NULL, * state_path = NULL, * rows_path = NULL, * vocab_path = NULL, * segs_path = NULL;
+    const char * trees[16], * files[64];
+    int ntree = 0, nfile = 0, prog_argc = 0;
+    char ** prog_argv = NULL;
+    unsigned temp_stop = 70, qemu_mb = 0;
+    int exec = 0, hosted = 0, allow_i915 = 0, fault = 0, nolaunch = 0, dest_set = 0, preflight = 0;
     uint64_t dest = 0x1000000;
     unsigned vram_mb = 6144;
     for (int a = 1; a < argc; a++) {
         const char * s = argv[a];
-        if (!strcmp(s, "--unload")) {
+        if (!strcmp(s, "--")) {
+            prog_argv = argv + a + 1;
+            prog_argc = argc - a - 1;
+            break;
+        } else if (!strcmp(s, "--reply") && a + 1 < argc) reply_path = argv[++a];
+        else if (!strcmp(s, "--state") && a + 1 < argc) state_path = argv[++a];
+        else if (!strcmp(s, "--rows") && a + 1 < argc) rows_path = argv[++a];
+        else if (!strcmp(s, "--vocab") && a + 1 < argc) vocab_path = argv[++a];
+        else if (!strcmp(s, "--tree") && a + 1 < argc && ntree < 16) trees[ntree++] = argv[++a];
+        else if (!strcmp(s, "--file") && a + 1 < argc && nfile < 64) files[nfile++] = argv[++a];
+        else if (!strcmp(s, "--temp-stop") && a + 1 < argc) temp_stop = (unsigned) atoi(argv[++a]);
+        else if (!strcmp(s, "--out-dir") && a + 1 < argc) h_out_dir = argv[++a];
+        else if (!strcmp(s, "--qemu") && a + 1 < argc) qemu_mb = (unsigned) atoi(argv[++a]);
+        else if (!strcmp(s, "--save-segs") && a + 1 < argc) segs_path = argv[++a];
+        else if (!strcmp(s, "--preflight")) preflight = 1;
+        else if (!strcmp(s, "--unload")) {
             if (syscall(SYS_kexec_load, 0UL, 0UL, NULL, 0UL) != 0) {
                 perror("kexec_load(unload)");
                 return 1;
@@ -161,7 +644,7 @@ int main(int argc, char ** argv) {
             return 0;
         } else if (!strcmp(s, "--keep") && a + 1 < argc) keep_dir = argv[++a];
         else if (!strcmp(s, "--save") && a + 1 < argc) save_path = argv[++a];
-        else if (!strcmp(s, "--dest") && a + 1 < argc) dest = strtoull(argv[++a], NULL, 16);
+        else if (!strcmp(s, "--dest") && a + 1 < argc) dest = strtoull(argv[++a], NULL, 16), dest_set = 1;
         else if (!strcmp(s, "--vram-mb") && a + 1 < argc) vram_mb = (unsigned) atoi(argv[++a]);
         else if (!strcmp(s, "--allow-i915")) allow_i915 = 1;
         else if (!strcmp(s, "--fault")) fault = 1;
@@ -183,6 +666,19 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "--exec does not go with --hosted or --allow-i915\n");
         return 2;
     }
+    if (reply_path && (!state_path || !prog_argc)) {
+        fprintf(stderr, "--reply needs --state and the program's arguments after --\n");
+        return 2;
+    }
+    if (preflight && (!reply_path || !hosted)) {
+        fprintf(stderr, "--preflight is for the hosted reply\n");
+        return 2;
+    }
+    if (qemu_mb && (!reply_path || exec || hosted || !segs_path)) {
+        fprintf(stderr, "--qemu is for the reply mode with --save-segs, without --exec or --hosted\n");
+        return 2;
+    }
+    if (reply_path && !dest_set) dest = 0x4000000;     // 64 MiB: above the reply program's image (0x400000 up)
     // ---- the image
     uint8_t * file;
     size_t fsize;
@@ -210,10 +706,23 @@ int main(int argc, char ** argv) {
     memset(pb, 0, sizeof(*pb));
     memcpy(&pb->magic, "LA90PARM", 8);
     pb->version = OWN_VERSION;
-    pb->flags = (fault ? OWN_F_FAULT : 0) | (nolaunch ? OWN_F_NOLAUNCH : 0) | (hosted ? OWN_F_HOSTED : 0);
+    pb->flags = (fault ? OWN_F_FAULT : 0) | (nolaunch ? OWN_F_NOLAUNCH : 0) | (hosted ? OWN_F_HOSTED : 0) |
+                (reply_path ? OWN_F_REPLY : 0) | (preflight ? OWN_F_PREFLIGHT : 0);
+    pb->temp_stop = temp_stop;
     pb->unix_time = (uint64_t) time(NULL);
     printf("own.bin: %zu bytes, %zu in memory\n", fsize, memsz);
 
+    char * cards[OWN_MAXCARD];
+    int nc = 0;
+    if (qemu_mb) {
+        // ---- the QEMU bench: qemu_entry fills the framebuffer and System RAM; no card, no IOMMU
+        pb->n_ram = 1;
+        pb->ram[0][0] = 0x100000;
+        pb->ram[0][1] = (uint64_t) qemu_mb << 20;
+        printf("QEMU bench: System RAM taken as [1 MiB, %u MiB), no card\n", qemu_mb);
+        goto cards_done;
+    }
+    {
     // ---- the framebuffer the firmware left (the kernel's screen_info)
     uint8_t * bp;
     size_t bpn;
@@ -259,8 +768,6 @@ int main(int argc, char ** argv) {
     closedir(d);
     qsort(names, nn, sizeof(names[0]), cmp_str);
     char disp[64] = "", disp_drv[64] = "";
-    char * cards[OWN_MAXCARD];
-    int nc = 0;
     for (int i = 0; i < nn; i++) {
         for (int b = 0; b < 6 && !disp[0]; b++) {
             uint64_t s, z;
@@ -348,6 +855,8 @@ int main(int argc, char ** argv) {
             fprintf(stderr, "card %s: BARs?\n", cards[k]);
             return 1;
         }
+        c->bar0_pa = c->bar0;
+        c->bar1_pa = c->bar1;
         if (c->bar0 + c->bar0_size > (512ull << 30) || c->bar1 + c->bar1_size > (512ull << 30)) {
             fprintf(stderr, "card %s: a BAR above 512 GiB, which the program does not map\n", cards[k]);
             return 1;
@@ -446,6 +955,8 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "a holder's report is missing or incomplete: refused\n");
         return 1;
     }
+    }
+cards_done:
     pb->tsc_hz = tsc_rate();
     struct utsname un;
     uname(&un);
@@ -454,6 +965,155 @@ int main(int argc, char ** argv) {
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", gmtime(&now));
     snprintf(pb->note, sizeof(pb->note), "own_load %.20s UTC, Linux %.30s, %d cards", ts, un.release, nc);
     printf("TSC %llu Hz; %d cards; note \"%s\"\n", (unsigned long long) pb->tsc_hz, nc, pb->note);
+
+    // ---- the reply mode (LA90 step 2): the program's image and the files it reads, handed over in memory
+    struct elf_img elf;
+    memset(&elf, 0, sizeof(elf));
+    uint8_t * blobm = NULL;
+    size_t blobn = 0;
+    uint64_t blob_pa = 0;
+    if (reply_path) {
+        uint8_t * pf;
+        size_t pn;
+        if (!read_all(reply_path, &pf, &pn) || !elf_load(pf, pn, &elf)) {
+            fprintf(stderr, "%s: not a static x86-64 ELF program\n", reply_path);
+            return 1;
+        }
+        printf("program: %s, %zu bytes, image %#llx..%#llx (%llu bytes from the file), entry %#llx\n", reply_path, pn,
+               (unsigned long long) elf.lo, (unsigned long long) elf.hi, (unsigned long long) elf.filesz,
+               (unsigned long long) elf.entry);
+        // the holder's state (gp10x_resume.asm's file): the same build, and its mappings where own.bin can make them
+        uint8_t * st;
+        size_t stn;
+        if (!read_all(state_path, &st, &stn) || stn < 4096 || memcmp(st, "LA79HOLD", 8)) {
+            fprintf(stderr, "%s: not a holder's state file\n", state_path);
+            return 1;
+        }
+        uint64_t exehash = *(uint64_t *) (st + 16), slo = *(uint64_t *) (st + 24), shi = *(uint64_t *) (st + 32),
+                 roff = *(uint64_t *) (st + 56), nrec = *(uint64_t *) (st + 64), spid = *(uint64_t *) (st + 112);
+        uint64_t ph = fnv1a(pf, pn);
+        if (ph != exehash) {
+            fprintf(stderr, "the state file is another build's (its hash %016llx, the program's %016llx): refused\n",
+                    (unsigned long long) exehash, (unsigned long long) ph);
+            return 1;
+        }
+        if (slo < elf.lo || shi > elf.hi || slo >= shi || roff + nrec * 320 > stn) {
+            fprintf(stderr, "the state file's range %#llx..%#llx or records do not fit the program: refused\n",
+                    (unsigned long long) slo, (unsigned long long) shi);
+            return 1;
+        }
+        int kinds[8] = {0}, bad = 0;
+        for (uint64_t i = 0; i < nrec; i++) {
+            const uint8_t * r = st + roff + i * 320;
+            uint64_t a = *(const uint64_t *) r, b = *(const uint64_t *) (r + 8);
+            uint32_t kind = *(const uint32_t *) (r + 24);
+            kinds[kind < 7 ? kind : 7]++;
+            if (kind == 0) continue;                   // the binary, its stack, vdso: the program's own again
+            const char * why = NULL;
+            if (a < (4ull << 30)) why = "below 4 GiB, which own.bin maps one to one";
+            for (unsigned k = 0; k < pb->n_ram && !why; k++)
+                if (overlaps(a, b, pb->ram[k][0], pb->ram[k][1])) why = "over System RAM's addresses";
+            if (!why && pb->fb_base && overlaps(a, b, pb->fb_base, pb->fb_base + pb->fb_size)) why = "over the framebuffer";
+            for (int k = 0; k < nc && !why; k++)
+                if (overlaps(a, b, pb->card[k].bar0_pa, pb->card[k].bar0_pa + pb->card[k].bar0_size) ||
+                    overlaps(a, b, pb->card[k].bar1_pa, pb->card[k].bar1_pa + pb->card[k].bar1_size))
+                    why = "over a card's BAR";
+            if (!why && overlaps(a, b, UNFIXED_VA, UNFIXED_VA + (1ull << 40))) why = "where the layer places its own";
+            if (!why && overlaps(a, b, elf.lo, elf.hi)) why = "over the program's image";
+            if (why) {
+                if (bad < 8) printf("  the holder's mapping %#llx..%#llx (kind %u) is %s\n", (unsigned long long) a,
+                                    (unsigned long long) b, kind, why);
+                bad++;
+            }
+            if (kind == 1) {                           // a file it mapped (the shards): there, as rows only
+                char np[1024];
+                norm_path((const char *) (r + 64), np, sizeof(np));
+                if (!bfile_find(np)) {
+                    struct bfile * f = bfile_new(np);
+                    struct stat sst;
+                    f->kind = FK_ROWS;
+                    f->fsize = stat((const char *) (r + 64), &sst) ? 0 : (uint64_t) sst.st_size;
+                }
+            }
+        }
+        printf("state: %s, %zu bytes (pid %llu), .data/.bss %#llx..%#llx, %llu mappings: %d files, %d of system memory, "
+               "%d of card memory, %d+%d USERD pages, %d other, %d left to the program\n", state_path, stn,
+               (unsigned long long) spid, (unsigned long long) slo, (unsigned long long) shi, (unsigned long long) nrec,
+               kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], kinds[6], kinds[0]);
+        if (bad) {
+            fprintf(stderr, "%d of the holder's mappings fall where own.bin cannot make them: refused\n", bad);
+            return 1;
+        }
+        // the blob
+        blob_add_data("/proc/self/exe", reply_path);
+        blob_add_data(state_path, state_path);
+        for (int i = 0; i < ntree; i++) blob_add_tree(trees[i]);
+        for (int i = 0; i < nfile; i++) blob_add_data(files[i], files[i]);
+        if (rows_path) blob_add_rows(rows_path);
+        if (vocab_path) blob_add_vocab(vocab_path);
+        char ** pa = calloc((size_t) prog_argc + 2, sizeof(char *));
+        const char * base = strrchr(reply_path, '/');
+        pa[0] = (char *) (base ? base + 1 : reply_path);
+        for (int i = 0; i < prog_argc; i++) pa[i + 1] = prog_argv[i];
+        blobm = blob_make(prog_argc + 1, pa, &blobn);
+        printf("blob: %d files, %zu bytes; the program's arguments:", nbfile, blobn);
+        for (int i = 0; i <= prog_argc; i++) printf(" %s", pa[i]);
+        printf("\n");
+        pb->elf_lo = elf.lo;
+        pb->elf_hi = elf.hi;
+        pb->elf_entry = elf.entry;
+        pb->blob_size = blobn;
+        if (!hosted) {
+            // after the switch: the image at its own address, own.bin at dest, the blob after it; the rest is the
+            // program's RAM (2 MiB-aligned, from 16 MiB up)
+            blob_pa = (dest + memsz + 0x1fffff) & ~0x1fffffull;
+            uint64_t rs[4][2] = {{0, 16ull << 20}, {elf.lo, elf.hi}, {dest, dest + memsz}, {blob_pa, blob_pa + blobn}};
+            const char * rn[4] = {"", "the program's image", "own.bin", "the blob"};
+            for (int i = 1; i < 4; i++) {
+                int ok = 0;
+                for (unsigned k = 0; k < pb->n_ram; k++)
+                    if (rs[i][0] >= pb->ram[k][0] && rs[i][1] <= pb->ram[k][1]) ok = 1;
+                for (int j = 1; j < i; j++)
+                    if (overlaps(rs[i][0], rs[i][1], rs[j][0], rs[j][1])) ok = 0;
+                if (!ok) {
+                    fprintf(stderr, "%s at %#llx..%#llx is not inside System RAM or overlaps another part: refused\n", rn[i],
+                            (unsigned long long) rs[i][0], (unsigned long long) rs[i][1]);
+                    return 1;
+                }
+            }
+            for (int i = 0; i < 4; i++) {
+                rs[i][0] &= ~0x1fffffull;
+                rs[i][1] = (rs[i][1] + 0x1fffff) & ~0x1fffffull;
+            }
+            uint64_t total = 0;
+            for (unsigned k = 0; k < pb->n_ram && pb->n_free < OWN_MAXFREE; k++) {
+                uint64_t cur = (pb->ram[k][0] + 0x1fffff) & ~0x1fffffull, end = pb->ram[k][1] & ~0x1fffffull;
+                while (cur < end && pb->n_free < OWN_MAXFREE) {
+                    uint64_t next = end;
+                    int in = 0;
+                    for (int i = 0; i < 4; i++) {
+                        if (cur >= rs[i][0] && cur < rs[i][1]) {
+                            cur = rs[i][1];
+                            in = 1;
+                        } else if (rs[i][0] > cur && rs[i][0] < next) next = rs[i][0];
+                    }
+                    if (in) continue;
+                    if (next > cur) {
+                        pb->free[pb->n_free][0] = cur;
+                        pb->free[pb->n_free][1] = next;
+                        pb->n_free++;
+                        total += next - cur;
+                    }
+                    cur = next;
+                }
+            }
+            pb->blob = blob_pa;
+            printf("after the switch: the program's image at %#llx..%#llx, own.bin at %#llx, the blob at %#llx..%#llx; "
+                   "%llu MiB of RAM for the program in %u ranges\n", (unsigned long long) elf.lo, (unsigned long long) elf.hi,
+                   (unsigned long long) dest, (unsigned long long) blob_pa, (unsigned long long) (blob_pa + blobn),
+                   (unsigned long long) (total >> 20), pb->n_free);
+        }
+    }
 
     if (hosted) {
         // ---- the program's card code in this process: BARs mapped through sysfs, the image made executable
@@ -487,6 +1147,49 @@ int main(int argc, char ** argv) {
             perror("mprotect");
             return 1;
         }
+        if (reply_path) {
+            // the hosted reply: the program's image at its own address in this process, the blob as it is here, the
+            // callbacks; every system call the program makes (outside this loader's own text) raises SIGSYS
+            void * m = mmap((void *) (uintptr_t) elf.lo, elf.hi - elf.lo, PROT_READ | PROT_WRITE | PROT_EXEC,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (m != (void *) (uintptr_t) elf.lo) {
+                fprintf(stderr, "the program's image cannot go at %#llx here: %s\n", (unsigned long long) elf.lo, strerror(errno));
+                return 1;
+            }
+            memcpy(m, elf.img, elf.hi - elf.lo);
+            pb->blob = (uint64_t) (uintptr_t) blobm;
+            static struct own_hcb hcb;
+            hcb.write = hc_write;
+            hcb.map_phys = hc_map_phys;
+            hcb.map_anon = hc_map_anon;
+            hcb.exit = hc_exit;
+            hcb.selector = &sud_selector;
+            hcb.file_out = hc_file_out;
+            pb->hcb = (uint64_t) (uintptr_t) &hcb;
+            h_pb = pb;
+            h_cards = cards;
+            layer_fn = (int64_t (*)(int64_t *)) (void *) (img + h->layer);
+            struct sigaction sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.sa_flags = SA_SIGINFO;
+            sa.sa_sigaction = on_sigsys;
+            sigaction(SIGSYS, &sa, NULL);
+            sa.sa_sigaction = on_fault;
+            sigaction(SIGSEGV, &sa, NULL);
+            sigaction(SIGBUS, &sa, NULL);
+            sigaction(SIGILL, &sa, NULL);
+            sigaction(SIGFPE, &sa, NULL);
+            if (prctl(PR_SET_SYSCALL_USER_DISPATCH, SUD_ON, (unsigned long) (uintptr_t) __executable_start,
+                      (unsigned long) (etext - __executable_start), &sud_selector) != 0) {
+                perror("prctl(PR_SET_SYSCALL_USER_DISPATCH)");
+                return 1;
+            }
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            h_t0 = (uint64_t) t.tv_sec * 1000000000ull + (uint64_t) t.tv_nsec;
+            printf("hosted reply: the program's image at %#llx, system calls outside %p..%p dispatched to own.bin's layer\n",
+                   (unsigned long long) elf.lo, (void *) __executable_start, (void *) etext);
+        }
         printf("---- hosted run of the program's card code\n");
         fflush(stdout);
         int (*fn)(void) = (int (*)(void)) (void *) (img + h->hosted);
@@ -503,22 +1206,44 @@ int main(int argc, char ** argv) {
         if (!sf || fwrite(img, 1, fsize, sf) != fsize) perror(save_path);
         if (sf) fclose(sf);
     }
-    // ---- kexec_load: one segment, the file and its zeroed state, entered at its first byte
+    // ---- kexec_load: the file and its zeroed state, entered at its first byte; in the reply mode also the program's
+    // image at its own address and the blob
+    struct kexec_segment_ segs[3] = {{img, fsize, (unsigned long) dest, memsz},
+                                     {elf.img, elf.filesz, (unsigned long) elf.lo, elf.hi - elf.lo},
+                                     {blobm, blobn, (unsigned long) blob_pa, blobn}};
+    unsigned long nseg = reply_path ? 3 : 1;
+    if (segs_path) {                                   // the QEMU bench: the segments for qemu_entry, no kexec
+        FILE * sf = fopen(segs_path, "wb");
+        uint64_t hd[4] = {0, nseg, dest, 0}, off = 32 + 32 * nseg;
+        memcpy(hd, "LA90SEGS", 8);
+        int ok = sf && fwrite(hd, 8, 4, sf) == 4;
+        for (unsigned long i = 0; i < nseg && ok; i++) {
+            uint64_t e[4] = {segs[i].mem, segs[i].memsz, segs[i].bufsz, off};
+            ok = fwrite(e, 8, 4, sf) == 4;
+            off += segs[i].bufsz;
+        }
+        for (unsigned long i = 0; i < nseg && ok; i++) ok = fwrite(segs[i].buf, 1, segs[i].bufsz, sf) == segs[i].bufsz;
+        if (!sf || !ok || fclose(sf)) {
+            perror(segs_path);
+            return 1;
+        }
+        printf("segments written to %s: %lu, entry %#llx\n", segs_path, nseg, (unsigned long long) dest);
+        return 0;
+    }
     uint8_t * dis;
     size_t disn;
     if (read_all("/proc/sys/kernel/kexec_load_disabled", &dis, &disn) && disn && dis[0] != '0') {
         fprintf(stderr, "kexec_load is disabled (/proc/sys/kernel/kexec_load_disabled)\n");
         return 1;
     }
-    struct kexec_segment_ seg = {img, fsize, (unsigned long) dest, memsz};
-    if (syscall(SYS_kexec_load, (unsigned long) dest, 1UL, &seg, 0UL /* KEXEC_ARCH_DEFAULT */) != 0) {
+    if (syscall(SYS_kexec_load, (unsigned long) dest, nseg, segs, 0UL /* KEXEC_ARCH_DEFAULT */) != 0) {
         fprintf(stderr, "kexec_load: %s\n", strerror(errno));
         return 1;
     }
     uint8_t * kl;
     size_t kln;
-    printf("loaded at %#llx, entry %#llx; /sys/kernel/kexec_loaded %c\n", (unsigned long long) dest, (unsigned long long) dest,
-           read_all("/sys/kernel/kexec_loaded", &kl, &kln) && kln ? kl[0] : '?');
+    printf("loaded at %#llx, entry %#llx, %lu segments; /sys/kernel/kexec_loaded %c\n", (unsigned long long) dest,
+           (unsigned long long) dest, nseg, read_all("/sys/kernel/kexec_loaded", &kl, &kln) && kln ? kl[0] : '?');
     fflush(stdout);
     if (!exec) return 0;
     int sq = open("/proc/sysrq-trigger", O_WRONLY);

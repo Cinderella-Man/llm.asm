@@ -111,6 +111,7 @@ image_base:
     dd      hosted_text
     dd      hosted_len
     dd      HTEXT_SIZE
+    dd      layer_hosted
     times IH_SIZE - ($ - $$) db 0
 params:
     times PB_SIZE db 0
@@ -505,6 +506,14 @@ main_body:
     mov     [rel n_cards], ecx
     test    ecx, ecx
     jnz     .cards
+    test    dword [r15 + PB_FLAGS], OWN_F_REPLY
+    jz      .nocard
+    COLOR   C_WARN
+    PS      "no card (the QEMU bench): the reply program runs anyway, and stops at its first card"
+    NL
+    COLOR   C_TEXT
+    jmp     reply_run
+.nocard:
     COLOR   C_WARN
     PS      "no card: the parameter block lists none, so there is nothing to check"
     NL
@@ -524,8 +533,17 @@ main_body:
     mov     [rel n_ok], r8d
     mov     dword [rel verdict], 1
     cmp     r8d, [rel n_cards]
-    jne     .summary
+    jne     .notall
+    test    dword [r15 + PB_FLAGS], OWN_F_REPLY
+    jnz     reply_run                           ; LA90 step 2: the reply (does not return)
     mov     dword [rel verdict], 0
+    jmp     .summary
+.notall:
+    test    dword [r15 + PB_FLAGS], OWN_F_REPLY
+    jz      .summary
+    COLOR   C_BAD
+    PS      "the reply needs every card set up: not run"
+    NL
 .summary:
     cmp     dword [rel verdict], 0
     jne     .s1
@@ -791,6 +809,14 @@ card_check:
     PS      " PBDMA0 "
     PHEXD   [r12 + 0x40108], 8
     call    clk_compare
+    test    dword [r15 + PB_FLAGS], OWN_F_REPLY
+    jz      .step1
+    COLOR   C_DIM                               ; LA90 step 2: the card's state is the reply test's, its holder's
+    PS      "  the reply mode: the card's state is the reply test's (its holder's, handed over); no launch here"
+    NL
+    COLOR   C_TEXT
+    jmp     .verdict
+.step1:
     test    dword [rbp + PC_FLAGS], PCF_HOLDER
     jnz     .holder
     COLOR   C_WARN
@@ -1795,6 +1821,7 @@ isr_common:
     inc     dword [rel exc_depth]
     cmp     dword [rel exc_depth], 1
     jne     .nested
+    mov     dword [rel scroll_by], 1
     lea     r15, [rel params]
     call    exc_dump
     jmp     halt_forever
@@ -2100,41 +2127,52 @@ fixrow:                                         ; scroll when the cursor has lef
     ret
 
 ; scroll the text up one row and draw it all again
-scroll:
-    push    rax
+scroll:                                         ; by scroll_by rows (1 unless the reply's program is writing: half a
+    push    rax                                 ; screen at a time then, one redraw for many lines)
     push    rcx
     push    rdx
     push    rsi
     push    rdi
+    push    r8
+    mov     r8d, [rel scroll_by]
+    test    r8d, r8d
+    jz      .one
+    cmp     r8d, [rel rows]
+    jb      .nok
+.one:
+    mov     r8d, 1
+.nok:
     mov     ecx, [rel rows]
-    dec     ecx
-    imul    ecx, [rel cols]
+    sub     ecx, r8d
+    imul    ecx, [rel cols]                     ; cells kept
+    mov     eax, r8d
+    imul    eax, [rel cols]                     ; cells dropped
     lea     rdi, [rel sh_chr]
-    mov     esi, [rel cols]
-    add     rsi, rdi
+    lea     rsi, [rdi + rax]
     push    rcx
     rep     movsb
     pop     rcx
     lea     rdi, [rel sh_attr]
-    mov     esi, [rel cols]
-    add     rsi, rdi
+    lea     rsi, [rdi + rax]
     push    rcx
     rep     movsb
     pop     rcx
     lea     rdi, [rel sh_chr]
     add     rdi, rcx
     push    rcx
-    mov     ecx, [rel cols]
+    push    rax
+    mov     ecx, eax
     mov     al, ' '
     rep     stosb
+    pop     rax
     pop     rcx
     lea     rdi, [rel sh_attr]
     add     rdi, rcx
-    mov     ecx, [rel cols]
+    mov     ecx, eax
     mov     al, C_TEXT
     rep     stosb
     mov     eax, [rel rows]
-    dec     eax
+    sub     eax, r8d
     mov     [rel cy_], eax
     xor     edx, edx
 .y:
@@ -2147,6 +2185,7 @@ scroll:
     inc     edx
     cmp     edx, [rel rows]
     jb      .y
+    pop     r8
     pop     rdi
     pop     rsi
     pop     rdx
@@ -2578,6 +2617,10 @@ ser_char:                                       ; al
     out     dx, al
     ret
 .host:
+    cmp     byte [rel host_live], 0
+    je      .hbuf
+    jmp     host_line_char                      ; the hosted reply: each line to the loader as it is written
+.hbuf:
     push    rdx
     push    rdi
     mov     edx, [rel hosted_len]
@@ -2671,6 +2714,8 @@ beep:                                           ; edx = PIT divisor, ecx = milli
 
 ; ============================================================================
 ; constant data
+%include "own_layer.asm"
+
 ; ============================================================================
 s_pass:     db "PASS", 0
 s_fail:     db "FAIL", 0
@@ -2752,5 +2797,51 @@ cur_color:      resb 1
 disp_done:      resb 1
 win_saved:      resb 1
 pdfb_used:      resb 1
+; the reply mode (own_layer.asm)
+alignb 16
+blob:           resq 1
+va_next:        resq 1
+prog_rsp:       resq 1
+sc_rsp:         resq 1
+t_prog:         resq 1
+t_ran:          resq 1
+temp_last:      resq 1
+temp_period:    resq 1
+cap_len:        resq 1
+pool_cur:       resq 1
+pool_used:      resq 1
+bytes_written:  resq 1
+n_calls:        resq 1
+n_pages:        resq 1
+n_tables:       resq 1
+n_temp:         resq 1
+pool_i:         resd 1
+split_level:    resd 1
+exit_code:      resd 1
+n_unserved:     resd 1
+n_missing:      resd 1
+n_opened:       resd 1
+n_written:      resd 1
+n_absent:       resd 1
+n_tok:          resd 1
+line_len:       resd 1
+temp_max:       resd OWN_MAXCARD
+tok_ids:        resd 64
+ml_ids:         resd 64
+n_ml:           resd 1
+n_agree:        resd 1
+scroll_by:      resd 1
+host_live:      resb 1
+too_hot:        resb 1
+preflight_stop: resb 1
+alignb 16
+npath:          resb 512
+line_buf:       resb LINE_MAX + 16
+fds:            resb MAXFD * FD_SIZE
+fd_paths:       resb MAXFD * 256
+alignb 16
+sc_stack:       resb 65536
+sc_stack_top:
+cap_buf:        resb CAP_SIZE
 alignb 4096
 mem_end:

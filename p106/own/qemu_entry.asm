@@ -17,6 +17,7 @@ org 0x100000
 %include "own_params.inc"
 
 %define OWN_DEST        0x2000000               ; 32 MiB (the rig's loader uses 16 MiB: the program is position free)
+%define SEG_STAGE       0x10000000              ; 256 MiB: where a segments file is moved first (QEMU needs -m 1024 then)
 %define MB_MAGIC        0x1badb002
 %define MB_FLAGS        0x00010002              ; memory information; the load addresses below (a flat image)
 
@@ -68,6 +69,11 @@ entry32:
     mov     esi, [esi]
     sub     ecx, esi
     mov     [mod_size], ecx
+    cmp     dword [esi], 'LA90'                 ; own_load --qemu --save-segs: the segments, each to its address
+    jne     .plain
+    cmp     dword [esi + 4], 'SEGS'
+    je      segments
+.plain:
     mov     edi, OWN_DEST
     rep     movsb
     mov     ecx, [OWN_DEST + IH_MEM_SIZE]       ; the state past the file: zero
@@ -77,6 +83,7 @@ entry32:
     rep     stosb
 .z:
     ; the parameter block
+    mov     dword [entry_pa], OWN_DEST
     mov     edi, OWN_DEST + PB_OFF
     mov     ecx, PB_SIZE
     xor     eax, eax
@@ -86,6 +93,7 @@ entry32:
     mov     dword [edi + PB_MAGIC + 4], 'PARM'
     mov     dword [edi + PB_VERSION], OWN_VERSION
     mov     dword [edi + PB_LOAD_ADDR], OWN_DEST
+patch:                                          ; edi = the parameter block: QEMU's screen and RAM
     mov     eax, [fb]
     mov     [edi + PB_FB_BASE], eax
     mov     dword [edi + PB_FB_SIZE], 1920 * 1080 * 4
@@ -107,8 +115,11 @@ entry32:
     shl     eax, 10
     add     eax, 0x100000
     mov     [edi + PB_RAM + 24], eax
+    mov     dword [edi + PB_TSC_HZ], 0          ; QEMU's TSC: the program's assumed rate
+    mov     dword [edi + PB_TSC_HZ + 4], 0
+    mov     ebx, [mbi]
     lea     esi, [note]
-    lea     edi, [OWN_DEST + PB_OFF + PB_NOTE]
+    lea     edi, [edi + PB_NOTE]
 .n:
     lodsb
     stosb
@@ -125,7 +136,8 @@ entry32:
     jne     .fn
     cmp     byte [esi + 4], 't'
     jne     .fn
-    or      dword [OWN_DEST + PB_OFF + PB_FLAGS], OWN_F_FAULT
+    mov     eax, [entry_pa]
+    or      dword [eax + PB_OFF + PB_FLAGS], OWN_F_FAULT
     jmp     .nofault
 .fn:
     inc     esi
@@ -172,7 +184,7 @@ long64:
     mov     es, ax
     mov     ss, ax
     mov     rsp, stack_top
-    mov     eax, OWN_DEST
+    mov     eax, [entry_pa]
     push    rax
     xor     eax, eax
     xor     ebx, ebx
@@ -190,6 +202,41 @@ long64:
     xor     r14d, r14d
     xor     r15d, r15d
     ret
+
+; the segments file (own_load --qemu --save-segs): "LA90SEGS", u64 n, u64 entry, u64 0, then n x (u64 address, u64
+; bytes in memory, u64 bytes in the file, u64 offset in the file), then the bytes. The file first moves to 256 MiB, out
+; of the segments' way (the program's image starts at 4 MiB); each segment is copied to its address and its rest zeroed.
+bits 32
+segments:
+    mov     edi, SEG_STAGE
+    rep     movsb
+    mov     ebp, SEG_STAGE
+    mov     eax, [ebp + 16]
+    mov     [entry_pa], eax
+    mov     edx, [ebp + 8]                      ; n
+    lea     ebx, [ebp + 32]
+.s:
+    test    edx, edx
+    jz      .done
+    mov     edi, [ebx]
+    mov     esi, [ebx + 24]
+    add     esi, ebp
+    mov     ecx, [ebx + 16]
+    rep     movsb
+    mov     ecx, [ebx + 8]
+    sub     ecx, [ebx + 16]
+    jbe     .n
+    xor     eax, eax
+    rep     stosb
+.n:
+    add     ebx, 32
+    dec     edx
+    jmp     .s
+.done:
+    mov     edi, [entry_pa]
+    add     edi, PB_OFF
+    mov     ebx, [mbi]
+    jmp     patch
 
 align 8
 gdt:
@@ -212,5 +259,6 @@ stack_top:
 mbi:        resd 1
 fb:         resd 1
 mod_size:   resd 1
+entry_pa:   resd 1
 alignb 16
 bss_end:

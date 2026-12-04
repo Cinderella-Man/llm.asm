@@ -1582,3 +1582,35 @@ channels idle at the put counters, the message planned 1,118 ms after its start,
 Llama's** on stdout, exit 0, 33.6 s from start to end (663 ms a reply token; one run, CPU copies, not a speed
 measurement). The holder stopped afterwards, no GPU process left. **PASS.** Next: the same after the switch on rig 2,
 the message typed after the kexec.
+
+## 2026-12-04 12:30–13:30: the reply in our own program, built and tested up to the switch (LA90 step 2)
+
+**What:** `own.bin` now runs the reply test itself after the switch, the very binary that held the cards under the
+driver, from that holder's state ([own_program.md](own_program.md), "Step 2"): the loader (`own_load --reply`) hands
+the program's image over at its link address and a blob of files beside own.bin as kexec segments (the holder's state
+file, the program file for its own hash check, the prompt's 1,042 input files, the 391 rows of shards 1 and 3 the
+reply reads, from `handover_rows.py`, and the model's token texts); own.bin sets the cards up as step 1 does, then
+enters the program with `--resume`, and its system calls go to a layer (`own_layer.asm`): files from the blob, the
+cards' sysfs BAR files mapped through the program's page tables, fresh memory from RAM the loader lists, stdout on the
+screen, the clock from the TSC; each card's temperature read every quarter second of calls (stop at 70 C); at its exit
+an end screen with the tokens as text and PASS or FAIL. Hosted, the loader runs the same program in its own process
+with Linux's system call user dispatch: every system call raises SIGSYS, whose handler calls the same layer.
+
+**Tests:**
+- **QEMU** (`qemu_reply_test.sh`): a stand-in program checked each kind of call (11 of 11) and ended on the reply's text
+  and PASS; the reply test from LA79's dry run with its holder's state resumed through the layer (state, its own hash,
+  `.data`/`.bss`) and stopped at its first card, which QEMU lacks (FAIL, as it should). Step 1's bench unchanged (NO
+  CARD, the fault screen, the framebuffer in its own page directory).
+- **Rig 2 under NVIDIA's driver** (the switch script's dry run): the reply test with the port's own start state
+  (`gp10x_reply_fresh`, rig 2's input layout) held; the hosted preflight resumed it through the layer (2,866 of 2,866
+  card-memory mappings made again through BAR1 and matching the holder's fingerprints, every channel idle at the
+  holder's put counter) and stopped before its first pass; the image loaded with its three segments and unloaded;
+  then **the hosted reply: 24 of 24 tokens Miner Llama's**, "The user wants a short Python function that adds two
+  numbers. This is simple. I'll provide a concise function and a", in 30.5 s (13,581 system calls through SIGSYS); **its 207 card-passes of reply
+  inputs, made from the rows handed over in RAM, byte for byte LA79's run** (which matched Miner Llama's uploads). The
+  program exits 1 there: its hop compare, with the port's own start state, compares against the receiving card's
+  zeroed buffer (LA96, as LA86's rig 1 run); the end screen's verdict is the reply.
+
+**Not covered before the switch:** the layer's page tables over the rig's real BARs (the mappings themselves are the
+hosted run's), the program in ring 0 on the rig, the end screen on the rig's display; the switch needs the owner at the
+console.

@@ -15,6 +15,9 @@ and shows PASS or FAIL on the screen.
 | `own_load.c` | the loader: fills the block on Linux, `kexec_load`s the image, `--exec` switches, `--unload`; `--hosted` runs the program's card code in the loader's own process under the driver |
 | `qemu_entry.asm`, `qemu_test.sh` | the QEMU bench: a Multiboot kernel that enters the program as `kexec_load` leaves the CPU, on QEMU's standard VGA |
 | `build.sh`, `../docker/Dockerfile.qemu` | the build (NASM, a static `gcc` build of the loader) and the QEMU image (the build image plus Ubuntu's `qemu-system-x86`) |
+| `own_layer.asm` | step 2: the reply mode, the system-call layer that runs the reply test from its holder's state ("Step 2" below) |
+| `handover_rows.py` | step 2: the rows of shards 1 and 3 the reply reads, for the loader's `--rows` |
+| `qemu_reply_test.sh`, `qemu_fake_reply.asm` | step 2's QEMU bench: the loader's segments, a stand-in that checks each kind of call, and the reply test itself up to its first card |
 
 ## How the program starts
 
@@ -136,9 +139,123 @@ launched each card's prepared kernel (Miner Llama's `mul_mat_vec_bf16_pascal`) t
 compared the output with the run under the driver. Nothing is written to disk after the switch, so the screen is the
 record; rig 2 was powered off and on to return to the driver.
 
+## Step 2: the reply in our own program
+
+Step 2 joins this program with [resume.md](resume.md): after the switch, `own.bin` runs the reply test itself, the very
+binary that held the cards under the driver, from that holder's state, and the screen shows the 24 tokens and their
+text. The reply test is not ported: own.bin gives it what Linux gave it after its resume point, through a small layer
+(`p106/own/own_layer.asm`, included in `own.asm`).
+
+**What is handed over, and how.** After the switch there is no disk driver yet (LA91), so whatever the reply reads must
+already be in RAM. The loader (`own_load --reply`) passes it as kexec segments beside own.bin:
+- **the program's image** at its own link address (the static ELF's loadable segments laid out from 0x400000; its
+  `.bss` zeroed), so the holder's `.data`/`.bss`, which hold absolute addresses, mean the same thing again;
+- **a blob of files** (`BL_*`, `FR_*` in `own_params.inc`): the holder's state file (`gp10x_hold_save`'s: `.data`/`.bss`
+  and the holder's mappings), the program file itself under `/proc/self/exe` (the resume hashes it against the
+  holder's), every file of the prompt's input folder (`--tree`: 1,042 files, 5.3 MB), the parts of shards 1 and 3 the
+  reply reads (`--rows`: for each of the 23 reply passes the fed token's row of `token_embd` and its 16 n-gram rows of
+  `per_layer_token_embd`, 391 rows, from `handover_rows.py`), and the model's token texts (`--vocab`: the GGUF's
+  `tokenizer.ggml.tokens`, each back to its bytes, for the screen only). Files the holder had mapped (the shards) are
+  listed with their size; only the rows are there.
+
+The loader checks the program against the state (the same FNV-1a hash the resume checks), that every mapping of the
+holder lies where own.bin can make it (not below 4 GiB, not over RAM, the framebuffer, a card's BAR, the program's
+image or the place the layer uses for its own mappings), and lays RAM out: own.bin at 64 MiB, the blob after it, the
+program's image at 4 MiB; the rest, from 16 MiB up in 2 MiB-aligned ranges, is the program's RAM (`PB_FREE`).
+
+**The layer.** After the cards are set up as step 1 sets them up (bus mastering on each card and its bridges, MSI off,
+a flush page of the program's own; no prepared launch in this mode), own.bin builds the program's stack as Linux lays
+it out (`argc`, `argv`, an empty environment, `AT_PAGESZ`) and jumps to its entry with the arguments `--resume <state>
+<shard 1> <snap folder> <shard 3>`. From there the reply test runs as it ran after LA79's switch. Its system calls
+enter the layer:
+- **after the switch:** the program runs in ring 0 like the rest of own.bin; `syscall` enters the layer through LSTAR
+  (STAR keeps CS 0x08, so the CPU stays in ring 0), which switches to its own stack (the program's red zone is left
+  alone) and returns with every register but RAX, RCX and R11 kept, as Linux does;
+- **hosted** (`own_load --hosted`, under the driver, before any switch): the loader runs the same program in its own
+  process with Linux's system call user dispatch (`PR_SET_SYSCALL_USER_DISPATCH`): every system call from outside the
+  loader's own text raises SIGSYS, whose handler hands the registers to the same layer (`layer_hosted`). So the layer is
+  tested under the driver exactly as it runs after the switch; only its three primitives differ: a card's BAR mapped
+  (page tables, or the loader's `mmap` of the sysfs `resource` file), fresh memory (RAM from `PB_FREE`, or an anonymous
+  `mmap`), and the console (the framebuffer and COM1, or the loader's stdout).
+
+What the layer serves: `open`/`openat`, `read`, `pread64`, `lseek`, `fstat`, `close` on the blob's files (a read of a
+shard outside the rows handed over answers -EIO, and the reply test then stops with "the reply's input code failed");
+the sysfs files the resume opens for each card (`resource0`, `resource1`, `resource1_wc`: their sizes from `fstat`,
+`mmap` of them at the offsets the resume asks, uncached or write-combining); `readlink <card>/driver`, answered with
+own.bin's name, so the resume treats the card as set up and leaves bus mastering and the flush page to own.bin;
+`mmap` of fresh memory (fixed, as the holder's system-memory mappings are made again, or placed by the layer above
+0x7000_0000_0000); `mmap` of a shard, which maps nothing (the reply reads its rows with `pread`; a stray read faults);
+`write` to stdout (the screen) and to new files (the reply's inputs, counted; hosted, saved with `--out-dir`);
+`clock_gettime` from the TSC; `exit`. `mprotect`, `munmap`, `madvise`, `mlock`, `sched_yield` answer 0, `ioctl`
+-ENOTTY, `getpid` 1; anything else is said on the screen and answers -ENOSYS. After the switch the page tables are
+step 1's identity map with every GiB above 4 GiB that holds nothing the program reaches by address left out, and the
+program's mappings (the holder's addresses: card memory at 0x10_0000_0000 + k << 32 and up, its system memory there
+too, the USERD pages near 0x79b2_0000_0000) made with 4 KiB pages from `PB_FREE`.
+
+**The cards' temperature (LA92's ask):** every quarter second of system calls the layer reads each card's thermal word
+(0x20460, degrees in bits 16:8, as `nvidia-smi` shows it) and stops the run at `PB_TEMP_STOP` (70 C, the kit's
+watchdog, which is not there after the switch); the hottest reading of each card is on the end screen.
+
+**The end screen.** When the program exits, own.bin clears the screen (COM1 keeps every line) and shows: how the program
+exited and after how long, each card's hottest temperature, the files read and written, the program's lines worth
+keeping (the resume's mappings, card 8's channels, the reply's three summary lines, any failure), the port's tokens as
+text (from the token texts handed over), then PASS (exit 0: the reply test exits 0 only when all 24 tokens are Miner
+Llama's) or FAIL in large letters, and the beeps.
+
+**A preflight for the switch.** `own_load --hosted --preflight` stops the program at its first "pass " line: its resume
+is done (every card-memory mapping made again through BAR1 and checked against the holder's fingerprints, the channels
+idle at the holder's put counters, the shards opened) and nothing has been sent to the cards, so the hold is still good
+for the switch. The switch script runs it right before the switch and stops if it does not pass.
+
+### Tests (2026-12-04)
+
+**QEMU** (`p106/own/qemu_reply_test.sh` in the QEMU image, `-m 1024`; the loader's `--qemu 1024 --save-segs` writes the
+three segments, and `qemu_entry` copies each to its address and enters own.bin as the kexec does; own.bin md5
+`c7d3e4b3cf6da25c5deac518ed6ffb1d`, `own_load` `759091cfcadd378e953ce6cae1e9ab6c`):
+
+| Run | Screen and serial |
+|---|---|
+| fake | `qemu_fake_reply` (a stand-in: QEMU has no P106) checks each kind of call the reply test makes, all 11 ok: a file handed over whole (`fstat`'s size = the bytes read, then 0 at its end), a handed-over row by `pread` (its FNV-1a as computed at the desk), a read outside the rows (-EIO, said by the layer), 16 MiB of fresh memory fixed at 0x1009400000 (zeroed, written and read back at both ends), 1 MiB placed by the layer, a card QEMU lacks (-ENOENT), `readlink /proc/self/exe`, two `clock_gettime`s 226 ms apart, call 999 (-ENOSYS, said), a file written (1,234 bytes); then it prints the reply test's three summary lines: the end screen shows "The user wants a short Python function that adds two numbers. This is simple. I'll provide a concise function and a" (from the vocabulary GGUF's token texts) and **PASS**; 25 MiB of RAM, 16 page tables made |
+| real | the reply test from LA79's dry run (md5 `03882a1effdda353d681c6402633238a`) and its holder's state from rig 2: through the layer it read the state file, hashed itself (as the holder's), read its 2,404,224 bytes of `.data`/`.bss` back, listed the holder's 2,933 mappings, and stopped at its first card ("resume: failed at step 5, value -11": no BAR0, QEMU has no card); end screen **FAIL** with those lines |
+
+The same two programs hosted on the build host (the loader's system call user dispatch, kernel 7.0): the same lines,
+the fake's file written to `--out-dir`, exit codes 0 and 2. Step 1's own QEMU runs with the version-2 image: unchanged
+(NO CARD, the fault screen, the framebuffer's GiB in its own page directory).
+
+**Rig 2 under NVIDIA's driver** (the switch script's dry run, i915 bound, 13:13–13:17; the holder `gp10x_reply_fresh`
+md5 `a3571a63f2031fe970575886ffeae7d6`, built with rig 2's input layout; own.bin `b314bff970c3bcbf7fa1acb14fc1bc7f`,
+`own_load` `759091cfcadd378e953ce6cae1e9ab6c`):
+- **the holder:** the model on the nine cards in 203,445 ms, the port's own start state, then held: 20,236,784 bytes of
+  `.data`/`.bss` (the start state's buffers live there; the program's image is 0x400000..0x31d3000), 2,933 mappings;
+- **the preflight** (hosted, `--preflight`): through the layer the program read its state, checked its own hash, made
+  **2,866 of 2,866 card-memory mappings again through BAR1 with the holder's fingerprints**, found every channel idle at
+  the holder's put counter, opened the shards from the blob, and stopped before its first pass: 0.76 s, 3,474 system
+  calls; every card set up as in step 1's hosted mode (BOOT_0 as before, the 320 clock words as before);
+- **the load:** the image with its three segments (the blob: 1,049 files, 33,443,840 bytes: the 1,042 input files,
+  388 distinct ranges of the 391 rows, 248,320 token texts from shard 1, the state, the program, the shards' entries);
+  after the switch own.bin at 64 MiB, the blob after it, 3,930 MiB of RAM for the program in 6 ranges; then unloaded;
+- **the hosted reply:** the whole reply resumed through the layer, every copy and hop by the CPU: **24 of 24 tokens
+  Miner Llama's**, "The user wants a short Python function that adds two numbers. This is simple. I'll provide a concise
+  function and a", 30.5 s (13,581 system calls; 1,049 files opened from the blob; 207 written), the cards at 28 to 37 C
+  at most; **all 207 card-passes of reply inputs (`--out-dir`), made from the rows handed over in RAM, byte for byte
+  the files of LA79's run on the same rig** (which matched Miner Llama's uploads). The program exits 1: its hop compare
+  differs on all 8 hops, because with the port's own start state it compares against the receiving card's zeroed
+  buffer (the same line in LA86's run on rig 1; QUEUES LA96); the end screen judges by the reply (the program's own two
+  token lists compared by the layer): **PASS**.
+- A first dry run (13:05–13:09) with the previous image gave the same reply and inputs but showed FAIL, because that
+  image took the exit code as the verdict; hence the rule above.
+- Rig 2 left as it was: no holder, no image loaded, no module, every card P8 with 0 MiB.
+
+**Not covered before the switch:** the layer's page tables over the rig's real BARs (the mappings themselves are the
+hosted run's, and QEMU's page tables are the same code), the program running in ring 0 on the rig's Celeron, its
+`syscall` entry there, the end screen and the scrolling on the rig's display. The temperature is read only at the
+program's system calls: a card that never finished would leave the screen frozen mid-run (the reply test's waits spin
+without a timeout; QUEUES LA98).
+
 ## Next
 
-- The switch on rig 2 (booted once with `module_blacklist=i915` so the firmware framebuffer is the one on screen).
-- Then the program takes over the holder's state in memory instead of a file and runs the reply (LA90's goal: the
-  24-token reply with no Linux running after the switch); reading the n-gram table needs a disk driver (LA91), the
-  cards' temperature watched (LA92), the keyboard and screen for the chat (LA93).
+- The switch with the reply on rig 2, the owner at the console (booted once with `module_blacklist=i915` so the
+  firmware framebuffer is the one on screen).
+- A watchdog (the local APIC timer) for stalls and heat during the program's waits (LA98); a disk driver, so rows not
+  handed over can still be read (LA91); the keyboard and screen for the chat (LA93), and the chat program in place of
+  the reply test (LA94).
