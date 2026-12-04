@@ -6,6 +6,12 @@
 ;
 ;   gp10x_load_model(rdi = LD_* record) -> rax = 0, or <0: -1 bad record, -2 VRAM, -3 staging, -4 split
 ;
+; LD_DRAFT (LA40): the MTP draft file instead (mtp-Qwen3.8-Flash-Next-draft.gguf): every tensor on one card, in one VRAM
+; allocation laid out as Miner Llama's draft buffer (found exact in its launch census: census_tensors.draft_layout):
+; its own token embeddings first, then its output head, then block 48 in the layer order below with the block's six
+; nextn tensors last, each at a 128-byte step with ggml-cuda's padding. Its base goes to g_ld_draft_base; g_ld_base
+; (the target's bases) is left as it is.
+;
 ; Placement (llama.cpp's classes, src/llama-arch.cpp LLM_TENSOR_INFOS): "blk.<n>." tensors belong to layer n;
 ; names starting "output" (output, output_norm, output_hc_*, output_screen) to the output layer, number n_layer;
 ; everything else (token_embd, per_layer_token_embd: the n-gram table) to the input layer, which llama.cpp keeps on the
@@ -27,7 +33,7 @@ default rel
 extern g_gguf, g_gguf_tensors, gpu_select, gpu_alloc, gpu_submit_copy, gpu_wait_u64, g_gpu_cur
 extern gp10x_layer_split, gp10x_push_copy, gp10x_push_sem_release, gguf_willneed
 
-global gp10x_load_model, g_ld_base
+global gp10x_load_model, g_ld_base, g_ld_draft_base
 
 ; ---- the model record (gguf_p106.asm)
 %define GM_NTENSORS     4
@@ -51,6 +57,7 @@ global gp10x_load_model, g_ld_base
 %define LD_CARD_BYTES   40      ; u64[16] out: bytes placed on each card
 %define LD_ONLY         168     ; u32: 0 = load every card; k = load only card k - 1 (the layout is still the whole
                                 ;      model's; the other cards' tensors come back marked -2 and get no VRAM)
+%define LD_DRAFT        172     ; u32: 0 = the model's rule; k = an MTP draft file, every tensor on card k - 1 (LA40)
 %define LD_SIZE         176
 
 %define MAX_LAYERS      512
@@ -121,6 +128,13 @@ ld_suffixes:
     SFX "ffn_gate_shexp.weight"
     SFX "ffn_up_shexp.weight"
     SFX "ffn_down_shexp.weight"
+    ; an MTP block's own tensors, after the rest of its layer (llama-model.cpp's load_block, then the nextn ones)
+    SFX "nextn.eh_proj.weight"
+    SFX "nextn.enorm.weight"
+    SFX "nextn.hnorm.weight"
+    SFX "nextn.hc_head_norm.weight"
+    SFX "nextn.hc_head_down.weight"
+    SFX "nextn.hc_head_up.weight"
     db 0
 ; the output layer's tensors, created before the layers (hc_head_norm, hc_head_down, hc_head_up, then output)
 ld_outputs:
@@ -136,6 +150,8 @@ ld_adv_lo:      resq 1                      ; the file window last asked for (gg
 ld_adv_hi:      resq 1
 ld_layer:       resd MAX_LAYERS + 1         ; card of each layer, then of the output layer
 g_ld_base:      resq 16                     ; each card's VRAM allocation
+g_ld_draft_base: resq 1                     ; LD_DRAFT's allocation (LA40)
+ld_bases:       resq 1                      ; where this call's bases go: g_ld_base, or g_ld_draft_base - 8 * card
 ld_pad_seq:     resq 16                     ; each card's last padding copy's semaphore value
 ld_key:         resd MAX_TENSORS            ; each tensor's place in its card's order
 ld_order:       resd MAX_TENSORS            ; the tensors sorted by it
@@ -326,6 +342,9 @@ gp10x_load_model:
     imul    r13, rbx, GT_SIZE
     lea     rax, [rel g_gguf_tensors]
     add     r13, rax
+    mov     eax, [r12 + LD_DRAFT]
+    test    eax, eax
+    jnz     .place_draft
     mov     rdi, [r13 + GT_NAME]
     mov     esi, [r12 + LD_NLAYER]
     call    card_of
@@ -335,6 +354,29 @@ gp10x_load_model:
     mov     qword [rcx + rbx * 8], 0
     mov     rdi, [r13 + GT_NAME]
     call    order_key
+    jmp     .place_key
+.place_draft:
+    ; the draft file: every tensor on its card; its token embeddings first (key 0), everything else one after the
+    ; model's own key (the output head 1 to 5, block n at 9 + 64 n + its suffix's index)
+    dec     eax
+    mov     rcx, [r12 + LD_PLACE]
+    mov     [rcx + rbx * 4], eax
+    mov     rcx, [r12 + LD_VA]
+    mov     qword [rcx + rbx * 8], 0
+    mov     rdi, [r13 + GT_NAME]
+    xor     eax, eax
+    mov     rcx, [rdi]
+    cmp     rcx, 4
+    jb      .place_key
+    mov     edx, [rdi + 8]
+    cmp     edx, 'blk.'
+    je      .place_dkey
+    cmp     edx, 'outp'
+    jne     .place_key                      ; token_embd: 0
+.place_dkey:
+    call    order_key
+    inc     eax
+.place_key:
     lea     rcx, [rel ld_key]
     mov     [rcx + rbx * 4], eax
     lea     rcx, [rel ld_order]
@@ -426,13 +468,28 @@ gp10x_load_model:
     inc     ecx
     jmp     .only_tl
 .all_cards:
+    ; ---- where the bases go: g_ld_base, or (LD_DRAFT) g_ld_draft_base, as the one slot of the draft's card
+    lea     rax, [rel g_ld_base]
+    mov     ecx, [r12 + LD_DRAFT]
+    test    ecx, ecx
+    jz      .bases_set
+    dec     ecx
+    lea     rax, [rel g_ld_draft_base]
+    mov     qword [rax], 0
+    shl     rcx, 3
+    sub     rax, rcx
+.bases_set:
+    mov     [rel ld_bases], rax
     ; ---- per card: its VRAM, its staging buffer (two halves, then two push buffers and the semaphore)
     xor     r14d, r14d                      ; card
 .cards:
     cmp     r14d, [r12 + LD_NCARDS]
     jae     .alloced
+    cmp     dword [r12 + LD_DRAFT], 0
+    jne     .cards_bytes                    ; the draft's call leaves the target's bases alone
     lea     rax, [rel g_ld_base]
     mov     qword [rax + r14 * 8], 0
+.cards_bytes:
     mov     rdi, [r12 + LD_CARD_BYTES + r14 * 8]
     test    rdi, rdi
     jz      .card_next
@@ -443,7 +500,7 @@ gp10x_load_model:
     call    gpu_alloc
     test    rax, rax
     jz      .vram_fail
-    lea     rcx, [rel g_ld_base]
+    mov     rcx, [rel ld_bases]
     mov     [rcx + r14 * 8], rax
     mov     edi, [r12 + LD_STAGING]
     shl     rdi, 1
@@ -486,7 +543,7 @@ gp10x_load_model:
     movsxd  rax, dword [rcx + rbx * 4]
     test    rax, rax
     js      .addr_next
-    lea     rdx, [rel g_ld_base]
+    mov     rdx, [rel ld_bases]
     mov     rdx, [rdx + rax * 8]
     mov     rcx, [r12 + LD_VA]
     add     [rcx + rbx * 8], rdx

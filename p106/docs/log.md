@@ -1802,3 +1802,43 @@ when it refuses a request in a batch, so the check takes only complete records a
 **Not covered:** positions from 2,048 on (LA95: the chat stops cleanly where the lists end); a reply cut inside a
 UTF-8 character (the server would send U+FFFD back); a real terminal on the rig (the rig runs piped their messages; the
 terminal's display and Ctrl-C at the prompt are desk checks).
+
+## 2026-12-04 15:50–16:30: the MTP draft recorded and read; the draft model on card 8 (LA40, rig 1)
+
+**What:** the reference for the port's draft (Miner Llama v5 with its MTP draft as the preset runs it) and the draft
+model's file on its card. [draft.md](draft.md).
+
+**The prompt's cut with the draft:** the server keeps a `llama_decode` call's last 4 tokens in one micro-batch (their
+recurrent states go into four rollback slots) and asserts micro-batches of more than 4 tokens, so a prompt can no
+longer be read 4 tokens a pass in one call; but the rule is per call, so calls of 8 tokens (`-b 8 -ub 5`) are cut
+4 + 4, and the draft's catch-up reads each call in 4-token passes with `--spec-draft-n-ubatch 4`.
+
+**Test 1, the censuses (rig 1):** r21a (`-ub 5`: twelve 5-token passes, then 4) and r22a, r22b, r22c (`-b 8 -ub 5
+--spec-draft-n-ubatch 4`), seed 42, every parameter block, allocation and upload, the server's own line per verify step
+(`LLAMA_SPEC_DUMP`). r22a: 64 prompt tokens, 60 generated, 20 steps, 39 of 60 drafts accepted, 40.38 ms a token with
+the logger on; r22b: 999 and 320 (to position 1,318), 104 steps, 214 of 312, 43.04 ms; r22c: 65 and 49, 13 steps, 35 of
+39, 34.40 ms. The references: `tables/census_draft_r22.json`.
+
+**Test 2, the passes (`census_draft.py`):** card 8's draft passes are on their own stream and start with their token
+rows' gather. A step: three 1-token drafting passes (116 launches with the shortlisted head, 112 with the full one), the
+4-token verify pass (on cards 0 to 7 the same list as a middle prompt pass; card 8 adds the head and four rows'
+sampling: 240), the draft's 4-token catch-up (43). Without the draft against with it (r18b, r22a, kernels and shapes
+of a middle prompt pass): cards 1 to 7 the same; card 0 stores the per-layer embedding's convolution state in four
+slots; card 8 carries every row through the last layer and stores the rows' hidden states for the draft. Every list
+change in r22a and r22b falls on a pool-row or cache-view step (76 in r22b), but the drafting passes' head grid as the
+shortlist grows (6). Inside a list: in verify and draft passes only the hop's number and padding; in prompt passes the
+rotating input copies, the hop's slot and card 8's hidden-row half (per call).
+
+**Test 3, 5-token passes (r21a):** no BF16 product goes to cuBLAS (as many `mul_mat_vec_bf16_pascal` launches as at 4
+tokens); the quantized products move to `mul_mat_kcol` and the generic `mul_mat_vec_q`, all in the census; the router
+takes cuBLAS's order for 5-63 tokens (LA75). So 5-token passes need templates, not LA77.
+
+**Test 4, the draft model (`gp10x_load.asm`'s `LD_DRAFT`, `gp10x_load_test -d`):** at the desk (`check_load.sh`) a
+draft-like file of the real draft's 34 names: every tensor on card 8 at `census_tensors.draft_layout`'s offset, every
+byte read back, 5 paddings zeroed, the target's bases kept; three negative controls refused (its token embeddings after
+its head; card 7; its base written over the target's). On rig 1 the real file: 34 of 34 at `draft_layout`'s offsets
+(the layout r22a's 2,554 pointers into the draft buffer all start a tensor of), 2,686,492,672 bytes read back equal,
+upload 38,478 ms. **PASS.**
+
+**Not yet:** the draft and verify lists as templates and rules, the step in `gp10x_chat --draft`, the run against r22
+(draft.md, "What is left").

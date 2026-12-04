@@ -2,7 +2,12 @@
 """gp10x_load_model on nine fake cards against llama.cpp's placement and Miner Llama's buffer layout, with every byte
 read back.
 
-  load_test.py <gguf-py folder> <fakerm> <gp10x_load_test> <work folder>
+  load_test.py <gguf-py folder> <fakerm> <gp10x_load_test> <work folder> [--draft]
+
+--draft (LA40): an MTP draft file instead (one shard, the real draft's 34 names in its file order, smaller): every
+tensor on card 8 (gp10x_load_test -d, the loader's LD_DRAFT) at Miner Llama's draft buffer offsets
+(census_tensors.draft_layout: its token embeddings, its output head, block 48 in the layer order, the nextn tensors),
+every byte read back, every padding (IQ4_NL and Q8_0 with 640-value rows, as the real file's) zeroed by its own copy.
 
 The model, written by Miner Llama's gguf-py in three shards: 48 layers of Flash-Next-named tensors in several types
 (some larger than the 256 KiB staging half, so they go in chunks), token_embd and per_layer_token_embd (input layer:
@@ -71,6 +76,38 @@ def build(path, rng):
     w.close()
 
 
+# the real draft file's tensors in its file order (p106/docs/tables/flash_next_v5_draft_tensors.tsv), smaller
+DRAFT = [("output.weight", Q.Q6_K, [2560, 96]), ("blk.48.nextn.hc_head_down.weight", Q.Q8_0, [1024, 32]),
+         ("blk.48.nextn.hc_head_norm.weight", Q.F32, [10240]), ("blk.48.nextn.hc_head_up.weight", Q.Q8_0, [320, 64]),
+         ("token_embd.weight", Q.Q8_0, [2560, 64]), ("blk.48.attn_k.weight", Q.Q4_K, [2560, 16]),
+         ("blk.48.attn_k_norm.weight", Q.F32, [256]), ("blk.48.attn_output.weight", Q.Q4_K, [6144, 8]),
+         ("blk.48.attn_q.weight", Q.Q4_K, [2560, 48]), ("blk.48.attn_q_norm.weight", Q.F32, [256]),
+         ("blk.48.attn_v.weight", Q.Q6_K, [2560, 16]), ("blk.48.ffn_down_exps.weight", Q.IQ4_NL, [640, 256, 3]),
+         ("blk.48.ffn_down_shexp.weight", Q.Q8_0, [640, 256]), ("blk.48.ffn_gate_exps.weight", Q.Q4_K, [2560, 64, 3]),
+         ("blk.48.ffn_gate_inp.weight", Q.F32, [2560, 64]), ("blk.48.ffn_gate_inp_shexp.weight", Q.F32, [2560]),
+         ("blk.48.ffn_gate_shexp.weight", Q.Q4_K, [2560, 64]), ("blk.48.ffn_up_exps.weight", Q.Q4_K, [2560, 64, 3]),
+         ("blk.48.ffn_up_shexp.weight", Q.Q4_K, [2560, 64]), ("blk.48.hc_attn_down.weight", Q.Q8_0, [1024, 32]),
+         ("blk.48.hc_attn_inject.weight", Q.Q8_0, [10240, 4]), ("blk.48.hc_attn_norm.weight", Q.F32, [10240]),
+         ("blk.48.hc_attn_up.weight", Q.Q8_0, [320, 64]), ("blk.48.hc_ffn_down.weight", Q.Q8_0, [1024, 32]),
+         ("blk.48.hc_ffn_inject.weight", Q.Q8_0, [10240, 4]), ("blk.48.hc_ffn_norm.weight", Q.F32, [10240]),
+         ("blk.48.hc_ffn_up.weight", Q.Q8_0, [320, 64]), ("blk.48.indexer.k_norm.weight", Q.F32, [128]),
+         ("blk.48.indexer.k_proj.weight", Q.Q8_0, [2560, 128]), ("blk.48.indexer.q_norm.weight", Q.F32, [128]),
+         ("blk.48.indexer.q_proj.weight", Q.Q8_0, [2560, 64]), ("blk.48.nextn.eh_proj.weight", Q.Q8_0, [5120, 64]),
+         ("blk.48.nextn.enorm.weight", Q.F32, [2560]), ("blk.48.nextn.hnorm.weight", Q.F32, [10240])]
+
+
+def build_draft(path, rng):
+    w = gguf.GGUFWriter(path, "qwen4exp")
+    w.add_uint32("qwen4exp.block_count", 49)
+    w.add_uint32("qwen4exp.nextn_predict_layers", 1)
+    for name, qtype, ne in DRAFT:
+        add(w, rng, name, qtype, ne)
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+
 def expected_card(name):
     cum = np.cumsum(np.array(TS, dtype=np.float32), dtype=np.float32)
     pts = (cum / np.float32(cum[-1])).astype(np.float32)
@@ -93,21 +130,30 @@ def main():
         print(sorted(f for f in os.listdir(sys.argv[3]) if f.endswith(".gguf"))[0])
         return 0
     gpy, fakerm, prog, work = sys.argv[1:5]
+    draft = "--draft" in sys.argv[5:]
     os.makedirs(work, exist_ok=True)
-    build(os.path.join(work, "m.gguf"), random.Random(5106))
-    shards = sorted(f for f in os.listdir(work) if f.startswith("m-") and f.endswith(".gguf"))
+    if draft:
+        build_draft(os.path.join(work, "d.gguf"), random.Random(4040))
+        shards = ["d.gguf"]
+    else:
+        build(os.path.join(work, "m.gguf"), random.Random(5106))
+        shards = sorted(f for f in os.listdir(work) if f.startswith("m-") and f.endswith(".gguf"))
     env = dict(os.environ, FAKERM_CARDS="9")
-    p = subprocess.run([fakerm, os.path.join(work, "log.jsonl"), prog, os.path.join(work, shards[0])],
-                       capture_output=True, text=True, env=env)
+    p = subprocess.run([fakerm, os.path.join(work, "log.jsonl"), prog, os.path.join(work, shards[0])] +
+                       (["-d"] if draft else []), capture_output=True, text=True, env=env)
     lines = p.stdout.splitlines()
     rows = [l.split() for l in lines if l.startswith("T ")]
-    bad = [r for r in rows if len(r) != 5 or r[4] != "ok" or int(r[2]) != expected_card(r[1])]
+    bad = [r for r in rows if len(r) != 5 or r[4] != "ok" or
+           int(r[2]) != (len(TS) - 1 if draft else expected_card(r[1]))]
     tens = {}
     for path in [os.path.join(work, f) for f in shards]:
         for _, name, _, tname, dims, _, nb in gguf_tensors.tensors(path, gguf_tensors.types(
                 os.path.join(HERE, "../../../00-engine/kernels/sm61/ggml_types.inc")))[0]:
             tens[name] = {"type": tname, "dims": dims, "bytes": nb}
-    want = {n: (c, off, size) for c, r in census_tensors.layout(tens, TS).items() for off, size, n in r}
+    if draft:
+        want = {n: (len(TS) - 1, off, size) for off, size, n in census_tensors.draft_layout(tens)}
+    else:
+        want = {n: (c, off, size) for c, r in census_tensors.layout(tens, TS).items() for off, size, n in r}
     moved = [r for r in rows if r[2] != "-1" and (r[1] not in want or int(r[3]) != want[r[1]][1])]
     bad += moved
     # each padded tensor: one copy of exactly its padding to the byte after its end, on its card
@@ -136,6 +182,10 @@ def main():
     summary = [l for l in lines if l.startswith("loaded ")]
     viol = sum(1 for l in open(os.path.join(work, "log.jsonl")) if '"violation"' in l)
     ok = p.returncode == 0 and len(rows) == len(tens) and not bad and summary and viol == 0 and padded == len(pads) > 0
+    if draft:
+        kept = "target bases kept" in lines
+        print(f"the target's bases (g_ld_base) after the draft's load: {'kept' if kept else 'CHANGED'}")
+        ok = ok and kept
     print(f"{len(shards)} shards; {len(rows)} tensors; per card (-1 = host): {dict(sorted(per.items()))}")
     print(summary[0] if summary else "no summary: " + p.stdout[-300:] + p.stderr[-300:])
     print(f"fake driver violations: {viol}; tensors on another card or offset, or differing: {len(bad)} {bad[:3]}")

@@ -3,7 +3,10 @@
 ; tensor back from VRAM with the copy engine and compare it with the file. Prints one line a tensor
 ; ("T <name> <card> ok|BAD", card -1 = left on the host) and "loaded <n> tensors (<bytes> bytes) on <N> cards, all
 ; verified" when every byte matches. Also prints the upload's time ("upload <ms> ms": the model on the cards, before the
-; read-back). Options after the shard: -v (gpu_init's steps on stderr), -n (no read-back: the upload alone).
+; read-back). Options after the shard: -v (gpu_init's steps on stderr), -n (no read-back: the upload alone), -d (LA40:
+; the file is an MTP draft: every tensor on the last card, laid out as Miner Llama's draft buffer, gp10x_load.asm's
+; LD_DRAFT; the offsets printed are in that buffer; the target's bases, g_ld_base, must come back as they were: "target
+; bases kept").
 ; Run under p106/tests/fakerm/fakerm with FAKERM_CARDS=N_CARDS, or on a rig.
 bits 64
 default rel
@@ -19,7 +22,7 @@ default rel
 
 extern gpu_init, gpu_select, gpu_alloc, gpu_dma_copy, g_gpu_verbose
 extern sys_write_str, sys_print_u64, sys_print_hex64
-extern gguf_open, gguf_find_kv, g_gguf, g_gguf_tensors, gp10x_load_model, gguf_willneed, g_ld_base
+extern gguf_open, gguf_find_kv, g_gguf, g_gguf_tensors, gp10x_load_model, gguf_willneed, g_ld_base, g_ld_draft_base
 
 %define GM_NTENSORS 4
 %define GM_BASE     16
@@ -50,6 +53,8 @@ s_minus1:   db "-1 -", 0
 s_up:       db "upload ", 0
 s_ms:       db " ms (the model on the cards, before the read-back)", 10, 0
 s_norb:     db " tensors placed, not read back (-n)", 10, 0
+s_kept:     db "target bases kept", 10, 0
+s_changed:  db "target bases CHANGED by the draft's load", 10, 0
 
 section .bss
 alignb 16
@@ -57,6 +62,7 @@ ld:         resb 176                            ; gp10x_load.asm's LD_SIZE (LD_O
 place:      resd 8192
 vaddr:      resq 8192
 no_rb:      resd 1
+draft:      resd 1
 t_up:       resq 1
 t_ts:       resq 2
 rb:         resq N_CARDS                ; read-back buffers
@@ -78,8 +84,12 @@ _start:
     mov     dword [g_gpu_verbose], 1
 .opt_n:
     cmp     word [rcx], '-n'
-    jne     .opt_next
+    jne     .opt_d
     mov     dword [no_rb], 1
+.opt_d:
+    cmp     word [rcx], '-d'
+    jne     .opt_next
+    mov     dword [draft], N_CARDS              ; LD_DRAFT: the last card
 .opt_next:
     inc     edx
     jmp     .opt
@@ -115,6 +125,19 @@ _start:
     mov     [rbx + 24], rax
     lea     rax, [vaddr]
     mov     [rbx + 32], rax
+    mov     eax, [draft]
+    mov     [rbx + 172], eax                ; LD_DRAFT
+    test    eax, eax
+    jz      .no_sentinel
+    lea     rdi, [g_ld_base]                ; the target's bases: a pattern the draft's load must leave alone
+    mov     rax, 0x5a5a5a5a00000000
+    mov     ecx, 16
+.sentinel:
+    mov     [rdi], rax
+    add     rdi, 8
+    inc     rax
+    loop    .sentinel
+.no_sentinel:
     call    now_ms
     mov     [t_up], rax
     mov     rdi, rbx
@@ -124,6 +147,24 @@ _start:
     call    now_ms
     sub     rax, [t_up]
     mov     [t_up], rax
+    cmp     dword [draft], 0
+    je      .bases_done
+    lea     rdi, [g_ld_base]
+    mov     rax, 0x5a5a5a5a00000000
+    mov     ecx, 16
+.sentinel_chk:
+    cmp     [rdi], rax
+    jne     .bases_changed
+    add     rdi, 8
+    inc     rax
+    loop    .sentinel_chk
+    lea     rdi, [s_kept]
+    call    sys_write_str
+    jmp     .bases_done
+.bases_changed:
+    lea     rdi, [s_changed]
+    call    sys_write_str
+.bases_done:
     lea     rdi, [s_up]
     call    sys_write_str
     mov     rdi, [t_up]
@@ -170,8 +211,14 @@ _start:
     call    sys_write_str
     lea     rcx, [vaddr]                    ; its offset in the card's buffer
     mov     rdi, [rcx + r12 * 8]
+    cmp     dword [draft], 0
+    jne     .off_draft
     lea     rcx, [g_ld_base]
     sub     rdi, [rcx + r14 * 8]
+    jmp     .off_print
+.off_draft:
+    sub     rdi, [g_ld_draft_base]
+.off_print:
     call    sys_print_u64
     mov     edi, r14d
     call    gpu_select
